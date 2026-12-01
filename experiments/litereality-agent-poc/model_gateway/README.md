@@ -20,6 +20,11 @@ Budget policy for now: **free OpenRouter models only, 0 EUR**, no reference-imag
 | `.env.example` | names of the secrets the gateway needs (copy to `.env`) |
 | `gateway_admin.py` | health check, create a scoped virtual key, list visible models, show spend (stdlib only) |
 | `smoke_test.py` | live test through the gateway: text, tool call, vision (classify), vision (agent) |
+| `records.py` | request-level records (one JSON line per attempt) and cost summaries |
+| `image_client.py` | reference-image stage client: OpenRouter Images API, separate key, bounded retries/fallbacks, budget, cancellation, records |
+| `image_bench.py` | image-model benchmark on upstream-style evidence sheets, with provider reconciliation |
+| `tests/` | offline contract tests (no network): `.venv/Scripts/python.exe -m pytest tests -q` |
+| `requirements.txt` | pinned Pillow and pytest for the local scripts (`py -3.12 -m venv .venv`, then `pip install -r requirements.txt`) |
 | `results/` | sanitized results of live runs (no keys, no image data) |
 
 ## Setup (each person uses their own OpenRouter key)
@@ -173,3 +178,25 @@ indication, not a statistic). Provisional choice for the reference-image stage: 
 `black-forest-labs/flux-3-image-klein`, fallback `meta/muse-image`**; Tencent dropped (most
 expensive of the three and broke the "exactly one object" rule). About 0.18 USD for a room
 with 20 objects at the default.
+
+### Image stage: separate key, request records, reconciliation (2026-12-01)
+
+The image stage uses its own OpenRouter key `OPENROUTER_IMAGE_API_KEY` (in `.env`), created with a
+credit limit on OpenRouter (here 1 USD, weekly reset), so OpenRouter itself caps it; the main key
+is not used for images. `image_client.py` writes one record per attempt (`records.py`, schema
+`room-twin.request-record.v1`): run/session/stage/role, scan and object, request and attempt id,
+fallback flag, model, endpoint, UTC start/end and duration, HTTP status, input/output/cached/image
+tokens, images generated, cost with `cost_kind` (billed/estimated/none) and `cost_status`
+(known/unknown/not_billed), pricing source and date, redacted error. Unknown cost is `null` and
+`unknown`, never 0; failed generations are `not_billed` (OpenRouter does not bill them).
+Limits: at most `1 + max_retries` attempts per model (429/5xx/timeouts only, `Retry-After`
+honoured), then the next model; a budget check before every attempt; cancellation via an event;
+after a success without a provider cost the client refuses further requests.
+
+Offline tests: 12 passed (`tests/test_image_client.py`: routing, retry/fallback bounds, network
+errors, budget stop, unknown cost, cancellation, missing credentials, redaction, aggregation).
+
+Live check (`results/image_bench_2026-12-01_records/`): one FLUX request with the image key,
+HTTP 200 in 9.9 s, 4175 image tokens, record cost 0.009 USD. OpenRouter's usage counter for the
+key went from 0.000 to 0.009 USD: **difference 0.0**. The Images API response carries no
+provider name, so `provider` stays `null` (unknown) rather than guessed.

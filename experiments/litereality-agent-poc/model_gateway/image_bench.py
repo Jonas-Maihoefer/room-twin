@@ -11,16 +11,13 @@ Rebuilds upstream's reference-image step for a few objects from backend/testdata
     verbatim apart from the category data below)
 and sends sheet + prompt to each image model.
 
-GATEWAY EXCEPTION: OpenRouter serves these image-only models exclusively on its Images API
-(`POST /api/v1/images`); `/chat/completions` returns 404 "image generation model", and the pinned
-LiteLLM proxy does not route to that API. So this benchmark calls OpenRouter directly with the
-provider key from `.env` (never printed or stored). Request records are written here instead of
-the gateway spend log. Routing the image stage through the gateway is an open item.
+The image stage runs outside the LiteLLM gateway: OpenRouter serves image-only models only on its
+Images API (`POST /api/v1/images`), which the pinned proxy does not route. Calls go through
+`image_client.py` with the separate image-stage key `OPENROUTER_IMAGE_API_KEY` (own credit limit
+on OpenRouter); every attempt becomes a request record in results/.../records.jsonl, and the run
+total is reconciled against OpenRouter's usage counter for that key.
 
-Full-size outputs go to --out-dir (outside Git); results JSON and small thumbnails go to
-results/. Cost is OpenRouter's `usage.cost`. A successful request without a cost value stops the
-run, because the budget can then not be enforced. Before each request the worst-case price from
-EST_USD is checked against the remaining budget.
+Full-size outputs go to --out-dir (outside Git); records, summary and thumbnails go to results/.
 """
 
 from __future__ import annotations
@@ -41,12 +38,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 FRAMES = REPO / "backend" / "testdata" / "test_frames"
 
-OPENROUTER_IMAGES = "https://openrouter.ai/api/v1/images"
 # Three cheapest reference-capable models on 2026-12-01 (GET /api/v1/images/models/<id>/endpoints):
 MODELS = ["tencent/hy-image-v3.5-preview", "black-forest-labs/flux-3-image-klein", "meta/muse-image"]
-# Upper estimate per request in USD, used only for the pre-request budget check.
-EST_USD = {"tencent/hy-image-v3.5-preview": 0.03, "black-forest-labs/flux-3-image-klein": 0.009,
-           "meta/muse-image": 0.01}
 
 # Views per object: (frame, x0, y0, x1, y1) as fractions of the upright photo. First = primary.
 OBJECTS = {
@@ -141,66 +134,35 @@ def build_prompt(object_name: str, category: str, evidence_count: int) -> str:
     return prompt + clean + " Place it on a SOLID PURE BLACK (#000000) background."
 
 
-def read_env(path: Path) -> dict[str, str]:
-    out = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if "=" in line and not line.lstrip().startswith("#"):
-            k, v = line.split("=", 1)
-            out[k.strip()] = v.strip()
-    return out
-
-
-def call(key: str, model: str, prompt: str, sheet_png: bytes, session: str, timeout: int = 300) -> dict:
-    body = {"model": model, "prompt": prompt, "n": 1, "resolution": "1K", "aspect_ratio": "1:1",
-            "response_format": "b64_json", "session_id": session,
-            "input_references": [{"type": "image_url", "image_url": {
-                "url": "data:image/png;base64," + base64.b64encode(sheet_png).decode()}}]}
-    req = urllib.request.Request(OPENROUTER_IMAGES, data=json.dumps(body).encode(), method="POST")
-    req.add_header("Authorization", f"Bearer {key}")
-    req.add_header("Content-Type", "application/json")
-    t0 = time.monotonic()
-    rec = {"model": model, "endpoint": "openrouter /api/v1/images",
-           "started_utc": dt.datetime.now(dt.timezone.utc).isoformat()}
+def key_usage(key: str) -> float | None:
+    """Total spend of a key according to OpenRouter (GET /api/v1/key), None if unavailable."""
+    req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status, raw = resp.status, resp.read().decode()
-    except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read().decode(errors="replace")
-    except Exception as e:  # noqa: BLE001
-        return {**rec, "status": None, "error": f"{type(e).__name__}: {e}", "seconds": round(time.monotonic() - t0, 1)}
-    rec.update(status=status, seconds=round(time.monotonic() - t0, 1))
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return {**rec, "error": raw[:400]}
-    if status != 200:
-        err = data.get("error", data)
-        return {**rec, "error": str(err.get("message", err) if isinstance(err, dict) else err)[:600]}
-    usage = data.get("usage") or {}
-    rec.update(usage={k: v for k, v in usage.items() if k != "cost_details"},
-               cost_usd=usage.get("cost"))  # provider-reported; None means unknown, never 0
-    items = data.get("data") or []
-    rec["image_count"] = len(items)
-    first = items[0] if items else {}
-    rec["media_type"] = first.get("media_type")
-    rec["_b64"] = first.get("b64_json")
-    return rec
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return float(json.loads(r.read())["data"]["usage"])
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def main() -> int:
+    import image_client as ic
+    from records import RecordLog, RunContext, summarize
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=str(Path.home() / "litereality-out" / "image_bench"))
-    ap.add_argument("--max-usd", type=float, default=0.90, help="hard stop: no new request once spent >= this")
-    ap.add_argument("--models", nargs="*", default=MODELS)
+    ap.add_argument("--max-usd", type=float, default=0.90, help="client-side budget for this run")
+    ap.add_argument("--models", nargs="*", default=MODELS, help="each model is benchmarked on its own (no fallback)")
     ap.add_argument("--objects", nargs="*", default=list(OBJECTS))
+    ap.add_argument("--tag", default=None, help="results folder suffix (default: date)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    stamp = dt.date.today().isoformat()
-    out_dir = Path(args.out_dir) / stamp
-    thumbs = HERE / "results" / f"image_bench_{stamp}"
+    now = dt.datetime.now(dt.timezone.utc)
+    tag = args.tag or now.date().isoformat()
+    out_dir = Path(args.out_dir) / tag
+    res_dir = HERE / "results" / f"image_bench_{tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    thumbs.mkdir(parents=True, exist_ok=True)
+    res_dir.mkdir(parents=True, exist_ok=True)
 
     sheets = {}
     for name in args.objects:
@@ -210,48 +172,57 @@ def main() -> int:
         sheet.save(buf, format="PNG")
         sheets[name] = (category, buf.getvalue(), build_prompt(name, category, len(views)))
         sheet.save(out_dir / f"{name}_input2imagegen.png")
-        t = sheet.copy(); t.thumbnail((320, 320)); t.save(thumbs / f"{name}_sheet.jpg", quality=80)
+        t = sheet.copy(); t.thumbnail((320, 320)); t.save(res_dir / f"{name}_sheet.jpg", quality=80)
         (out_dir / f"{name}_prompt.txt").write_text(sheets[name][2], encoding="utf-8")
     print(f"{len(sheets)} evidence sheets in {out_dir}")
     if args.dry_run:
         return 0
 
-    key = read_env(HERE / ".env")["OPENROUTER_API_KEY"]
-    session = "issue29-image-bench-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    spent = 0.0
-    results = []
+    key = ic.load_key(HERE / ".env")  # image-stage key with its own OpenRouter credit limit
+    log = RecordLog(res_dir / "records.jsonl")
+    client = ic.ImageClient(key=key, log=log, budget_usd=args.max_usd)
+    run_id = "issue29-image-bench-" + now.strftime("%Y%m%dT%H%M%SZ")
+    before = key_usage(key)
     for model in args.models:
+        stop = False
         for name, (category, png, prompt) in sheets.items():
-            if spent + EST_USD.get(model, 0.05) > args.max_usd:
-                print(f"budget cap: {spent:.4f} spent + {EST_USD.get(model, 0.05)} estimate > {args.max_usd}, stopping")
-                break
-            rec = call(key, model, prompt, png, session)
-            rec.update(object=name, category=category)
-            b64 = rec.pop("_b64", None)
-            if b64:
-                raw = base64.b64decode(b64)
-                img = Image.open(io.BytesIO(raw)).convert("RGB")
-                fname = f"{name}_{model.split('/')[-1]}.png"
-                img.save(out_dir / fname)
-                t = img.copy(); t.thumbnail((320, 320)); t.save(thumbs / fname.replace(".png", ".jpg"), quality=80)
-                rec.update(output_file=fname, output_size=list(img.size))
-            cost = rec.get("cost_usd")
-            if isinstance(cost, (int, float)):
-                spent += float(cost)
-            results.append(rec)
-            print(f"{model:18s} {name:14s} status={rec.get('status')} images={rec.get('image_count')} "
-                  f"{rec.get('seconds')}s cost={cost} spent={spent:.4f} {(rec.get('error') or '')[:200]}")
-            if rec.get("status") == 200 and not isinstance(cost, (int, float)):
-                print("cost unknown for a successful request: stopping, the budget cannot be enforced")
-                break
-            time.sleep(3)
-        else:
-            continue
-        break
-    (thumbs / "results.json").write_text(json.dumps({
-        "run_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "spent_usd": round(spent, 6),
-        "max_usd": args.max_usd, "results": results}, indent=2), encoding="utf-8")
-    print(f"spent {spent:.4f} USD; results in {thumbs}")
+            ctx = RunContext(run_id=run_id, session_id=run_id, stage="reference_image",
+                             scan_id="backend/testdata", object_name=name)
+            try:
+                res = client.generate(ctx, prompt, png, [model])
+            except ic.BudgetExceeded as e:
+                print("budget:", e); stop = True; break
+            except ic.ImageStageError as e:
+                print(f"{model:40s} {name:14s} FAILED {e}"); continue
+            img = Image.open(io.BytesIO(res.png)).convert("RGB")
+            fname = f"{name}_{model.split('/')[-1]}.png"
+            img.save(out_dir / fname)
+            t = img.copy(); t.thumbnail((320, 320)); t.save(res_dir / fname.replace(".png", ".jpg"), quality=80)
+            rec = res.records[-1]
+            print(f"{model:40s} {name:14s} ok {rec.duration_s:5.1f}s cost={res.cost_usd} spent={client.spent_usd:.4f}")
+            time.sleep(2)
+        if stop:
+            break
+
+    run_records = [r for r in log.read() if r["run_id"] == run_id]
+    summary = summarize(run_records)
+    # Reconciliation against OpenRouter's own counter for this key (it may lag a few seconds).
+    after = None
+    for _ in range(6):
+        time.sleep(5)
+        after = key_usage(key)
+        if before is not None and after is not None and after - before >= summary["total"]["cost_known_usd"] - 1e-9:
+            break
+    recon = {"key_usage_before_usd": before, "key_usage_after_usd": after,
+             "provider_delta_usd": None if before is None or after is None else round(after - before, 6),
+             "records_known_usd": summary["total"]["cost_known_usd"],
+             "records_cost_complete": summary["total"]["cost_complete"]}
+    if recon["provider_delta_usd"] is not None:
+        recon["difference_usd"] = round(recon["provider_delta_usd"] - recon["records_known_usd"], 6)
+    (res_dir / f"summary_{run_id}.json").write_text(json.dumps({"run_id": run_id, "summary": summary,
+                                                                 "reconciliation": recon}, indent=2), encoding="utf-8")
+    print("records:", summary["total"])
+    print("reconciliation:", recon)
     return 0
 
 

@@ -1,0 +1,4 @@
+# Pinned dependencies for the gateway helpers and tests (issue #29).
+# The gateway itself runs in Docker (docker-compose.yml); these are only for the local scripts.
+pillow==11.1.0   # image_bench.py: evidence sheets
+pytest==8.3.5    # offline contract tests
