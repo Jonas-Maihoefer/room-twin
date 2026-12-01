@@ -95,6 +95,11 @@ class RequestRecord:
     pricing_source: str | None
     pricing_date: str | None
     error: str | None
+    # Id the provider assigned to this request (OpenRouter generation id `gen-...`, which the gateway
+    # spend log stores as `request_id`; gateway call id if no body). Used by reconcile_gateway.py.
+    provider_request_id: str | None = None
+    # Concrete model behind an alias, filled by reconciliation from the gateway spend log.
+    resolved_model: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)

@@ -146,14 +146,15 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
     if finish == "length" or not text.strip():
         reason = f"empty reply (finish_reason={finish})"
         _log(log, ctx, request_id, role, data.get("model"), started, t0, "error", status, usage,
-             data.get("provider"), reason, headers)
+             data.get("provider"), reason, headers, response_id=data.get("id"))
         raise VLMError(reason)
     _log(log, ctx, request_id, role, data.get("model"), started, t0, "ok", status, usage, data.get("provider"),
-         None, headers)
+         None, headers, response_id=data.get("id"))
     return text
 
 
-def _log(log, ctx, request_id, role, model, started, t0, status, http_status, usage, provider, error, headers):
+def _log(log, ctx, request_id, role, model, started, t0, status, http_status, usage, provider, error, headers,
+         response_id=None):
     cost = usage.get("cost") if isinstance(usage, dict) else None
     if isinstance(cost, (int, float)):
         cost_status, cost_kind = "known", "billed"
@@ -181,4 +182,7 @@ def _log(log, ctx, request_id, role, model, started, t0, status, http_status, us
         images_generated=0, cost_usd=cost, cost_kind=cost_kind, cost_status=cost_status,
         pricing_source="OpenRouter usage.cost passed through the gateway" if cost_status == "known" else None,
         pricing_date=utc_now()[:10] if cost_status == "known" else None,
-        error=redact(" | ".join(x for x in (error, note) if x)) if (error or note) else None))
+        error=redact(" | ".join(x for x in (error, note) if x)) if (error or note) else None,
+        # The provider's generation id (OpenRouter `gen-...`) is what the gateway spend log stores
+        # as `request_id`; fall back to the gateway call id when there is no response body.
+        provider_request_id=response_id or (headers or {}).get("x-litellm-call-id")))

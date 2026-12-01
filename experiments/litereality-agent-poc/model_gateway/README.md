@@ -25,6 +25,7 @@ Budget policy for now: **free OpenRouter models only, 0 EUR**, no reference-imag
 | `image_bench.py` | image-model benchmark on upstream-style evidence sheets, with provider reconciliation |
 | `vlm_client.py` | provider-neutral VLM call through the gateway (role alias, virtual key, request record) |
 | `install_vlm_patches.py` | routes upstream's direct VLM calls (classify, chair-judge, completeness) through `vlm_client.py` in a pinned checkout |
+| `reconcile_gateway.py` | matches request records with the gateway spend log (actual model, status, tokens, cost) |
 | `tests/` | offline contract tests (no network), see *Tests* below |
 | `requirements-upstream-test.txt` | light upstream deps pinned from upstream's `uv.lock`, for testing the patched modules |
 | `requirements.txt` | pinned Pillow and pytest for the local scripts (`py -3.12 -m venv .venv`, then `pip install -r requirements.txt`) |
@@ -263,3 +264,20 @@ key). Without `LR_UPSTREAM_CHECKOUT` the 8 upstream tests are reported as skippe
 "≈" and crashes on a Windows cp1252 console (`UnicodeEncodeError`; works with
 `PYTHONIOENCODING=utf-8`) — an upstream Windows issue, not the patch. The record's `model` is the
 alias the gateway returns; the concrete model behind it is in the gateway spend log (next step).
+
+## Request records for gateway calls, reconciled with the spend log (2026-12-01)
+
+Every `vlm_client.ask` record stores the provider's generation id (OpenRouter `gen-...`), which
+the gateway spend log keeps as its `request_id`. `reconcile_gateway.py RECORDS.jsonl --run RUN_ID`
+reads the spend log with the master key and, per record, reports the concrete model behind the
+alias and whether status, tokens and cost agree; `--apply` writes `resolved_model` back into the
+records. Spend-log rows no record claims are listed separately. Unknown record cost is never
+compared as 0.
+
+Live (`results/reconcile_2026-12-01/`): 3 requests (`classify`, `completeness`, `critic`, each
+with real images, free), **3 of 3 matched, all fields agree**, every alias resolved to
+`openrouter/nvidia/nemotron-3.5-super-vl:free`, cost 0.0 in both. Limit: inner gateway
+retries/fallbacks that failed are not rows in the spend log (finding 6); the client records the
+gateway's attempted_retries/attempted_fallbacks headers instead.
+
+Offline tests now 33 (5 for reconciliation).
