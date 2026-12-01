@@ -5,11 +5,17 @@ pipeline and the model providers. The pipeline only ever talks to the gateway wi
 virtual key**; the real provider key stays inside the gateway container. Every request lands in
 the gateway's Postgres spend log.
 
-Status: **step 2 of #29**, the gateway itself. The model factory for C (#28), request records,
-the migration of direct VLM calls and the benchmark come next. Model choices are
-**provisional and not benchmarked** (see `litellm_config.yaml`).
+Status (2026-12-01): gateway with eight role aliases, live-tested text/tool/vision calls,
+upstream's direct VLM calls (classify, chair-judge, completeness) routed through the gateway,
+request records reconciled with the gateway spend log, a separately keyed and reconciled
+reference-image stage, and a preliminary benchmark of free models. **Not done here, joint with
+C (#28):** the injectable LangChain model factory and a real Deep Agents session through the
+gateway. **Open:** routing the image stage through the gateway itself, and reliable fallbacks
+(the free alternatives were rate-limited upstream). Model choices are provisional; final
+selection belongs to #18.
 
-Budget policy for now: **free OpenRouter models only, 0 EUR**, no reference-image generation.
+Budget policy for now: text/VLM roles **free OpenRouter models only, 0 EUR**; reference images on a
+separate OpenRouter key capped by OpenRouter (1 USD, weekly reset). Spent so far: 0.138 USD on images.
 
 ## Files
 
