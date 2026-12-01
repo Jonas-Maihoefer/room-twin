@@ -5,3 +5,6 @@
 __pycache__/
 .pytest_cache/
 .venv/
+
+# test env with the light upstream dependencies
+.venv-upstream/

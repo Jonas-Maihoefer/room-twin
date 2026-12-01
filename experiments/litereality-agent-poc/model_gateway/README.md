@@ -23,7 +23,10 @@ Budget policy for now: **free OpenRouter models only, 0 EUR**, no reference-imag
 | `records.py` | request-level records (one JSON line per attempt) and cost summaries |
 | `image_client.py` | reference-image stage client: OpenRouter Images API, separate key, bounded retries/fallbacks, budget, cancellation, records |
 | `image_bench.py` | image-model benchmark on upstream-style evidence sheets, with provider reconciliation |
-| `tests/` | offline contract tests (no network): `.venv/Scripts/python.exe -m pytest tests -q` |
+| `vlm_client.py` | provider-neutral VLM call through the gateway (role alias, virtual key, request record) |
+| `install_vlm_patches.py` | routes upstream's direct VLM calls (classify, chair-judge, completeness) through `vlm_client.py` in a pinned checkout |
+| `tests/` | offline contract tests (no network), see *Tests* below |
+| `requirements-upstream-test.txt` | light upstream deps pinned from upstream's `uv.lock`, for testing the patched modules |
 | `requirements.txt` | pinned Pillow and pytest for the local scripts (`py -3.12 -m venv .venv`, then `pip install -r requirements.txt`) |
 | `results/` | sanitized results of live runs (no keys, no image data) |
 
@@ -200,3 +203,63 @@ Live check (`results/image_bench_2026-12-01_records/`): one FLUX request with th
 HTTP 200 in 9.9 s, 4175 image tokens, record cost 0.009 USD. OpenRouter's usage counter for the
 key went from 0.000 to 0.009 USD: **difference 0.0**. The Images API response carries no
 provider name, so `provider` stays `null` (unknown) rather than guessed.
+
+## Direct VLM calls routed through the gateway (2026-12-01)
+
+### Inventory of model calls in upstream @ 28ffe1fd
+
+| Path | Role | Kind | Status |
+|---|---|---|---|
+| `reconstruct/classify/classify_claude.py` (via `classification.py`) | classify | direct, Claude agent SDK | **migrated**: new `classify_gateway.py`, default provider `gateway` |
+| `reconstruct/classify/classify_openai.py` | classify | direct, OpenAI SDK | kept as opt-in (`LR_CLASSIFY_PROVIDER=openai`), not exercised |
+| `ingest/references/chair_type_judge.py` | chair-judge | direct, Claude agent SDK | **migrated** (`available()`, `_run_agent`) |
+| `.../scripts/completeness_check.py` (subprocess of `generate.py`) | completeness | direct, Claude agent SDK | **migrated** (`_ask`) |
+| `ingest/references/image_gen.py` | reference images | direct, OpenAI/Gemini images | separate paid stage: `image_client.py` (OpenRouter Images API), not yet wired into upstream |
+| `agent/tools/_vlm.py` -> critic tool, `acceptance.py` | critic | runs through the agent harness | agentic path, **C (#28)**; D supplies the `critic` alias |
+| `agent/providers/claude.py`, `codex.py`, `generate.py`, `batch_glb.py`, `refine_objects.py` | author, materials, refine, procedural | agentic | **C (#28)** |
+| `scene_init/layout/agent.py`, `agent_loop.py`, `evidence.py` | layout | `claude -p` CLI subprocess | excluded: only reached from `scripts/capture/layout_batch.py`, not from the pipeline |
+| `sanity.py`, `artifacts.py` | - | config checks / metadata that still name `claude` | not model calls; left unchanged, noted |
+
+### How the migration works
+
+`python install_vlm_patches.py <pinned checkout>` patches a checkout at 28ffe1fd (refuses another
+commit or an already patched one, writes nothing if any block does not match). Only the model
+call is replaced; prompts, JSON parsing, required-key defaults, upstream retries and the
+error/fallback behaviour (classify error -> caller defaults to trellis; judge error -> embedding
+clustering; completeness error -> pass with a note) remain upstream code. A small module
+`litereality_agent/models/gateway_vlm.py` points at this folder's `vlm_client.py`.
+
+One intended difference: chair-judge and classify used to let Claude open the images with a
+`Read` tool; now the images are attached to the message (completeness already did this). The
+prompt text is unchanged.
+
+Configuration at run time: `LITELLM_VIRTUAL_KEY` (or `.env.client`), optional `LITELLM_BASE_URL`,
+`LR_REQUEST_RECORDS`, `LR_RUN_ID`, `LR_SCAN_ID`.
+
+### Tests
+
+```powershell
+py -3.12 -m venv .venv-upstream
+.venv-upstream\Scripts\python.exe -m pip install -r requirements-upstream-test.txt
+$env:LR_UPSTREAM_CHECKOUT = "C:\path	o\LiteReality-Agent"   # at 28ffe1fd
+.venv-upstream\Scripts\python.exe -m pytest tests -q
+```
+
+28 passed on 2026-12-01 (12 image client, 8 VLM client, 8 patched upstream paths against a fake
+gateway: message order and alias, upstream parsing/defaults, upstream retries=3 without extra
+client retries, judge fallback, completeness never hard-fails, old providers selectable, missing
+key). Without `LR_UPSTREAM_CHECKOUT` the 8 upstream tests are reported as skipped, not passed.
+
+### Live run (free models, 0 USD) — `results/vlm_live_2026-12-01/`
+
+| Path | Input | Result | Time |
+|---|---|---|---|
+| classify | FLUX table render, upstream `PROMPT_TEMPLATE` + `ROUTE_SCHEMA` | `procedural`, low, not organic (matches upstream's prior for tables) | 4.0 s |
+| classify | FLUX refrigerator render | `procedural`, low (upstream lists fridges as procedural) | 2.3 s |
+| chair-judge | two views of the same stool as Chair0/Chair1 | one type: wood, no armrests, four-leg, medium confidence | 1.5 s |
+| completeness | table reference vs two other table renders (subprocess, as `generate.py` runs it) | `pass: true`, nothing missing | 5.1 s |
+
+5 request records, all `ok`, cost 0 (known). Findings: upstream's chair-judge log line prints
+"≈" and crashes on a Windows cp1252 console (`UnicodeEncodeError`; works with
+`PYTHONIOENCODING=utf-8`) — an upstream Windows issue, not the patch. The record's `model` is the
+alias the gateway returns; the concrete model behind it is in the gateway spend log (next step).
