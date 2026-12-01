@@ -124,14 +124,52 @@ Findings from the earlier rounds (`results/smoke_2026-12-01_round2.json`, `_roun
 Not yet tested: streaming, LangChain client, rate-limit handling beyond one 429, budget stop,
 image generation (paid only, see below).
 
-## Image generation (separate stage, not configured yet)
+## Image generation (separate stage, paid)
 
 Upstream sends an evidence sheet (image) plus a prompt and expects one object image back
 (OpenAI `images.edit`, Gemini `generate_content` with an image part). So the model needs
-**image in and image out**; text-to-image alone is not enough. On 2026-12-01 OpenRouter listed
-69 image-output models (`GET /api/v1/models?output_modalities=image`; the default list hides
-most of them) and **none is free**. Cheapest candidates with image input, by list price:
-`tencent/hy-image-v3.5-preview` (1.60 USD per M image tokens), `black-forest-labs/flux-3-image-klein`
-(1.92), `meta/muse-image` (2.40); upstream's Gemini default `google/gemini-2.5-flash-image`
-costs 30 USD per M output tokens. Per-image cost is still an estimate until a real request
-returns its usage. Needs a budget decision before testing.
+**image in and image out**; text-to-image alone is not enough.
+
+**Not through the gateway (yet).** OpenRouter serves image-only models only on its Images API
+(`POST /api/v1/images`, body field `input_references` for reference images, response
+`data[].b64_json` and `usage.cost`). Via the gateway's chat endpoint the request failed with 404
+"image generation model and cannot be used with the chat/completions endpoint" (not billed). The
+pinned LiteLLM proxy does not route to that API, so `image_bench.py` calls OpenRouter directly
+with the provider key from `.env`. Routing this stage through the gateway is an open item.
+
+### Model survey (2026-12-01)
+
+`GET /api/v1/images/models` lists 66 image models (the general `/models` list hides most of
+them), **none free**; 63 accept reference images. Exact prices per endpoint from
+`GET /api/v1/images/models/<id>/endpoints`; cheapest for a 1K output with one reference image:
+
+| Model | Price on the endpoint | Measured cost per image |
+|---|---|---|
+| `tencent/hy-image-v3.5-preview` | 1.6e-6 USD per output token | **0.024 USD** (15,000 image tokens) |
+| `black-forest-labs/flux-3-image-klein` | 0.009 USD per 1K image | **0.009 USD** |
+| `meta/muse-image` | 0.01 USD per image | **0.010 USD** |
+| `bytedance-seed/seedream-5-0-flash` | 0.018 USD per image | not tested |
+| `bytedance-seed/seedream-5-5` | 0.02 USD + 0.008 USD per input image | not tested |
+| `google/gemini-2.5-flash-image` (upstream default) | token-priced | not tested |
+
+Token-priced models cannot be estimated from the list: the Tencent estimate (4096 tokens,
+0.007 USD) was off by 3.6x.
+
+### Benchmark (`image_bench.py`, 2026-12-01)
+
+Three objects from `backend/testdata/test_frames` (table, refrigerator with a microwave on top,
+stool with an air fryer on top), evidence sheets in upstream's layout, upstream's prompt.
+9 requests, all HTTP 200, **total 0.129 USD** (budget 1 USD). Results, thumbnails and
+`comparison.jpg` in `results/image_bench_2026-12-01/`; full-size images outside Git.
+
+| Model | Table | Refrigerator | Stool | Time | Cost/image |
+|---|---|---|---|---|---|
+| Tencent HY Image 3.5 preview | good | **fail: drew the microwave too** | good | 17-22 s | 0.024 USD |
+| FLUX 3 Image Klein | good | good, fridge only | good | 9-10 s | 0.009 USD |
+| Meta Muse Image | good | good, fridge only | good | 14-22 s | 0.010 USD |
+
+Quality judged visually by comparing with the photos (one sample per object, so a first
+indication, not a statistic). Provisional choice for the reference-image stage: **default
+`black-forest-labs/flux-3-image-klein`, fallback `meta/muse-image`**; Tencent dropped (most
+expensive of the three and broke the "exactly one object" rule). About 0.18 USD for a room
+with 20 objects at the default.
