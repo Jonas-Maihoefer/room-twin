@@ -26,6 +26,7 @@ Budget policy for now: **free OpenRouter models only, 0 EUR**, no reference-imag
 | `vlm_client.py` | provider-neutral VLM call through the gateway (role alias, virtual key, request record) |
 | `install_vlm_patches.py` | routes upstream's direct VLM calls (classify, chair-judge, completeness) through `vlm_client.py` in a pinned checkout |
 | `reconcile_gateway.py` | matches request records with the gateway spend log (actual model, status, tokens, cost) |
+| `bench_roles.py` | preliminary benchmark of the free candidates for all roles (fixed test set, fixed scoring) |
 | `tests/` | offline contract tests (no network), see *Tests* below |
 | `requirements-upstream-test.txt` | light upstream deps pinned from upstream's `uv.lock`, for testing the patched modules |
 | `requirements.txt` | pinned Pillow and pytest for the local scripts (`py -3.12 -m venv .venv`, then `pip install -r requirements.txt`) |
@@ -281,3 +282,36 @@ retries/fallbacks that failed are not rows in the spend log (finding 6); the cli
 gateway's attempted_retries/attempted_fallbacks headers instead.
 
 Offline tests now 33 (5 for reconciliation).
+
+## Preliminary role benchmark (2026-12-01, free models, 0 USD)
+
+`bench_roles.py`: 11 fixed cases per model on real images from `backend/testdata`, each scored
+0-3 (VLM: valid JSON + required keys + expected answer; agent: tool called + arguments valid +
+arguments correct), including negative cases (completeness must notice a missing microwave, the
+critic must fail a render recoloured blue, chair-judge must split a stool from a table). Prompts
+are upstream's (classify, completeness, critic; chair-judge adapted to attached montages).
+VLM cases run with reasoning off as the aliases are configured. 44 trials, all recorded
+(`results/role_bench_2026-12-01/`: `trials.csv`, `records.jsonl`, `summary.md`).
+
+| Role | nemotron-3.5-super-vl:free | gemma-4-31b:free | gemma-4-26b-a4b:free | particle-1:free |
+|---|---|---|---|---|
+| classify (3 cases) | **9/9**, 3.5 s | 429 | 429 | 429 |
+| chair-judge (2) | **5/6**, 1.7 s | 429 | 429 | 429 |
+| completeness (2) | **6/6**, 4.1 s | 429 | 429 | 429 |
+| critic (2) | **6/6**, 1.8 s | 429 | 429 | 429 |
+| agent tool calls (2) | **6/6**, 2.9 s | 429 | 429 | 429 |
+
+All 33 trials of the other three models failed with HTTP 429 "temporarily rate-limited upstream"
+(shared free capacity at the provider, not our key); a probe at 18:08 UTC still failed. They are
+recorded as failed trials, their quality is unknown. Nemotron's one miss: it put a stool and a
+table into one "chair type" with high confidence (wood, four legs), so the judge tends to merge.
+The agent cases only show tool calling and vision+tools; real agent quality needs C's harness.
+
+**Provisional defaults: every alias on `nvidia/nemotron-3.5-super-vl:free`** (reasoning off for
+the direct VLM roles, on for agent roles with 2000-4000+ output tokens). **The free fallbacks give
+no real redundancy right now**: when Nemotron is rate-limited, the configured fallbacks are
+likely rate-limited too. Cheapest paid vision+tool models as possible fallbacks (list prices on
+2026-12-01, not tested because the text budget is 0 EUR; about 0.0001 USD per typical VLM call of
+3000 input / 200 output tokens): `qwen/qwen3.7-flash` (0.03/0.13 USD per M tokens),
+`z-ai/glm-5.3-flash` (0.036/0.081), `deepseek/deepseek-v4.1-flash-1017` (0.02/0.20). Final
+selection belongs to #18.
