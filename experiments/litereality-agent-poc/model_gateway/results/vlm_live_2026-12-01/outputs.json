@@ -1,0 +1,18 @@
+{
+  "chair_judge": [
+    {
+      "members": [
+        "Chair0",
+        "Chair1"
+      ],
+      "signature": {
+        "frame_material": "wood",
+        "armrests": "none",
+        "seat_color": "light wood",
+        "base": "four-leg"
+      },
+      "confidence": "medium",
+      "notes": "Both montages show light-colored wood stools/chairs with four legs and no armrests; same material and base style despite different crops."
+    }
+  ]
+}

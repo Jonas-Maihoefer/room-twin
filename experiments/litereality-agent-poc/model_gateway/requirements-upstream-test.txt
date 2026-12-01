@@ -1,0 +1,9 @@
+# Light upstream dependencies, pinned to the versions in LiteReality-Agent's uv.lock @ 28ffe1fd,
+# just enough to import and run the patched VLM modules in tests without the GPU/3D stack.
+numpy==2.2.6
+pillow==12.2.0
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
+rich==15.0.0
+pytest==8.3.5
