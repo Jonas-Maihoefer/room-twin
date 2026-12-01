@@ -1,0 +1,3 @@
+-r requirements-remote.txt
+pytest>=8.0
+Pillow>=10
