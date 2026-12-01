@@ -1,0 +1,203 @@
+{
+  "run_utc": "2026-12-01T17:17:38.922326+00:00",
+  "image": "backend\\testdata\\test_frames\\frame_0100.jpg",
+  "results": [
+    {
+      "case": "text",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-01T17:17:00.427104+00:00",
+      "seconds": 3.97,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "9539dee8-61b0-4b7f-ade1-360b6dd03078",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 242,
+        "prompt_tokens": 29,
+        "total_tokens": 271,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 202,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "A digital twin of a room is a real-time virtual model of a physical room that uses sensor data to mirror its layout, occupancy, and environmental conditions for monitoring, analysis, and control.",
+      "tool_calls": [],
+      "pass": true
+    },
+    {
+      "case": "tool",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-01T17:17:08.401983+00:00",
+      "seconds": 1.36,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "8a8bb274-2072-483d-bdd6-6a1a67452e8c",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "completion_tokens": 142,
+        "prompt_tokens": 383,
+        "total_tokens": 525,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 73,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "set_object_dimensions",
+          "arguments": "{\"name\":\"desk\",\"width_m\":1.4,\"depth_m\":0.7,\"height_m\":0.75}"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "case": "vision-classify",
+      "alias": "classify",
+      "status": 200,
+      "started_utc": "2026-12-01T17:17:13.770373+00:00",
+      "seconds": 3.22,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "ff5824cd998da4e6119aec97bed856650e8bac4c357ee984d2a8547d366e3beb",
+      "gateway_call_id": "80af91be-8327-4607-8e5f-9dd45bc79211",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "classify",
+      "provider": "Nvidia",
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 63,
+        "prompt_tokens": 2754,
+        "total_tokens": 2817,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "{\n  \"objects\": [\n    {\"category\": \"cabinet\", \"confidence\": 0.98},\n    {\"category\": \"oven\", \"confidence\": 0.95},\n    {\"category\": \"microwave\", \"confidence\": 0.9}\n  ]\n}",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "cabinet",
+            "confidence": 0.98
+          },
+          {
+            "category": "oven",
+            "confidence": 0.95
+          },
+          {
+            "category": "microwave",
+            "confidence": 0.9
+          }
+        ]
+      },
+      "pass": true
+    },
+    {
+      "case": "vision-author",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-01T17:17:21.007763+00:00",
+      "seconds": 13.91,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "71d20f13-85e6-4d38-b7e1-c6cb5c810ac6",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 1398,
+        "prompt_tokens": 2754,
+        "total_tokens": 4152,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 1373,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "{\"objects\": [{\"category\": \"cabinet\", \"confidence\": 0.95}]}",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "cabinet",
+            "confidence": 0.95
+          }
+        ]
+      },
+      "pass": true
+    }
+  ]
+}

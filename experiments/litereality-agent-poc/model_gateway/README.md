@@ -19,6 +19,8 @@ Budget policy for now: **free OpenRouter models only, 0 EUR**, no reference-imag
 | `litellm_config.yaml` | the eight role aliases, candidate models, fallbacks, per-role timeout/retry/token limits |
 | `.env.example` | names of the secrets the gateway needs (copy to `.env`) |
 | `gateway_admin.py` | health check, create a scoped virtual key, list visible models, show spend (stdlib only) |
+| `smoke_test.py` | live test through the gateway: text, tool call, vision (classify), vision (agent) |
+| `results/` | sanitized results of live runs (no keys, no image data) |
 
 ## Setup (each person uses their own OpenRouter key)
 
@@ -63,10 +65,10 @@ per that list. Capabilities are as the list claims them; the benchmark still has
 
 | Alias | Kind | Default model | Fallbacks (in order) | Timeout | Retries | max_tokens |
 |---|---|---|---|---|---|---|
-| `classify` | direct VLM, JSON | `google/gemma-4-31b-it:free` | nemotron-3.5-super-vl, gemma-4-26b-a4b | 60 s | 1 | 1024 |
-| `chair-judge` | direct VLM, JSON | `google/gemma-4-31b-it:free` | same | 120 s | 1 | 2048 |
-| `completeness` | direct VLM, JSON | `google/gemma-4-31b-it:free` | same | 90 s | 1 | 1024 |
-| `critic` (upstream `quality`) | VLM, JSON | `google/gemma-4-31b-it:free` | same | 120 s | 1 | 2048 |
+| `classify` | direct VLM, JSON | `nvidia/nemotron-3.5-super-vl:free`, reasoning off | gemma-4-31b, gemma-4-26b-a4b | 60 s | 1 | 1024 |
+| `chair-judge` | direct VLM, JSON | same | same | 120 s | 1 | 2048 |
+| `completeness` | direct VLM, JSON | same | same | 90 s | 1 | 1024 |
+| `critic` (upstream `quality`) | VLM, JSON | same | same | 120 s | 1 | 2048 |
 | `author`, `materials`, `refine`, `procedural` | agentic, tools + vision | `nvidia/nemotron-3.5-super-vl:free` | gemma-4-31b, particle-1 | 180 s | 1 | 8192 |
 
 ## Dry run (2026-12-01, no provider calls billed)
@@ -90,5 +92,46 @@ Findings:
    failure's `0.0` must not be read as a confirmed cost.
 3. Key aliases must be unique; `create-key` appends a UTC timestamp.
 
-Not yet tested: a real request (needs a real key), streaming, tool calls, vision, rate-limit
-behaviour (429) and the budget stop.
+## Live smoke test (2026-12-01, free models, 0 USD)
+
+`python smoke_test.py` with the scoped virtual key, test photo
+`backend/testdata/test_frames/frame_0100.jpg`. Final run (`results/smoke_2026-12-01.json`):
+
+| Case | Alias -> model | Result | Time | Tokens (in / out) |
+|---|---|---|---|---|
+| text | `author` -> nemotron-3.5-super-vl:free | PASS | 4.0 s | 29 / 242 |
+| tool call | `author` -> nemotron-3.5-super-vl:free | PASS, `set_object_dimensions` with correct arguments | 1.4 s | 383 / 142 |
+| vision, JSON | `classify` -> nemotron, reasoning off | PASS, valid JSON (cabinet, microwave, oven) | 3.2 s | 2754 / 63 |
+| vision, JSON | `author` -> nemotron, reasoning on | PASS, valid JSON | 13.9 s | 2754 / 1398 |
+
+Cost: OpenRouter reported `usage.cost: 0` on every response; gateway spend 0.0 over 15 logged
+requests (14 success, 1 failure). The gateway's `x-litellm-response-cost` header was empty, so
+cost must be taken from the provider's `usage.cost`, not from that header.
+About 16 OpenRouter requests were used in total for the rounds below (free daily limit: 50).
+
+Findings from the earlier rounds (`results/smoke_2026-12-01_round2.json`, `_round3.json`):
+
+4. **Free models get rate-limited upstream.** `google/gemma-4-31b-it:free` answered 429
+   "temporarily rate-limited upstream" (shared free capacity, not our limit). The gateway fell
+   back to Nemotron. Gemma is now only a fallback.
+5. **Reasoning can eat the whole output budget.** Nemotron reasons before answering. With
+   600 max tokens it spent all 600 on reasoning, `finish_reason: length`, empty answer. Fixes:
+   reasoning off for the direct VLM roles (`reasoning: {enabled: false}`, then 33-63 tokens,
+   3-4 s), and 2000-4000+ output tokens for agent roles. A `length` finish counts as failure.
+6. **The failed first attempt of a fallback is invisible in the spend log** (confirmed live):
+   the 429 on Gemma does not appear, only the successful Nemotron request.
+
+Not yet tested: streaming, LangChain client, rate-limit handling beyond one 429, budget stop,
+image generation (paid only, see below).
+
+## Image generation (separate stage, not configured yet)
+
+Upstream sends an evidence sheet (image) plus a prompt and expects one object image back
+(OpenAI `images.edit`, Gemini `generate_content` with an image part). So the model needs
+**image in and image out**; text-to-image alone is not enough. On 2026-12-01 OpenRouter listed
+69 image-output models (`GET /api/v1/models?output_modalities=image`; the default list hides
+most of them) and **none is free**. Cheapest candidates with image input, by list price:
+`tencent/hy-image-v3.5-preview` (1.60 USD per M image tokens), `black-forest-labs/flux-3-image-klein`
+(1.92), `meta/muse-image` (2.40); upstream's Gemini default `google/gemini-2.5-flash-image`
+costs 30 USD per M output tokens. Per-image cost is still an estimate until a real request
+returns its usage. Needs a budget decision before testing.

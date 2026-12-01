@@ -37,10 +37,16 @@ model_list:
 
   # ------------------------------------------------------------- role aliases
   # Direct VLM roles: image in, JSON out, no tools.
+  # Smoke test 2026-12-01: gemma-4-31b:free returned 429 "temporarily rate-limited upstream"
+  # (shared free capacity), so Nemotron is the default and Gemma a fallback. Nemotron is a
+  # reasoning model: with reasoning on it spent all 600 output tokens thinking and returned no
+  # answer; with reasoning disabled it answered in 1.8 s with 56 tokens. The direct VLM roles
+  # only classify/compare, so reasoning stays off here.
   - model_name: classify
     litellm_params: &vision_default
-      model: openrouter/google/gemma-4-31b-it:free
+      model: openrouter/nvidia/nemotron-3.5-super-vl:free
       api_key: os.environ/OPENROUTER_API_KEY
+      reasoning: {enabled: false}
       timeout: 60
       max_retries: 1
       max_tokens: 1024
@@ -86,10 +92,10 @@ router_settings:
   # Tried in order after the alias's own model fails (after its retries). Bounded on purpose:
   # each request makes at most 1 + max_retries attempts per model and at most 2 fallbacks.
   fallbacks:
-    - classify: [or/nemotron-3.5-super-vl, or/gemma-4-26b-a4b]
-    - chair-judge: [or/nemotron-3.5-super-vl, or/gemma-4-26b-a4b]
-    - completeness: [or/nemotron-3.5-super-vl, or/gemma-4-26b-a4b]
-    - critic: [or/nemotron-3.5-super-vl, or/gemma-4-26b-a4b]
+    - classify: [or/gemma-4-31b, or/gemma-4-26b-a4b]
+    - chair-judge: [or/gemma-4-31b, or/gemma-4-26b-a4b]
+    - completeness: [or/gemma-4-31b, or/gemma-4-26b-a4b]
+    - critic: [or/gemma-4-31b, or/gemma-4-26b-a4b]
     - author: [or/gemma-4-31b, or/particle-1]
     - materials: [or/gemma-4-31b, or/particle-1]
     - refine: [or/gemma-4-31b, or/particle-1]
