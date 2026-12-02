@@ -1,5 +1,7 @@
 # Windows backend development
 
+> **Legacy guide:** these commands operate the retained Python/OpenUSD replacement backend. LiteReality-Agent is the sole supported backend direction; see [active architecture](../architecture/architecture.md) and [current quick start](../how-to-dev.md).
+
 This guide covers the Python/OpenUSD backend and offline USDZ processing. The scanner is native Swift and requires macOS/Xcode; backend work uses the approved real fixture and does not require an iPhone or Mac.
 
 ## Requirements and setup

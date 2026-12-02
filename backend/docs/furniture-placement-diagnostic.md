@@ -1,5 +1,7 @@
 # Furniture replacement placement diagnostic
 
+> **Legacy diagnostic:** these measurements apply to the retained Python/OpenUSD furniture-replacement implementation. They do not describe the active LiteReality-Agent pipeline. See [architecture history](../../docs/legacy/architecture-history.md).
+
 ## Finding
 
 The displacement came from `apply_replacements()` centering the replacement on

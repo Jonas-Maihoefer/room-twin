@@ -1,5 +1,7 @@
 # OpenUSD foundation for Issue B
 
+> **Historical implementation note:** this describes the retained Python/OpenUSD backend, which is not the active pipeline. See [architecture history](../legacy/architecture-history.md) and [legacy processor notes](../legacy/python-openusd-pipeline.md).
+
 Issue A adds three independent, read-only interfaces under `backend/app/usd/`:
 
 - `load_roomplan_scan(room_json, metadata_json=None)` returns a `RoomPlanScan`. `furniture` is a tuple of `ScanElement` values with a parsed `UUID`, lowercase category key, string attributes, three dimensions, the original flattened column-major 16-number transform, and optional parent/confidence. `architecture` maps `walls`, `doors`, `windows`, `openings` and `floors` to equivalent elements. Units and up axis are normalized to `metres` and `Y`; `reference_origin_transform` is retained separately. Do not compose it or `parent_identifier` into element transforms without evidence. The opaque `coreModel` is ignored.

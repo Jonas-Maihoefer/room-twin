@@ -1,54 +1,30 @@
 # Room Twin
 
-Room Twin combines a native Swift/SwiftUI room scanner with an offline Python/OpenUSD furniture replacement pipeline. RoomPlan and ARKit capture the room; the backend accepts the exported USDZ and JSON as local files, replaces supported furniture, and writes a standalone USDZ.
+Room Twin captures semantic room scans on iOS and is pursuing **LiteReality-Agent as its sole backend reconstruction pipeline**. The Swift app and backend are not connected: there is no agreed transfer, job, or result-delivery contract yet.
 
-## Current workflow
+## Current status
 
-1. The iOS app in [RoomScanner](RoomScanner/) scans with RoomPlan and exports `room.usdz`, `room.json`, and `metadata.json`. It can preview and share local exports with Quick Look.
-2. Run the Python CLI locally with those files. It parses the RoomPlan JSON, matches furniture UUIDs to the USD scene, selects models from the independent backend catalog, applies replacements, and packages a standalone enhanced USDZ and JSON report.
-3. Open the enhanced USDZ in a compatible USDZ viewer.
+- **Implemented on `main`:** a native Swift/SwiftUI RoomPlan scanner with conditional ARKit frame/depth/confidence and classified mesh export; local USDZ preview and ZIP sharing.
+- **Implemented PoC utilities:** scan conversion, a university TRELLIS.2 API adapter that can be installed into the pinned upstream checkout, and a standalone image-to-GLB smoke tool. The adapter's offline tests pass, but the latest live smoke did not verify a successful GLB. This is not yet a complete Room Twin end-to-end run.
+- **Target backend:** upstream LiteReality-Agent, adapted to a LangChain Deep Agents harness and LiteLLM model gateway. The full pipeline run, Deep Agents harness and integrated model gateway are not yet operational on `main`.
+- **Legacy code:** the Python/OpenUSD furniture replacement backend remains in the repository for historical/reference purposes. The standalone, non-agent LiteReality approach is not a supported development direction.
 
-The Swift app does **not** upload to FastAPI or download a processed result. `POST /scans` is a JSON validation stub only; it does not receive scan files or run processing. Swift-to-FastAPI upload/download is planned. The active pipeline is USDZ-to-USDZ; GLB conversion is not used.
+## Start here
 
-## What the real fixture does
+- [Active architecture and open decisions](docs/architecture/architecture.md)
+- [LiteReality-Agent stages, model configuration and status](docs/architecture/litereality-agent.md)
+- [System and deployment diagrams](docs/architecture/system-flow.md)
+- [Contributor setup for functionality currently available](docs/how-to-dev.md)
+- [Documentation index](docs/README.md)
+- [Legacy architecture and implementation notes](docs/legacy/architecture-history.md)
 
-The approved real scan in [backend/testdata](backend/testdata/) has eight furniture objects. With the default catalog, six are replaced (three chairs, two tables, one shelf); one cabinet and one bed remain as placeholders because no matching model is available. Preserving unsupported objects is intentional. The room architecture is preserved.
+Development targets `main` through individual feature branches and pull requests.
 
-## Run the backend
+## Issues
 
-Requires CPython 3.12. From the repository root:
+- [#18 — LiteReality-Agent end-to-end PoC](https://github.com/Jonas-Maihoefer/room-twin/issues/18)
+- [#28 — Deep Agents harness](https://github.com/Jonas-Maihoefer/room-twin/issues/28)
+- [#29 — LiteLLM Gateway](https://github.com/Jonas-Maihoefer/room-twin/issues/29)
+- [#30 — End-to-end verification and cost reporting](https://github.com/Jonas-Maihoefer/room-twin/issues/30)
 
-```bash
-cd backend
-python -m venv .venv
-```
-
-Activate the environment in PowerShell with `.\.venv\Scripts\Activate.ps1` or on Linux/macOS with `source .venv/bin/activate`. Then install and run:
-
-```bash
-python -m pip install -e ".[dev]"
-python -m app.usd.cli replace \
-  --usdz testdata/room.usdz \
-  --json testdata/room.json \
-  --metadata testdata/metadata.json \
-  --output output/testscan-enhanced.usdz
-python -m pytest
-```
-
-The pinned dependencies include `usd-core==26.11`. The metadata argument is optional. The default model catalog is `assets/catalog.json`; use `--catalog path/to/catalog.json` for another supported manifest. The output directory is created as needed. The default report is `output/testscan-enhanced.report.json`. Existing USDZ or report destinations are protected; pass `--force` to replace the pair. Invalid input or failed validation prints an error to stderr and returns a nonzero exit status.
-
-For full Windows/Linux instructions, catalog extension, diagnostics and validation details, see [docs](docs/README.md) and [backend asset guide](backend/docs/adding-assets.md).
-
-## Repository
-
-| Location | Purpose |
-| --- | --- |
-| [RoomScanner](RoomScanner/) | Native Swift/SwiftUI RoomPlan scanner |
-| [backend](backend/) | FastAPI scaffold and offline Python/OpenUSD replacement processor |
-| [backend/assets](backend/assets/) | Backend-owned model catalog, `.usdc` models and license notice |
-| [backend/testdata](backend/testdata/) | Approved real RoomPlan USDZ, JSON and metadata fixture |
-| [docs](docs/) | Architecture, development and verification documentation |
-
-A Mac with Xcode and a supported LiDAR device is needed to build and run the scanner. Backend processing and tests can run on Windows or Linux. The automated checks validate scene structure, package dependencies and geometry; they do not prove rendered appearance or Apple Quick Look compatibility. See [manual viewer validation](docs/testing/ios-roomplan-validation.md).
-
-Only commit scans approved for repository use. Room layouts and camera frames can be sensitive.
+See the architecture pages for status distinctions and decisions that remain open. Room scans and camera frames can contain sensitive spatial data; only use scans approved for repository use.
