@@ -1,4 +1,8 @@
 import ast
+import importlib.util
+import sys
+import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,3 +132,73 @@ def test_cpu_installer_is_independent_and_idempotent(pinned_dino_sources):
 def test_cpu_installer_rejects_unexpected_upstream_layout(tmp_path):
     with pytest.raises(RuntimeError, match="Pinned upstream DINO source is missing"):
         _install_cpu_backend(tmp_path)
+
+
+def test_cpu_registry_precedes_modal_and_forwards_model_and_thread_settings(pinned_dino_sources, monkeypatch):
+    package = pinned_dino_sources
+    _install_cpu_backend(package)
+    captured = {}
+
+    class Service:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    package_names = (
+        "litereality_agent", "litereality_agent.models",
+        "litereality_agent.models.grounding_dino",
+    )
+    for name in package_names:
+        module = types.ModuleType(name)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    sys.modules["litereality_agent"].models = sys.modules["litereality_agent.models"]
+    sys.modules["litereality_agent.models"].grounding_dino = sys.modules[
+        "litereality_agent.models.grounding_dino"
+    ]
+    service_module = types.ModuleType("litereality_agent.models.grounding_dino.service")
+    service_module.DinoSubprocessService = Service
+    monkeypatch.setitem(sys.modules, service_module.__name__, service_module)
+    sys.modules["litereality_agent.models.grounding_dino"].service = service_module
+
+    spec = importlib.util.spec_from_file_location("cpu_registry_test", package / "models/registry.py")
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    settings = SimpleNamespace(
+        dino_backend="cpu", dino_python="/absolute/cpu/python", dino_model="detector-id",
+        dino_embed_model="embedder-id", dino_cpu_threads=6,
+        modal_profile="configured", modal_token_id="token", modal_token_secret="secret",
+    )
+
+    registry.detection_from_settings(settings)
+
+    assert captured == {
+        "python": "/absolute/cpu/python", "model_id": "detector-id",
+        "embed_model_id": "embedder-id", "force_cpu": True, "cpu_threads": 6,
+    }
+
+
+def test_cpu_device_override_beats_available_cuda_and_mps(pinned_dino_sources, monkeypatch):
+    _install_cpu_backend(pinned_dino_sources)
+    torch = types.ModuleType("torch")
+    torch.cuda = SimpleNamespace(is_available=lambda: True)
+    torch.backends = SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True, is_built=lambda: True))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setenv("LR_DINO_FORCE_CPU", "1")
+    spec = importlib.util.spec_from_file_location("cpu_device_test", pinned_dino_sources / "models/device.py")
+    device = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(device)
+
+    assert device.pick_device() == "cpu"
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "invalid"])
+def test_worker_rejects_invalid_cpu_thread_count(pinned_dino_sources, monkeypatch, value):
+    _install_cpu_backend(pinned_dino_sources)
+    monkeypatch.setenv("LR_DINO_CPU_THREADS", value)
+    spec = importlib.util.spec_from_file_location(
+        "cpu_worker_test", pinned_dino_sources / "models/grounding_dino/worker.py"
+    )
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    with pytest.raises(ValueError, match="LR_DINO_CPU_THREADS must be a positive integer"):
+        worker._configure_torch()

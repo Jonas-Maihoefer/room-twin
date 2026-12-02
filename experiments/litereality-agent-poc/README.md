@@ -26,7 +26,11 @@ Local DINO does not remove the other remote services required by the complete re
 Use Python 3.12. These commands create an isolated inference environment, separate from Room Twin's
 backend environment. The pinned versions align with the upstream Modal image (PyTorch 2.5.1,
 Torchvision 0.20.1, Transformers 4.51.3, Pillow 11.1.0, NumPy 1.26.4). The PyTorch CPU wheel index
-is used for Torch packages.
+is used for Torch packages. PyTorch's version table pairs 2.5.1 with Torchvision 0.20.1, and the
+Transformers 4.51.3 install guide lists PyTorch 2.0+ as tested. See the [PyTorch version table](https://pytorch.org/get-started/previous-versions/)
+and [Transformers 4.51.3 install guide](https://huggingface.co/docs/transformers/v4.51.3/installation).
+The exact model-checkpoint combination still needs the real CPU smoke run before runtime support is
+claimed on a platform.
 
 PowerShell:
 
