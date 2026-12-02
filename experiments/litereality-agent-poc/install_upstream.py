@@ -302,6 +302,7 @@ def _install_cpu_backend(package: Path) -> None:
     installed = (
         'Literal["auto", "cpu", "local", "modal"]' in texts[settings]
         and "dino_cpu_threads" in texts[settings]
+        and "LR_DINO_CPU_ENV_FILE" in texts[settings]
         and "force_cpu=True" in texts[registry]
         and "LR_DINO_FORCE_CPU" in texts[device]
         and "embed_model_id" in texts[service]
@@ -312,6 +313,9 @@ def _install_cpu_backend(package: Path) -> None:
         return
 
     st = texts[settings]
+    st = _replace_once(st, settings.name,
+        '_env_file=(root / "models.env", root / ".env"),',
+        '_env_file=(root / "models.env", Path(' + repr(str(HERE.resolve())) + ') / ".env", root / ".env"),  # LR_DINO_CPU_ENV_FILE')
     st = _replace_once(st, settings.name,
         'dino_backend: Literal["auto", "local", "modal"] = Field(',
         'dino_backend: Literal["auto", "cpu", "local", "modal"] = Field(')
@@ -410,15 +414,16 @@ def _install_cpu_backend(package: Path) -> None:
     svc = _replace_once(svc, service.name,
         '        # Model-loading progress can fill an unread stderr PIPE and deadlock the worker.\n'
         '        self._stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")\n',
-        '        if not Path(self.python).expanduser().is_absolute():\n'
-        '            raise RuntimeError(f"LR_DINO_PYTHON must be an absolute interpreter path: {self.python}")\n'
-        '        if not Path(self.python).is_file():\n'
-        '            raise RuntimeError(f"LR_DINO_PYTHON does not exist or is not a file: {self.python}; install the isolated DINO environment first")\n'
-        '        try:\n            check = subprocess.run([self.python, "-c", "pass"], capture_output=True, text=True, timeout=10)\n'
-        '        except (OSError, subprocess.TimeoutExpired) as exc:\n'
-        '            raise RuntimeError(f"Cannot run LR_DINO_PYTHON {self.python}; verify the configured path points to a working Python interpreter: {exc}") from exc\n'
-        '        if check.returncode != 0:\n'
-        '            raise RuntimeError(f"LR_DINO_PYTHON is not a working interpreter ({self.python}): {check.stderr[-500:]}")\n'
+        '        if self.force_cpu:\n'
+        '            if not Path(self.python).expanduser().is_absolute():\n'
+        '                raise RuntimeError(f"LR_DINO_PYTHON must be an absolute interpreter path: {self.python}")\n'
+        '            if not Path(self.python).is_file():\n'
+        '                raise RuntimeError(f"LR_DINO_PYTHON does not exist or is not a file: {self.python}; install the isolated DINO environment first")\n'
+        '            try:\n                check = subprocess.run([self.python, "-c", "pass"], capture_output=True, text=True, timeout=10)\n'
+        '            except (OSError, subprocess.TimeoutExpired) as exc:\n'
+        '                raise RuntimeError(f"Cannot run LR_DINO_PYTHON {self.python}; verify the configured path points to a working Python interpreter: {exc}") from exc\n'
+        '            if check.returncode != 0:\n'
+        '                raise RuntimeError(f"LR_DINO_PYTHON is not a working interpreter ({self.python}): {check.stderr[-500:]}")\n'
         '        # Model-loading progress can fill an unread stderr PIPE and deadlock the worker.\n'
         '        self._stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")\n')
 

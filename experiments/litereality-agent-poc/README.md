@@ -119,10 +119,11 @@ smoke run does one warm round and validates the real model outputs.
 
 ### Configuration and troubleshooting
 
-Environment variables take precedence over `models.env`, which takes precedence over `.env`, as in
-upstream. `RunContext` serializes the selected backend, both checkpoint IDs, interpreter and thread
-count into stage subprocesses. Explicit `cpu` is checked before Modal credentials. To return to the
-existing remote provider set `LR_DINO_BACKEND=modal`; to restore automatic selection set `auto`.
+Configuration precedence remains process environment, upstream checkout `.env`, experiment `.env`,
+then upstream `models.env`. `RunContext` serializes the selected backend, both checkpoint IDs,
+interpreter and thread count into stage subprocesses. Explicit `cpu` is checked before Modal
+credentials. To return to the existing remote provider set `LR_DINO_BACKEND=modal`; to restore
+automatic selection set `auto`.
 
 If the interpreter fails, verify that `LR_DINO_PYTHON` points to the environment executable and run
 `<interpreter> -m pip show torch torchvision transformers pillow numpy`. If the worker reports a

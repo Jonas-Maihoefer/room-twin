@@ -16,6 +16,9 @@ def pinned_dino_sources(tmp_path):
         "settings.py": '''from typing import Literal
 from pydantic import Field
 class Settings:
+    @classmethod
+    def load(cls, root):
+        return cls(_env_file=(root / "models.env", root / ".env"))
     dino_backend: Literal["auto", "local", "modal"] = Field(
         default="auto", validation_alias="LR_DINO_BACKEND"
     )
@@ -114,6 +117,7 @@ def test_cpu_installer_is_independent_and_idempotent(pinned_dino_sources):
 
     assert 'Literal["auto", "cpu", "local", "modal"]' in settings
     assert "dino_cpu_threads" in settings and '"LR_DINO_CPU_THREADS"' in settings
+    assert "LR_DINO_CPU_ENV_FILE" in settings
     assert 'settings.dino_backend in {"cpu", "local"}' in registry
     assert "force_cpu=True" in registry
     assert 'os.environ.get("LR_DINO_FORCE_CPU") == "1"' in device
