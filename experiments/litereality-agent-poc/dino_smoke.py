@@ -24,22 +24,12 @@ def _percentile(values: list[float], percentile: float) -> float | None:
 def _peak_memory_bytes() -> int | None:
     if os.name == "nt":
         try:
-            import ctypes
-            from ctypes import wintypes
-
-            class ProcessMemoryCounters(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
-                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
-
-            counters = ProcessMemoryCounters()
-            counters.cb = ctypes.sizeof(counters)
-            get_memory = ctypes.windll.psapi.GetProcessMemoryInfo
-            get_memory(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
-            return int(counters.PeakWorkingSetSize)
-        except (OSError, AttributeError, ValueError):
+            import psutil
+        except ImportError:
+            return None
+        try:
+            return int(psutil.Process().memory_info().peak_wset)
+        except (OSError, AttributeError, psutil.Error):
             return None
     try:
         import resource
@@ -55,27 +45,16 @@ def _peak_worker_memory_bytes(pid: int | None) -> int | None:
         return None
     if os.name == "nt":
         try:
-            import ctypes
-            from ctypes import wintypes
-
-            class Counters(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
-                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
-
-            handle = ctypes.windll.kernel32.OpenProcess(0x0400 | 0x0010, False, pid)
-            if not handle:
-                return None
-            try:
-                counters = Counters()
-                counters.cb = ctypes.sizeof(counters)
-                if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-                    return int(counters.PeakWorkingSetSize)
-            finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
-        except (OSError, AttributeError, ValueError):
+            import psutil
+        except ImportError:
+            return None
+        try:
+            root = psutil.Process(pid)
+            processes = [root, *root.children(recursive=True)]
+            # The venv launcher may own the actual interpreter as a child on Windows.
+            # Summing each process's high-water mark is a conservative process-tree bound.
+            return sum(int(process.memory_info().peak_wset) for process in processes)
+        except (OSError, AttributeError, psutil.Error):
             return None
     try:
         status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
@@ -109,6 +88,27 @@ def _installed_ram_bytes() -> int | None:
     except (OSError, AttributeError, ValueError):
         pass
     return None
+
+
+def _cpu_model() -> str:
+    if os.name == "nt":
+        try:
+            import winreg
+
+            key_path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except (ImportError, OSError):
+            pass
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        try:
+            for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.lower().startswith(("model name", "hardware")) and ":" in line:
+                    return line.split(":", 1)[1].strip()
+        except OSError:
+            pass
+    return platform.processor() or platform.machine() or "unknown"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -190,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         "images": [],
         "timings_seconds": {},
         "benchmark": {"enabled": args.benchmark, "iterations": repeats, "batch_sizes": [1, min(len(images), 16)]},
-        "hardware": {"os": platform.platform(), "cpu": platform.processor(), "ram_bytes": _installed_ram_bytes()},
+        "hardware": {"os": platform.platform(), "cpu": _cpu_model(), "ram_bytes": _installed_ram_bytes()},
         "dependencies": {"torch": torch.__version__, "torchvision": torchvision.__version__, "transformers": transformers.__version__, "pillow": PIL.__version__, "numpy": np.__version__},
     }
     try:
@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         results["ended_at"] = datetime.now(timezone.utc).isoformat()
         results["timings_seconds"]["total_wall_clock"] = time.perf_counter() - total_started
         results["peak_caller_memory_bytes"] = _peak_memory_bytes()
-        results["peak_worker_memory_bytes"] = _peak_worker_memory_bytes(
+        results["peak_worker_process_tree_working_set_bytes_upper_bound"] = _peak_worker_memory_bytes(
             service._proc.pid if service._proc is not None else None
         )
         service.close()

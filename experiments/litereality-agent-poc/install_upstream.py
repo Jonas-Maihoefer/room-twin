@@ -333,14 +333,18 @@ def _install_cpu_backend(package: Path) -> None:
         '    if settings.dino_backend == "local":',
         '    if settings.dino_backend in {"cpu", "local"}:')
     reg = _replace_once(reg, registry.name,
-        '        if not settings.dino_python:\n            raise RuntimeError("Local DINO requires LR_DINO_PYTHON pointing to a CUDA-enabled "\n                               "torch/transformers environment.")\n        return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model, require_cuda=True)',
+        '        if not settings.dino_python:\n            raise RuntimeError("Local DINO requires LR_DINO_PYTHON pointing to a CUDA-enabled "\n'
+        '                               "torch/transformers environment.")\n'
+        '        return DinoSubprocessService(python=str(settings.dino_python),\n'
+        '                                     model_id=settings.dino_model, require_cuda=True)',
         '        if not settings.dino_python:\n'
         '            raise RuntimeError("Local DINO requires LR_DINO_PYTHON pointing to a valid isolated Python environment.")\n'
         '        if settings.dino_backend == "cpu":\n'
-        '            return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model,\n'
-        '                embed_model_id=settings.dino_embed_model, force_cpu=True, cpu_threads=settings.dino_cpu_threads)\n'
-        '        return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model,\n'
-        '            embed_model_id=settings.dino_embed_model, require_cuda=True)')
+        '            return DinoSubprocessService(python=str(settings.dino_python),\n'
+        '                model_id=settings.dino_model, embed_model_id=settings.dino_embed_model,\n'
+        '                force_cpu=True, cpu_threads=settings.dino_cpu_threads)\n'
+        '        return DinoSubprocessService(python=str(settings.dino_python),\n'
+        '                                     model_id=settings.dino_model, require_cuda=True)')
 
     dev = texts[device]
     dev = _replace_once(dev, device.name,

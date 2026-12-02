@@ -18,7 +18,9 @@ from pydantic import Field
 class Settings:
     @classmethod
     def load(cls, root):
-        return cls(_env_file=(root / "models.env", root / ".env"))
+        return cls(
+            _env_file=(root / "models.env", root / ".env"),
+        )
     dino_backend: Literal["auto", "local", "modal"] = Field(
         default="auto", validation_alias="LR_DINO_BACKEND"
     )
@@ -37,7 +39,8 @@ class Settings:
         if not settings.dino_python:
             raise RuntimeError("Local DINO requires LR_DINO_PYTHON pointing to a CUDA-enabled "
                                "torch/transformers environment.")
-        return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model, require_cuda=True)
+        return DinoSubprocessService(python=str(settings.dino_python),
+                                     model_id=settings.dino_model, require_cuda=True)
 ''',
         "models/device.py": '''import os
 def pick_device():
@@ -49,7 +52,9 @@ def pick_device():
 import os, subprocess, tempfile, sys
 from pathlib import Path
 class Service:
-    def __init__(self, *, model_id=None, env=None, require_cuda: bool = False, command=None):
+    def __init__(self, *, model_id=None, env=None,
+        require_cuda: bool = False,
+        command=None):
         self.python = sys.executable
         self.command = command or [self.python]
         self.model_id = model_id or os.environ.get("LR_DINO_MODEL")

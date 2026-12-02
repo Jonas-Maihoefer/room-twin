@@ -107,11 +107,29 @@ The utility reports worker startup, cold first calls (including model loading an
 warm detection latency, warm embedding latency and batch size, software versions, image dimensions,
 effective threads/device and model IDs. It does not claim download time separately from cold model
 loading. Run separate processes with `--threads 4`, `6`, and `12` to compare thread counts. Record the
-CPU model, OS and installed RAM from the host alongside `dino-results.json`; the script records OS
-and CPU strings but does not infer unavailable system details. Run benchmarks on representative
-images and compare medians/ranges; p95 is reported only over the recorded warm samples. Inference is
-CPU and memory intensive, especially during first model load. A Ryzen 5 1600 result must be measured
-on that CPU; this repository does not claim a result without that run.
+script records OS, CPU string, installed RAM and dependency versions. Its memory fields report caller
+peak working set and a conservative worker process-tree upper bound (sum of member high-water marks).
+Run benchmarks on representative images and compare medians/ranges; p95 is reported only over the
+recorded warm samples. Inference is CPU and memory intensive, especially during first model load.
+
+On the Windows 10 development host with an AMD Ryzen 5 1600 (6 cores / 12 threads), 16 GiB RAM,
+CPU-only PyTorch 2.5.1+cpu and the dependencies above, two 1920x1440 room frames produced the
+following observed warm times with the default checkpoints. Each run used two measured warm
+iterations per image; DINOv2 batches contained two images:
+
+| Worker threads | GroundingDINO warm per image, median (range) | DINOv2 warm single image, median (range) | DINOv2 batch of 2, median (range) |
+| ---: | ---: | ---: | ---: |
+| 4 | 11.87 s (11.09–14.28) | 0.166 s (0.165–0.183) | 0.322 s (0.316–0.328) |
+| 6 | 11.65 s (11.54–11.86) | 0.200 s (0.198–0.203) | 0.388 s (0.376–0.399) |
+| 12 | 7.47 s (7.34–7.77) | 0.154 s (0.151–0.157) | 0.281 s (0.274–0.288) |
+
+The 4- and 12-thread runs reported cold GroundingDINO calls of about 228 s and 220 s and cold
+DINOv2 calls of about 47 s each. Cold timings include model initialization and any download and
+vary with cache and disk state; these small runs are not a general performance guarantee. They
+suggest 12 threads for faster warm detection on this host, while 6 remains a reasonable default
+when other work shares the CPU. In the 12-thread run, caller peak working set was 304 MB and the
+worker process-tree upper bound was 2.22 GB. These measurements were actually run on the Ryzen 5
+1600 and do not represent Modal GPU performance.
 
 For repeated benchmarking, pass at least two representative images with `--benchmark --iterations 5`.
 Run the command separately with `--threads 4`, `6`, and `12` to compare settings. A single-image
@@ -140,8 +158,9 @@ This changes the previously Modal-only DINO design recorded in #18/#27; CPU-spec
 tracked independently: provider selection, real CPU detections and embeddings, subprocess reuse,
 thread configuration and reproducible setup. Modal and TRELLIS results must be verified separately.
 
-Platforms exercised are listed in the pull request evidence. Do not treat mock tests or benchmark
-results from other hardware as proof of Ryzen 5 1600 performance.
+Windows 10 with Python 3.12.10 and the Ryzen 5 1600 was exercised for real CPU inference. Linux
+commands are documented but were not exercised in this change. Do not treat mock tests or results
+from other hardware as proof of Ryzen 5 1600 performance.
 
 Experiment, getrennt von der OpenUSD-Pipeline in `backend/`.
 
