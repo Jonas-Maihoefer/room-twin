@@ -24,6 +24,15 @@ flowchart LR
 
 The earlier API proposal added planned arrows from Swift to a FastAPI transport and from the processor back to Swift. Those links were not implemented; the existing `/scans` endpoint is only a JSON validation stub. Current integration is still unresolved, but the selected backend is now LiteReality-Agent.
 
+This was the earlier proposed transport flow; dashed links were planned only:
+
+```mermaid
+flowchart LR
+    IOS["Swift app"] -. "planned scan upload" .-> API["FastAPI JSON validation stub"]
+    API -. "planned local processing orchestration" .-> CLI["Python/OpenUSD processor"]
+    CLI -. "planned result download" .-> IOS
+```
+
 ## Previous LiteReality-Agent upstream architecture
 
 At pinned upstream commit [`28ffe1fd`](https://github.com/LiteReality/LiteReality-Agent/tree/28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1), LiteReality-Agent's agent provider layer included **Claude Code** and **Codex** harnesses. The harness owned the agent loop, tools, hooks and normalized event stream, while model inference was a separate concern. The upstream architecture documents capability differences: Claude Code could host tools in process and support hooks/allowlists/cost reporting; Codex used an out-of-process MCP bridge and had different shell/step/cost limitations. These are descriptions of that upstream revision, not Room Twin's chosen operational setup.
