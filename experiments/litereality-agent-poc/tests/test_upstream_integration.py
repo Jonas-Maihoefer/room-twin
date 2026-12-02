@@ -13,6 +13,7 @@ import os
 import struct
 import sys
 import types
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,6 +85,8 @@ def upstream():
     open3d = types.ModuleType("open3d")
     open3d.io = SimpleNamespace(read_triangle_mesh=lambda *_args, **_kwargs: None)
     sys.modules["open3d"] = open3d
+    # Scene-init CLI imports bbox_polish, but these tests never execute its image detector.
+    sys.modules["cv2"] = types.ModuleType("cv2")
     preprocessing = types.ModuleType(
         "litereality_agent.pipeline.scene_init.ingest.preprocessing.vendor.litereality.scene_preprocessing"
     )
@@ -110,6 +113,7 @@ def upstream():
     from litereality_agent.models import registry
     from litereality_agent.models.trellis import remote_service
     from litereality_agent.pipeline.scene_init.reconstruct import flow, service
+    cli = importlib.import_module("litereality_agent.cli")
 
     remote_service.ENV_CONFIG = {}
     return SimpleNamespace(
@@ -119,6 +123,7 @@ def upstream():
         flow=flow,
         service=service,
         stage=importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct"),
+        cli=cli,
     )
 
 
@@ -555,6 +560,104 @@ def test_explicit_chair_qc_flag_fails_before_pipeline_execution(monkeypatch, tmp
         flow.main(["--scan", str(tmp_path), "--chair-qc"])
     assert error.value.code == 2
     assert "chair repair is temporarily unsupported in this PoC" in capsys.readouterr().err
+
+
+def test_public_chair_qc_request_reaches_clear_reconstruction_cli_rejection(
+    monkeypatch, tmp_path, upstream, capsys
+):
+    from litereality_agent.pipeline.context import RunContext
+    scene_cli_flow = importlib.import_module("litereality_agent.pipeline.scene_init.flow")
+
+    captured = {}
+
+    class Runner:
+        def run(self, _context, **kwargs):
+            captured.update(kwargs)
+            return []
+
+    monkeypatch.setattr(upstream.cli, "PipelineRunner", Runner)
+    monkeypatch.setattr(upstream.cli, "_context", lambda _args: object())
+    monkeypatch.setattr(
+        upstream.cli,
+        "_live_viewer",
+        lambda _args, _context: nullcontext(lambda _note: None),
+    )
+    monkeypatch.setattr(upstream.cli, "_print_results", lambda _results: 0)
+    args = upstream.cli._parser().parse_args(["run", "scan-a", "--chair-qc"])
+    assert args.handler(args) == 0
+    assert captured["options"]["reconstruct"] == {"chair_qc": True}
+
+    context = RunContext(
+        "scan-a", tmp_path, tmp_path / "scene", tmp_path, tmp_path,
+        SimpleNamespace(procedural_model="test-model"),
+    )
+    monkeypatch.setattr(
+        upstream.stage,
+        "run_module",
+        lambda _context, _module, stage_args, **_kwargs: scene_cli_flow.main(
+            [str(value) for value in stage_args]
+        ),
+    )
+    with pytest.raises(SystemExit) as error:
+        upstream.stage.run(context, captured["options"]["reconstruct"])
+    assert error.value.code == 2
+    assert "chair repair is temporarily unsupported in this PoC" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [[], ["--no-chair-qc"]], ids=["default", "explicitly-disabled"])
+def test_public_pipeline_cli_propagates_chair_qc_disabled_by_default(
+    monkeypatch, upstream, flags
+):
+    captured = {}
+
+    class Runner:
+        def run(self, _context, **kwargs):
+            captured.update(kwargs)
+            return []
+
+    monkeypatch.setattr(upstream.cli, "PipelineRunner", Runner)
+    monkeypatch.setattr(upstream.cli, "_context", lambda _args: object())
+    monkeypatch.setattr(
+        upstream.cli,
+        "_live_viewer",
+        lambda _args, _context: nullcontext(lambda _note: None),
+    )
+    monkeypatch.setattr(upstream.cli, "_print_results", lambda _results: 0)
+
+    args = upstream.cli._parser().parse_args(["run", "scan-a", *flags])
+    assert args.handler(args) == 0
+    assert captured["options"]["reconstruct"] == {"chair_qc": False}
+
+
+def test_installer_repairs_older_install_missing_public_cli_defaults(
+    monkeypatch, upstream, capsys
+):
+    cli_path = upstream.checkout / "src/litereality_agent/cli.py"
+    installed = cli_path.read_text(encoding="utf-8")
+    legacy = installed.replace(
+        'getattr(args, "chair_qc", False)', 'getattr(args, "chair_qc", True)'
+    ).replace(
+        '"--chair-qc", dest="chair_qc", action="store_true", default=False,\n'
+        '        help="unsupported in this PoC; requesting automatic chair repair fails clearly",',
+        '"--chair-qc", dest="chair_qc", action="store_true", default=True,\n'
+        '        help="QC generated chair meshes and regenerate the ones that fail (default)",',
+    )
+    assert legacy != installed
+    cli_path.write_text(legacy, encoding="utf-8")
+    try:
+        installer_module = importlib.import_module("install_upstream")
+        monkeypatch.setattr(
+            installer_module.subprocess,
+            "run",
+            lambda *_args, **_kwargs: SimpleNamespace(stdout=PIN + "\n"),
+        )
+        install(upstream.checkout)
+        assert "Updated LiteReality-Agent CLI defaults" in capsys.readouterr().out
+        corrected = cli_path.read_text(encoding="utf-8")
+        assert 'getattr(args, "chair_qc", False)' in corrected
+        assert '"--chair-qc", dest="chair_qc", action="store_true", default=False,' in corrected
+    finally:
+        cli_path.write_text(installed, encoding="utf-8")
 
 
 def test_supported_reconstruction_stage_does_not_enable_chair_qc(monkeypatch, tmp_path, upstream):

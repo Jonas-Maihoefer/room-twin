@@ -38,12 +38,22 @@ def install(checkout: Path) -> None:
     reconstruction_stage = package / "pipeline" / "scene_init" / "reconstruct" / "__init__.py"
     scene_init_flow = package / "pipeline" / "scene_init" / "flow.py"
     runner = package / "pipeline" / "runner.py"
+    cli = package / "cli.py"
     chair_repair = package / "pipeline" / "scene_init" / "reconstruct" / "mesh_qc" / "chair_repair.py"
-    for path in (registry, reconstruction, reconstruction_service, reconstruction_stage, scene_init_flow, runner, chair_repair):
+    for path in (
+        registry,
+        reconstruction,
+        reconstruction_service,
+        reconstruction_stage,
+        scene_init_flow,
+        runner,
+        cli,
+        chair_repair,
+    ):
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream file is missing: {path}")
 
-    if (
+    integration_installed = (
         "trellis_mode" in runner.read_text(encoding="utf-8")
         and "Only the university RemoteTrellisService" in reconstruction_service.read_text(encoding="utf-8")
         and "Chair repair is temporarily unsupported in this PoC." in chair_repair.read_text(encoding="utf-8")
@@ -53,7 +63,21 @@ def install(checkout: Path) -> None:
         and "chair repair is temporarily unsupported in this PoC" in scene_init_flow.read_text(encoding="utf-8")
         and "context.environment" in reconstruction_stage.read_text(encoding="utf-8")
         and "local TRELLIS fallback is disabled" in reconstruction.read_text(encoding="utf-8")
-    ):
+    )
+    cli_text = cli.read_text(encoding="utf-8")
+    cli_defaults_patched = (
+        'getattr(args, "chair_qc", False)' in cli_text
+        and '"--chair-qc", dest="chair_qc", action="store_true", default=False,' in cli_text
+        and "requesting automatic chair repair fails clearly" in cli_text
+    )
+    if integration_installed and not cli_defaults_patched:
+        # Older installs already have all adapter changes, but their public CLI still enables
+        # chair repair by default. Correct that file in place instead of reapplying every patch.
+        cli_text = _patch_cli_defaults(cli_text, cli.name)
+        cli.write_text(cli_text, encoding="utf-8")
+        print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
+        return
+    if integration_installed and cli_defaults_patched:
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
 
@@ -213,6 +237,8 @@ def install(checkout: Path) -> None:
         + scene_init_flow_text[repair_stage_end:]
     )
 
+    cli_text = _patch_cli_defaults(cli_text, cli.name)
+
     repair_text = chair_repair.read_text(encoding="utf-8")
     begin = repair_text.index("    from litereality_agent.settings import load_settings\n", repair_text.index("def _trellis_one("))
     finish = repair_text.index("\n\ndef repair_scan(", begin)
@@ -248,6 +274,23 @@ def install(checkout: Path) -> None:
     chair_repair.write_text(repair_text, encoding="utf-8")
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
+
+
+def _patch_cli_defaults(source: str, filename: str) -> str:
+    source = _replace_once(
+        source,
+        filename,
+        'return {"chair_qc": getattr(args, "chair_qc", True)}',
+        'return {"chair_qc": getattr(args, "chair_qc", False)}',
+    )
+    return _replace_once(
+        source,
+        filename,
+        '"--chair-qc", dest="chair_qc", action="store_true", default=True,\n'
+        '        help="QC generated chair meshes and regenerate the ones that fail (default)",',
+        '"--chair-qc", dest="chair_qc", action="store_true", default=False,\n'
+        '        help="unsupported in this PoC; requesting automatic chair repair fails clearly",',
+    )
 
 
 def main() -> int:
