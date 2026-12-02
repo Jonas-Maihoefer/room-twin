@@ -1,5 +1,7 @@
 # RoomPlan and USDZ validation
 
+> **Legacy backend verification:** the OpenUSD verification below applies to the retained replacement processor. LiteReality-Agent is the active backend direction; see [active architecture](../architecture/architecture.md) and [legacy history](../legacy/python-openusd-pipeline.md).
+
 ## Implemented offline verification
 
 The Swift scanner produces RoomPlan USDZ, JSON and metadata files. The backend can process those files independently through the Python CLI; no iOS-to-FastAPI connection is required or implemented.

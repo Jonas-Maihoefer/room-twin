@@ -1,45 +1,66 @@
-# System flow — implemented and planned
+# System and deployment flow
 
-[Architecture](architecture.md) | [Technology stack](tech-stack.md)
+[Active architecture](architecture.md) · [LiteReality-Agent stages](litereality-agent.md)
 
-## Implemented local scan-to-USDZ workflow
+## Overall system
 
-~~~mermaid
+```mermaid
 flowchart LR
-    A["Swift/SwiftUI iOS scanner<br/>RoomPlan + ARKit"] --> B["room.usdz + room.json<br/>+ metadata.json"]
-    B --> C["Local Python CLI<br/>OpenUSD / usd-core"]
-    M["Backend-owned catalog<br/>catalog.json + .usdc models"] --> C
-    C --> D["Standalone enhanced USDZ<br/>+ replacement report"]
-    D --> E["Compatible USDZ viewer"]
-~~~
+    APP["Native Swift iOS app<br/>RoomPlan + ARKit"] --> FILES["Scan directory / shared ZIP<br/>RoomPlan, RGB-D frames, classified mesh"]
+    FILES -. "transfer method and protocol unresolved" .-> BOUNDARY["Unspecified integration boundary"]
+    BOUNDARY -. "integration not implemented" .-> BACKEND["LiteReality-Agent backend"]
+    BACKEND --> OUTPUT["Upstream reconstructed-room outputs"]
+    OUTPUT -. "result contract and delivery unresolved" .-> APP
+    BACKEND --> SERVICES["Model and inference services<br/>see deployment view"]
+```
 
-1. The native Swift scanner captures a room with RoomPlan and exports USDZ and JSON scan data plus metadata.
-2. A developer supplies those files to the Python CLI as local inputs; the iOS app does not call the backend.
-3. The backend parses the JSON, inspects the USD scene, matches furniture by UUID, and selects a backend-owned model using category and attribute rules.
-4. OpenUSD replaces supported furniture while preserving unmatched placeholders and room architecture.
-5. OpenUSD packages a standalone enhanced USDZ. A JSON report records per-object decisions and package/geometry diagnostics.
-6. The enhanced USDZ can be opened independently in a compatible viewer. The processor does not render or prove visual quality.
+Dashed arrows mark unresolved work, not operational network links. The iOS app currently exports and shares local files. The FastAPI `/scans` stub accepts a JSON envelope only; it does not accept or transfer these files.
 
-The real fixture initially contains eight furniture objects: three chairs, two tables and one shelf are replaced; one cabinet and one bed are preserved because the catalog has no matching model. This is intentional fallback behavior.
+## LiteReality-Agent processing
 
-## Planned iOS/API transport
-
-~~~mermaid
+```mermaid
 flowchart LR
-    IOS["Swift app"] -. "planned upload" .-> API["FastAPI transport"]
-    API -. "planned local processing orchestration" .-> CLI["Python/OpenUSD processor"]
-    CLI -. "planned result download" .-> IOS
-~~~
+    SCAN["Room Twin scan"] --> CONV["Input conversion PoC"]
+    CONV --> ING["ingest"] --> REC["reconstruct"] --> SEED["seed room"] --> AUTHOR["agentic author"] --> PUBLISH["publish / compile"] --> ARTIFACTS["GLB, Blender and viewer outputs upstream"]
+    REC --> GD["GroundingDINO detections"]
+    REC --> DINO["DINOv2 visual features"]
+    REC --> TRELLIS["TRELLIS.2 or procedural assets"]
+    GD --> REC
+    DINO --> REC
+    TRELLIS --> SEED
+```
 
-Swift-to-FastAPI upload and enhanced USDZ download are not implemented. The existing POST /scans accepts only a JSON validation envelope and responds accepted-stub; it does not accept USDZ files, persist scans or invoke processing. Authentication, storage, jobs and a transport contract remain future work.
+The upstream stage order is `ingest → reconstruct → seed → author → publish`. The Room Twin converter produces upstream-compatible per-frame files. The TRELLIS.2 adapter and installer are implemented on `main`, but the complete pipeline is not an end-to-end Room Twin workflow and the latest live smoke did not verify a successful GLB. Stage details and statuses are in [LiteReality-Agent architecture](litereality-agent.md).
 
-## Status
+## Agent and model infrastructure
 
-- [x] Native RoomPlan app exports real USDZ, JSON and metadata.
-- [x] Offline Python/OpenUSD replacement CLI and independent backend asset catalog.
-- [x] Standalone USDZ packaging and automated package/geometry validation.
-- [x] Real scan fixture and backend integration tests.
-- [ ] Swift upload and processed USDZ download through FastAPI.
-- [ ] Manual rendered viewer verification on the generated result.
+```mermaid
+flowchart LR
+    PIPE["LiteReality-Agent pipeline"] --> HARNESS["Deep Agents<br/>target agent loop and tools"]
+    HARNESS -->|"LangChain model interface"| GATEWAY["LiteLLM Gateway"]
+    GATEWAY -. "requested route: OpenRouter; issue discrepancy pending" .-> PROVIDER["Model provider"]
+    PROVIDER --> MODEL["Initial coding model identifier<br/>not verified against current issue decision"]
+    HARNESS --> TOOLS["Capability tools<br/>files, rendering, critic, collision"]
+    TOOLS --> WORKSPACE["Scoped run workspace"]
+```
 
-See the [verification guide](../testing/ios-roomplan-validation.md). No GLB output step is part of the selected architecture.
+Deep Agents and LiteLLM are not fully integrated on `main`. The gateway owns provider routing/credentials; the harness owns orchestration/tools. See [#28](https://github.com/Jonas-Maihoefer/room-twin/issues/28) and [#29](https://github.com/Jonas-Maihoefer/room-twin/issues/29).
+
+## Deployment view
+
+```mermaid
+flowchart TB
+    subgraph ORCH["Backend orchestration target"]
+        RUNNER["LiteReality-Agent runner"] --> DEEP["Deep Agents harness"]
+        DEEP --> LLM["LiteLLM Gateway"]
+    end
+    LLM -. "requested OpenRouter route; model/provider mismatch unresolved" .-> OPENROUTER["OpenRouter / coding model"]
+    RUNNER -. "via pinned-upstream installer" .-> TRELLIS_ADAPTER["Implemented TRELLIS.2 adapter"]
+    TRELLIS_ADAPTER -->|"request path implemented; successful live result unverified"| UNI_T["University TRELLIS.2 service<br/>base: trellis.aurilabs.de"]
+    RUNNER -. "tentative university hosting; upstream issue also names Modal L4" .-> UNI_G["GroundingDINO service"]
+    RUNNER -. "tentative university hosting; upstream issue also names Modal L4" .-> UNI_D["DINOv2 service"]
+    RUNNER -. "provider and model pending" .-> IMG["University image model or Pollinations"]
+    DEEP --> WS["Isolated per-run workspace<br/>target security boundary"]
+```
+
+Dashed links represent planned or unresolved service connections. The TRELLIS.2 adapter targets the confirmed university service base `https://trellis.aurilabs.de`; PR #31's adapter tests and patching were verified, but a successful live GLB was not. GroundingDINO and DINOv2 university deployment is tentative. The LiteReality-Agent upstream provides Modal runtimes for DINO and TRELLIS, but issue #18 currently names Modal L4 for GroundingDINO/DINOv2. Reconcile this with the requested university-hosting plan before implementation. No TRELLIS request paths/auth contract, DINO service endpoints, hardware or deployment mechanism are specified here.

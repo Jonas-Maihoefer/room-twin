@@ -1,5 +1,9 @@
 # LiteReality-Agent PoC (Issue 18)
 
+> **Current on `main`:** the scan-input converter and university TRELLIS.2 adapter are implemented, including a pinned-upstream installer and standalone image-to-GLB smoke tool. The complete Room Twin pipeline, Deep Agents harness, LiteLLM model factory, university DINO services and end-to-end live reconstruction are not operational as an integrated Room Twin workflow. Offline adapter tests are documented below; the latest PR #31 report did not verify a successful live GLB.
+
+See the [active architecture](../../docs/architecture/architecture.md) and [stage/model status](../../docs/architecture/litereality-agent.md).
+
 Experiment, getrennt von der OpenUSD-Pipeline in `backend/`.
 
 - [UPSTREAM.md](UPSTREAM.md): welcher Upstream-Stand verwendet wird
