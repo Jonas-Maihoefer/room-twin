@@ -72,6 +72,11 @@ def upstream():
     if head != PIN:
         pytest.fail(f"Expected pinned upstream {PIN}, found {head}.")
     install(checkout)
+    # Check the result of the first installation directly. A second invocation
+    # would take the migration path and could hide a missing fresh-install write.
+    cli_source = (checkout / "src/litereality_agent/cli.py").read_text(encoding="utf-8")
+    assert 'getattr(args, "chair_qc", False)' in cli_source
+    assert '"--chair-qc", dest="chair_qc", action="store_true", default=False,' in cli_source
 
     for name in list(sys.modules):
         if name == "litereality_agent" or name.startswith("litereality_agent."):

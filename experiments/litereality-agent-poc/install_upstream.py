@@ -271,6 +271,7 @@ def install(checkout: Path) -> None:
     reconstruction_stage.write_text(reconstruction_stage_text, encoding="utf-8")
     scene_init_flow.write_text(scene_init_flow_text, encoding="utf-8")
     runner.write_text(runner_text, encoding="utf-8")
+    cli.write_text(cli_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
