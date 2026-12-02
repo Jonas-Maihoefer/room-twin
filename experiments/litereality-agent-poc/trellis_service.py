@@ -276,6 +276,8 @@ class RemoteTrellisService:
             raise TrellisError("pipeline_type conflicts with TRELLIS_MODE configuration.")
         if type(chair_repair) is not bool:
             raise TrellisError("chair_repair must be a boolean.")
+        if chair_repair:
+            raise TrellisError("Chair repair is temporarily unsupported in this PoC.")
         if type(seed) is not int:
             raise TrellisError("Seed must be an integer.")
         # Validate all inputs before any job can be submitted.
@@ -310,6 +312,7 @@ class RemoteTrellisService:
                 "resumed": False,
             }
             self.last_report["assets"].append(report)
+            metadata: dict[str, Any] | None = None
             try:
                 output = out / f"{asset_id}.glb"
                 metadata_path = out / f"{asset_id}.trellis.json"
@@ -317,21 +320,15 @@ class RemoteTrellisService:
                 metadata = self._read_metadata(metadata_path)
                 if (
                     metadata
-                    and metadata.get("job_id")
+                    and metadata.get("chair_repair") is True
                     and metadata.get("status") in {"queued", "running", "downloading", "interrupted"}
-                    and metadata.get("image_sha256") == image_hash
                     and type(metadata.get("seed")) is int
                     and metadata["seed"] > asset_seed
-                    and (metadata.get("chair_repair") or asset_id.startswith("ChairCluster"))
-                    and metadata.get("mode") in PIPELINE_TYPES
-                    and metadata.get("pipeline_type") == PIPELINE_TYPES[metadata["mode"]]
                 ):
-                    # Chair repair intentionally increments the seed. If its accepted
-                    # job survived a restart, continue that exact image/seed/mode before
-                    # the ordinary reconstruction request can submit another job.
-                    asset_seed = metadata["seed"]
-                    self.mode, self.pipeline_type = metadata["mode"], metadata["pipeline_type"]
-                    report.update(mode=self.mode, pipeline_type=self.pipeline_type, seed=asset_seed)
+                    raise TrellisError(
+                        f"{asset_id}: legacy chair-repair job is pending; preserve {metadata_path.name} "
+                        "and recover it deliberately before ordinary reconstruction."
+                    )
                 if self._cache_matches(metadata, output, image_hash, asset_seed):
                     report.update(
                         status="done",
@@ -372,8 +369,6 @@ class RemoteTrellisService:
                     print(f"[TRELLIS] {asset_id}: resuming job {job_id}")
                 else:
                     metadata = self._base_metadata(asset_id, image_hash, asset_seed)
-                    if chair_repair or asset_id.startswith("ChairCluster"):
-                        metadata["chair_repair"] = True
                     metadata.update(status="submitting", job_id=None)
                     _atomic_json(metadata_path, metadata)
                     print(f"[TRELLIS] {asset_id}: submitting reference image")
@@ -423,7 +418,15 @@ class RemoteTrellisService:
             except Exception as exc:
                 report.update(status="failed", error=self._sanitized_error(exc), elapsed_s=round(time.monotonic() - started, 2))
                 self._update_elapsed(batch_started)
-                self._mark_failure(out / f"{asset_id}.trellis.json", report, exc)
+                legacy_repair_is_pending = (
+                    metadata
+                    and metadata.get("chair_repair") is True
+                    and metadata.get("status") in {"queued", "running", "downloading", "interrupted"}
+                    and type(metadata.get("seed")) is int
+                    and metadata["seed"] > asset_seed
+                )
+                if not legacy_repair_is_pending:
+                    self._mark_failure(out / f"{asset_id}.trellis.json", report, exc)
                 raise
             finally:
                 self.mode, self.pipeline_type = configured_mode, configured_pipeline

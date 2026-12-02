@@ -81,6 +81,28 @@ def upstream():
     settings_module.LiteRealitySettings = _Settings
     settings_module.load_settings = lambda **_kwargs: _Settings()
     sys.modules["litereality_agent.settings"] = settings_module
+    open3d = types.ModuleType("open3d")
+    open3d.io = SimpleNamespace(read_triangle_mesh=lambda *_args, **_kwargs: None)
+    sys.modules["open3d"] = open3d
+    preprocessing = types.ModuleType(
+        "litereality_agent.pipeline.scene_init.ingest.preprocessing.vendor.litereality.scene_preprocessing"
+    )
+    preprocessing.Colors = type("Colors", (), {})
+    for name in (
+        "prepare_camera_data_for_retrieval", "process_all_folders", "process_object_images",
+        "extract_scene_data", "save_scene_data",
+    ):
+        setattr(preprocessing, name, lambda *_args, **_kwargs: None)
+    sys.modules[preprocessing.__name__] = preprocessing
+    roomplan = types.ModuleType(
+        "litereality_agent.pipeline.scene_init.ingest.preprocessing.vendor.litereality.roomplan"
+    )
+    for name in (
+        "extract_rgbd", "get_object_pose", "get_scene_usda", "get_wall_and_object_floor_files",
+        "get_line_segments_and_walls", "get_objects", "get_wall_holes",
+    ):
+        setattr(roomplan, name, lambda *_args, **_kwargs: None)
+    sys.modules[roomplan.__name__] = roomplan
     stages_module = types.ModuleType("litereality_agent.pipeline.stages")
     stages_module.STAGES = ()
     sys.modules["litereality_agent.pipeline.stages"] = stages_module
@@ -161,7 +183,7 @@ def test_real_reconstruction_flow_uses_remote_even_with_local_interpreter_and_pr
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
     image = tmp_path / "reference.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\nreference")
-    monkeypatch.setattr(upstream.flow, "collect_references", lambda _scan: [("Chair0", image)])
+    monkeypatch.setattr(upstream.flow, "collect_references", lambda _scan: [("ChairCluster0", image)])
     monkeypatch.setattr(upstream.flow.config, "set_scan", lambda _scan: None)
     recon_dir = tmp_path / "reconstructed_objs"
     monkeypatch.setattr(upstream.flow.config, "reconstruct_dir", lambda _scan: recon_dir)
@@ -173,6 +195,9 @@ def test_real_reconstruction_flow_uses_remote_even_with_local_interpreter_and_pr
     assert result["python"] is None
     assert len([call for call in calls if call[0] == "POST"]) == 1
     assert calls[0][2]["data"]["pipeline_type"] == "512"
+    assert "chair_repair" not in json.loads(
+        (recon_dir / "ChairCluster0.trellis.json").read_text(encoding="utf-8")
+    )
 
     upstream.service._SERVICE = None
     monkeypatch.setattr(upstream.flow.config, "reconstruct_dir", lambda _scan: tmp_path / "failed-reconstruct")
@@ -238,10 +263,6 @@ def test_real_pipeline_runner_invalidates_fast_mode_and_preserves_downstream_inv
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {"TRELLIS_MODE": "normal"})
-    image = tmp_path / "reference.png"
-    image.write_bytes(b"\x89PNG\r\n\x1a\nreference")
-    monkeypatch.setattr(upstream.flow, "collect_references", lambda _scan: [("Chair0", image)])
-
     from litereality_agent.pipeline.context import RunContext
     from litereality_agent.pipeline.result import StageResult, StageStatus
     from litereality_agent.pipeline.runner import PipelineRunner
@@ -252,6 +273,18 @@ def test_real_pipeline_runner_invalidates_fast_mode_and_preserves_downstream_inv
         scan="scan-a", capture_dir=tmp_path, scene_dir=scene, output_root=tmp_path,
         repo_root=tmp_path, settings=_Settings(),
     )
+    helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
+    from unittest.mock import patch
+
+    with patch.dict(os.environ, context.environment, clear=True):
+        helper.set_scan(context.scan)
+        routing = helper.work_root() / "routing" / "routing_manifest.json"
+        routing.parent.mkdir(parents=True)
+        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Chair0", "route": "trellis"}]}}))
+        refs_dir = helper.object_refs_root() / context.scan / "Chair0"
+        refs_dir.mkdir(parents=True)
+    image = refs_dir / "reference_1024.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nreference")
     root = context.object_root / "reconstructed_objs"
     root.mkdir(parents=True)
     output = root / "Chair0.glb"
@@ -312,6 +345,9 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
 
     with patch.dict(os.environ, context.environment, clear=True):
         helper.set_scan(context.scan)
+        routing = helper.work_root() / "routing" / "routing_manifest.json"
+        routing.parent.mkdir(parents=True)
+        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Chair0", "route": "trellis"}]}}))
         refs_dir = helper.object_refs_root() / context.scan / "Chair0"
         refs_dir.mkdir(parents=True)
     reference = refs_dir / "reference_1024.png"
@@ -366,6 +402,9 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
 
     with patch.dict(os.environ, context.environment, clear=True):
         helper.set_scan(context.scan)
+        routing = helper.work_root() / "routing" / "routing_manifest.json"
+        routing.parent.mkdir(parents=True)
+        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Chair0", "route": "trellis"}]}}))
         object_dir = helper.object_refs_root() / context.scan / "Chair0"
         object_dir.mkdir(parents=True)
     recon_root = context.object_root / "reconstructed_objs"
@@ -393,161 +432,172 @@ def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp
     context = RunContext("procedural-scan", tmp_path, output_root / "procedural-scan", output_root, tmp_path, _Settings())
     helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
     reconstruction = context.object_root / "reconstructed_objs"
-    (reconstruction / "Door0").mkdir(parents=True)
-    (reconstruction / "Door0" / "Door0.glb").write_bytes(_valid_glb())
-    # There is no TRELLIS reference workload, but the procedural opening GLB is a
-    # successful reconstruction artifact and must remain reusable.
+    procedural = reconstruction / "Cabinet0"
+    procedural.mkdir(parents=True)
+    (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
+    (procedural / "object.py").write_text("# built", encoding="utf-8")
+    (procedural / "object.md").write_text("built", encoding="utf-8")
+    with __import__("unittest.mock", fromlist=["patch"]).patch.dict(os.environ, context.environment, clear=True):
+        helper.set_scan(context.scan)
+        routing = helper.work_root() / "routing" / "routing_manifest.json"
+        routing.parent.mkdir(parents=True)
+        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Cabinet0", "route": "procedural"}]}}))
+    # There is no TRELLIS workload; the procedural GLB plus its source sentinels are complete.
     assert upstream.stage.complete(context) is True
 
 
-def test_chair_repair_restart_resumes_accepted_repair_without_duplicate_post(
+def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkeypatch, tmp_path, upstream):
+    monkeypatch.setenv("TRELLIS_MODE", "normal")
+    monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    from litereality_agent.pipeline.context import RunContext
+    from unittest.mock import patch
+
+    output_root = tmp_path / "custom-output"
+    context = RunContext("mixed-scan", tmp_path / "capture", output_root / "mixed-scan", output_root, tmp_path, _Settings())
+    helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
+    with patch.dict(os.environ, context.environment, clear=True):
+        helper.set_scan(context.scan)
+        routing = helper.work_root() / "routing" / "routing_manifest.json"
+        routing.parent.mkdir(parents=True)
+        routing.write_text(json.dumps({"scans": {context.scan: [
+            {"name": "ChairCluster0", "route": "trellis"},
+            {"name": "Cabinet0", "route": "procedural"},
+        ]}}), encoding="utf-8")
+        chair_refs = helper.chair_clusters_root() / context.scan / "references"
+        chair_refs.mkdir(parents=True)
+        reference = chair_refs / "ChairCluster0.png"
+        reference.write_bytes(b"\x89PNG\r\n\x1a\nchair")
+        opening_refs = helper.opening_refs_root() / context.scan / "Door0"
+        opening_refs.mkdir(parents=True)
+        (opening_refs / "reference_1024.png").write_bytes(b"\x89PNG\r\n\x1a\nopening")
+    recon = context.object_root / "reconstructed_objs"
+    recon.mkdir(parents=True)
+    assert upstream.stage.complete(context) is False  # required TRELLIS GLB/metadata are missing
+
+    procedural = recon / "Cabinet0"
+    procedural.mkdir()
+    (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
+    (procedural / "object.py").write_text("# built", encoding="utf-8")
+    (procedural / "object.md").write_text("built", encoding="utf-8")
+    assert upstream.stage.complete(context) is False  # required opening is missing
+    (recon / "Door0.glb").write_bytes(_valid_glb())
+    assert upstream.stage.complete(context) is False  # required TRELLIS asset is still missing
+
+    chair_glb = recon / "ChairCluster0.glb"
+    chair_glb.write_bytes(_valid_glb())
+    service = upstream.remote.RemoteTrellisService()
+    metadata = service._base_metadata("ChairCluster0", upstream.remote._sha256(reference.read_bytes()), 42)
+    metadata.update(status="done", job_id="mixed-cache", glb_sha256=upstream.remote._sha256(chair_glb.read_bytes()))
+    upstream.remote._atomic_json(recon / "ChairCluster0.trellis.json", metadata)
+    assert upstream.stage.complete(context) is True
+
+    (procedural / "Cabinet0.glb").unlink()
+    (procedural / "object.py").unlink()
+    (procedural / "object.md").unlink()
+    procedural.rmdir()
+    assert upstream.stage.complete(context) is False  # the required procedural object is missing
+    procedural.mkdir()
+    (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
+    (procedural / "object.py").write_text("# built", encoding="utf-8")
+    (procedural / "object.md").write_text("built", encoding="utf-8")
+    assert upstream.stage.complete(context) is True
+
+    (procedural / "object.md").unlink()
+    assert upstream.stage.complete(context) is False  # procedural builder's own completion sentinel
+    (procedural / "object.md").write_text("built", encoding="utf-8")
+    assert upstream.stage.complete(context) is True
+    (recon / "Door0.glb").unlink()
+    assert upstream.stage.complete(context) is False
+    (recon / "Door0.glb").write_bytes(_valid_glb())
+    assert upstream.stage.complete(context) is True
+
+    chair_glb.write_bytes(b"corrupt")
+    assert upstream.stage.complete(context) is False
+    chair_glb.write_bytes(_valid_glb())
+    reference.unlink()
+    assert upstream.stage.complete(context) is False
+
+
+def test_chair_repair_is_gated_and_ordinary_chair_generation_stays_available(
     monkeypatch, tmp_path, upstream
 ):
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
-    monkeypatch.setenv("TRELLIS_MODE", "normal")
+    monkeypatch.setenv("TRELLIS_MODE", "fast")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
     monkeypatch.setattr(upstream.service, "_SERVICE", None)
-    monkeypatch.setenv("LITEREALITY_OUTPUT", str(tmp_path / "repair-output"))
-    from litereality_agent.pipeline.scene_init import paths as config
+    import importlib
 
-    scan = "repair-scan"
-    config.set_scan(scan)
-    chair_root = config.chair_clusters_root() / scan
-    (chair_root / "references").mkdir(parents=True, exist_ok=True)
-    (chair_root / "references" / "ChairCluster0.png").write_bytes(b"\x89PNG\r\n\x1a\noriginal")
-    (chair_root / "chair_clusters.json").write_text(json.dumps({"clusters": [{"cluster_id": "ChairCluster0"}]}))
-    recon_root = config.reconstruct_dir(scan)
-    recon_root.mkdir(parents=True)
-    glb = recon_root / "ChairCluster0.glb"
-    glb.write_bytes(_valid_glb())
-    references = types.ModuleType("litereality_agent.pipeline.scene_init.ingest.references")
-    references.chair_clusters = SimpleNamespace()
-    monkeypatch.setitem(sys.modules, references.__name__, references)
-    checks = types.ModuleType("litereality_agent.pipeline.scene_init.reconstruct.mesh_qc.checks")
-    quality = ["fail", "pass"]
-    checks.qa_glb = lambda *_args: {"status": quality.pop(0), "flags": []}
-    monkeypatch.setitem(sys.modules, checks.__name__, checks)
     chair = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.mesh_qc.chair_repair")
-    chair.checks.qa_glb = lambda *_args: {"status": quality.pop(0), "flags": []}
-    posts = []
-    pipelines = []
-    phase = [0]
+    with pytest.raises(RuntimeError, match="temporarily unsupported in this PoC"):
+        chair.repair_scan("scan-a")
+    with pytest.raises(upstream.remote.TrellisError, match="temporarily unsupported in this PoC"):
+        upstream.registry.gen3d_from_settings().reconstruct(
+            [tmp_path / "unused.png"], out_dir=str(tmp_path / "disabled"),
+            asset_id="ChairCluster0", seed=43, chair_repair=True,
+        )
 
-    def handler(_session, method, url, **kwargs):
-        if method == "POST":
-            posts.append(kwargs["data"]["seed"])
-            pipelines.append(kwargs["data"]["pipeline_type"])
-            job_id = "initial-job-42" if len(posts) == 1 else "repair-job-43"
-            if len(posts) == 2:
-                upstream.remote.MAX_POLL_SECONDS = 0
-            return _ApiResponse(202, json.dumps({"id": job_id, "status": "queued"}).encode())
-        if url.endswith("result.glb"):
-            return _ApiResponse(200, _valid_glb(), "model/gltf-binary")
-        if "initial-job-42" in url:
-            return _ApiResponse(200, b'{"status":"done"}')
-        if phase[0] == 0:
-            return _ApiResponse(200, b'{"status":"running"}')
-        return _ApiResponse(200, b'{"status":"done"}')
-
-    monkeypatch.setattr(upstream.remote.requests.Session, "request", handler)
-    # First successful generation fails quality; repair image generation increments
-    # seed 42 -> 43, and that accepted job is interrupted while polling.
-    original_trellis_one = chair._trellis_one
-    chair._trellis_one = lambda scan, ref, out, **kw: original_trellis_one(scan, ref, out, **kw)
-    monkeypatch.setattr(chair.chair_clusters, "generate_for_cluster", lambda _s, _c, _r, _m, force: (chair_root / "references" / "ChairCluster0.png").write_bytes(b"\x89PNG\r\n\x1a\nrepair"), raising=False)
-    monkeypatch.setattr(upstream.remote, "MAX_POLL_SECONDS", 600)
-    upstream.remote.RemoteTrellisService().reconstruct(
-        [chair_root / "references" / "ChairCluster0.png"],
-        out_dir=str(recon_root),
-        asset_id="ChairCluster0",
-        seed=42,
+    image = tmp_path / "chair.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nordinary chair")
+    calls = _mock_api(monkeypatch, upstream.remote)
+    output = upstream.registry.gen3d_from_settings().reconstruct(
+        [image], out_dir=str(tmp_path / "out"), asset_id="ChairCluster0", seed=42
     )
-    with pytest.raises(upstream.remote.TrellisError, match="deadline"):
-        chair.repair_scan(scan, max_attempts=2, seed=42)
-    sidecar_path = glb.with_suffix(".trellis.json")
-    pending = json.loads(sidecar_path.read_text())
-    assert pending["job_id"] == "repair-job-43"
-    assert pending["seed"] == 43
-    assert pending["image_sha256"] == upstream.remote._sha256(b"\x89PNG\r\n\x1a\nrepair")
-    assert pending["mode"] == "normal"
-    assert posts == ["42", "43"]
-    assert pipelines == ["1024_cascade", "1024_cascade"]
-
-    phase[0] = 1
-    monkeypatch.setattr(upstream.remote, "MAX_POLL_SECONDS", 600)
-    monkeypatch.setenv("TRELLIS_MODE", "fast")  # recovery must honor the accepted job's mode
-    resumed = upstream.flow.run_for_scan(scan)
-    assert resumed["status"] == "ok"
-    assert resumed["generated"] == 1
-    quality_check = chair.repair_scan(scan, max_attempts=2, seed=42)
-    assert quality_check["chairs"][0]["final"] == "pass"
-    assert posts == ["42", "43"]
-    recovered_metadata = json.loads(sidecar_path.read_text())
-    assert recovered_metadata["status"] == "done"
-    assert recovered_metadata["seed"] == 43
-    assert recovered_metadata["mode"] == "normal"
-    assert pipelines == ["1024_cascade", "1024_cascade"]
+    assert Path(output).is_file()
+    assert len([call for call in calls if call[0] == "POST"]) == 1
+    metadata = json.loads((tmp_path / "out" / "ChairCluster0.trellis.json").read_text())
+    assert "chair_repair" not in metadata
 
 
-def test_exhausted_chair_repair_restores_original_sidecar_with_original_glb(
-    monkeypatch, tmp_path, upstream
-):
+def test_explicit_chair_qc_flag_fails_before_pipeline_execution(monkeypatch, tmp_path, upstream, capsys):
+    flow = importlib.import_module("litereality_agent.pipeline.scene_init.flow")
+    monkeypatch.setattr(flow, "process_scan", lambda *_args: pytest.fail("pipeline ran before rejection"))
+    with pytest.raises(SystemExit) as error:
+        flow.main(["--scan", str(tmp_path), "--chair-qc"])
+    assert error.value.code == 2
+    assert "chair repair is temporarily unsupported in this PoC" in capsys.readouterr().err
+
+
+def test_supported_reconstruction_stage_does_not_enable_chair_qc(monkeypatch, tmp_path, upstream):
+    from litereality_agent.pipeline.context import RunContext
+
+    context = RunContext(
+        "scan-a", tmp_path, tmp_path / "scene", tmp_path, tmp_path,
+        SimpleNamespace(procedural_model="test-model"),
+    )
+    captured = {}
+
+    def run_module(_context, module, args, **_kwargs):
+        captured["module"] = module
+        captured["args"] = args
+        return 0, ""
+
+    monkeypatch.setattr(upstream.stage, "run_module", run_module)
+    result = upstream.stage.run(context, {})
+    assert result.status == "completed"
+    assert "--chair-qc" not in captured["args"]
+    assert "--full" not in captured["args"]
+
+
+def test_pending_legacy_repair_job_is_preserved_for_manual_recovery(monkeypatch, tmp_path, upstream):
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
-    monkeypatch.setenv("LITEREALITY_OUTPUT", str(tmp_path / "restore-output"))
-    from litereality_agent.pipeline.scene_init import paths as config
-
-    scan = "restore-scan"
-    config.set_scan(scan)
-    chair_root = config.chair_clusters_root() / scan
-    (chair_root / "references").mkdir(parents=True, exist_ok=True)
-    (chair_root / "references" / "ChairCluster0.png").write_bytes(b"\x89PNG\r\n\x1a\nref")
-    (chair_root / "chair_clusters.json").write_text(json.dumps({"clusters": [{"cluster_id": "ChairCluster0"}]}))
-    recon = config.reconstruct_dir(scan)
-    recon.mkdir(parents=True)
-    glb = recon / "ChairCluster0.glb"
-    original_glb = _valid_glb()
-    glb.write_bytes(original_glb)
-    sidecar = glb.with_suffix(".trellis.json")
-    image = chair_root / "references" / "ChairCluster0.png"
+    image = tmp_path / "reference.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nreference")
+    out = tmp_path / "out"
+    out.mkdir()
+    sidecar = out / "ChairCluster0.trellis.json"
     service = upstream.remote.RemoteTrellisService()
-    original_sidecar = service._base_metadata(
-        "ChairCluster0", upstream.remote._sha256(image.read_bytes()), 42
-    )
-    original_sidecar.update(
-        status="done", job_id="original-job", glb_sha256=upstream.remote._sha256(original_glb),
-        glb_bytes=len(original_glb),
-    )
-    upstream.remote._atomic_json(sidecar, original_sidecar)
-    refs = types.ModuleType("litereality_agent.pipeline.scene_init.ingest.references")
-    refs.chair_clusters = SimpleNamespace()
-    monkeypatch.setitem(sys.modules, refs.__name__, refs)
-    checks = types.ModuleType("litereality_agent.pipeline.scene_init.reconstruct.mesh_qc.checks")
-    checks.qa_glb = lambda *_args: {"status": "fail", "flags": []}
-    monkeypatch.setitem(sys.modules, checks.__name__, checks)
-    chair = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.mesh_qc.chair_repair")
-    chair.checks.qa_glb = lambda *_args: {"status": "fail", "flags": []}
-    monkeypatch.setattr(
-        chair.chair_clusters,
-        "generate_for_cluster",
-        lambda *_args, **_kw: image.write_bytes(b"\x89PNG\r\n\x1a\nrepaired"),
-        raising=False,
-    )
+    metadata = service._base_metadata("ChairCluster0", upstream.remote._sha256(image.read_bytes()), 43)
+    metadata.update(status="running", job_id="legacy-repair-job", chair_repair=True)
+    upstream.remote._atomic_json(sidecar, metadata)
+    before = sidecar.read_bytes()
+    calls = _mock_api(monkeypatch, upstream.remote)
 
-    def handler(_session, method, url, **_kwargs):
-        if method == "POST":
-            return _ApiResponse(202, b'{"id":"repair-job","status":"queued"}')
-        if url.endswith("result.glb"):
-            return _ApiResponse(200, _valid_glb(), "model/gltf-binary")
-        return _ApiResponse(200, b'{"status":"done"}')
-
-    monkeypatch.setattr(upstream.remote.requests.Session, "request", handler)
-
-    chair.repair_scan(scan, max_attempts=1, seed=42)
-    assert glb.read_bytes() == original_glb
-    assert json.loads(sidecar.read_text()) == original_sidecar
-
+    with pytest.raises(upstream.remote.TrellisError, match="legacy chair-repair job is pending"):
+        service.reconstruct([image], out_dir=str(out), asset_id="ChairCluster0", seed=42)
+    assert sidecar.read_bytes() == before
+    assert [call for call in calls if call[0] == "POST"] == []
 
 def test_installed_upstream_contains_no_reachable_legacy_launcher_fallback(upstream):
     source = (upstream.checkout / "src/litereality_agent/pipeline/scene_init/reconstruct/flow.py").read_text(encoding="utf-8")

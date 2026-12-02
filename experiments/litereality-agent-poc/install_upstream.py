@@ -36,17 +36,21 @@ def install(checkout: Path) -> None:
     reconstruction = package / "pipeline" / "scene_init" / "reconstruct" / "flow.py"
     reconstruction_service = package / "pipeline" / "scene_init" / "reconstruct" / "service.py"
     reconstruction_stage = package / "pipeline" / "scene_init" / "reconstruct" / "__init__.py"
+    scene_init_flow = package / "pipeline" / "scene_init" / "flow.py"
     runner = package / "pipeline" / "runner.py"
     chair_repair = package / "pipeline" / "scene_init" / "reconstruct" / "mesh_qc" / "chair_repair.py"
-    for path in (registry, reconstruction, reconstruction_service, reconstruction_stage, runner, chair_repair):
+    for path in (registry, reconstruction, reconstruction_service, reconstruction_stage, scene_init_flow, runner, chair_repair):
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream file is missing: {path}")
 
     if (
         "trellis_mode" in runner.read_text(encoding="utf-8")
         and "Only the university RemoteTrellisService" in reconstruction_service.read_text(encoding="utf-8")
-        and "decimation=decimation" in chair_repair.read_text(encoding="utf-8")
-        and "chair_repair=True" in chair_repair.read_text(encoding="utf-8")
+        and "Chair repair is temporarily unsupported in this PoC." in chair_repair.read_text(encoding="utf-8")
+        and "gen3d_from_settings" in chair_repair.read_text(encoding="utf-8")
+        and "chair_repair=True" not in chair_repair.read_text(encoding="utf-8")
+        and "args.chair_qc or full" not in scene_init_flow.read_text(encoding="utf-8")
+        and "chair repair is temporarily unsupported in this PoC" in scene_init_flow.read_text(encoding="utf-8")
         and "context.environment" in reconstruction_stage.read_text(encoding="utf-8")
         and "local TRELLIS fallback is disabled" in reconstruction.read_text(encoding="utf-8")
     ):
@@ -135,48 +139,42 @@ def install(checkout: Path) -> None:
     complete_end = reconstruction_stage_text.index("\n\ndef run(", complete_start)
     complete_code = "\n".join([
         "def complete(context: RunContext) -> bool:",
-        '    """Reuse only when TRELLIS assets and reconstruction outputs are complete."""',
+        '    """Reuse only when every routed reconstruction asset is complete."""',
         "    import os",
-        "    import json",
         "    from litereality_agent.models.trellis.remote_service import RemoteTrellisService, _image_bytes, _sha256",
         "    from unittest.mock import patch",
         "    from litereality_agent.pipeline.scene_init import paths as config",
-        "    from litereality_agent.pipeline.scene_init.reconstruct.flow import collect_references, _trellis_route",
+        "    from litereality_agent.pipeline.scene_init.flow import _expected_by_branch, _missing_assets",
+        "    from litereality_agent.pipeline.scene_init.reconstruct.flow import collect_references",
         "",
         '    root = context.object_root / "reconstructed_objs"',
         "    with patch.dict(os.environ, context.environment, clear=True):",
         "        config.set_scan(context.scan)",
-        "        refs = collect_references(context.scan)",
-        "        route = _trellis_route(context.scan)",
-        "        if route is not None and route - {asset_id for asset_id, _ in refs}:",
+        "        try:",
+        "            expected = _expected_by_branch(context.scan)",
+        "            refs = dict(collect_references(context.scan))",
+        "        except (OSError, ValueError, KeyError, TypeError):",
         "            return False",
-        "        if route is None:",
-        "            obj_root = config.object_refs_root() / context.scan",
-        "            if obj_root.is_dir() and any(not (path / 'reference_1024.png').is_file() for path in obj_root.iterdir() if path.is_dir()):",
-        "                return False",
-        "            chair_root = config.chair_clusters_root() / context.scan",
-        "            cluster_file = chair_root / 'chair_clusters.json'",
-        "            if cluster_file.is_file():",
-        "                chair_refs = chair_root / 'references'",
-        "                if not chair_refs.is_dir():",
-        "                    chair_refs = chair_root / 'nano_banana_normalized_1024'",
-        "                if any(not (chair_refs / f\"{cluster['cluster_id']}.png\").is_file() for cluster in json.loads(cluster_file.read_text(encoding='utf-8')).get('clusters', [])):",
-        "                    return False",
-        "            opening_root = config.opening_refs_root() / context.scan",
-        "            if opening_root.is_dir() and any(not (path / 'reference_1024.png').is_file() for path in opening_root.iterdir() if path.is_dir()):",
-        "                return False",
-        "        if not refs:",
+        "        trellis_expected = expected[\"trellis\"] or (sorted(refs) if not any(expected.values()) else [])",
+        "        if set(trellis_expected) - refs.keys():",
+        "            return False",
+        "        if _missing_assets(context.scan, expected[\"procedural\"] + expected[\"openings\"]):",
+        "            return False",
+        "        if not trellis_expected:",
+        "            if any(expected.values()):",
+        "                return True",
         "            return root.is_dir() and bool(list(root.glob('*.glb')) + list(root.glob('*/*.glb')))",
         "    service = RemoteTrellisService()",
-        "    for asset_id, reference in refs:",
+        "    for asset_id in trellis_expected:",
         "        try:",
+        "            reference = refs[asset_id]",
         "            data, _, _ = _image_bytes(reference)",
         '            output = root / f"{asset_id}.glb"',
         '            metadata = service._read_metadata(root / f"{asset_id}.trellis.json")',
         '            seed = metadata.get("seed") if metadata else None',
         "            if type(seed) is not int or not service._cache_matches(metadata, output, _sha256(data), seed):",
         "                return False",
-        "        except (OSError, ValueError, RuntimeError):",
+        "        except (OSError, ValueError, RuntimeError, KeyError):",
         "            return False",
         "    return True",
     ])
@@ -196,6 +194,25 @@ def install(checkout: Path) -> None:
         ]),
     )
 
+    scene_init_flow_text = scene_init_flow.read_text(encoding="utf-8")
+    scene_init_flow_text = _replace_once(
+        scene_init_flow_text,
+        scene_init_flow.name,
+        "    args = parser.parse_args(argv)\n",
+        "    args = parser.parse_args(argv)\n"
+        "    if args.chair_qc:\n"
+        '        parser.error("chair repair is temporarily unsupported in this PoC")\n',
+    )
+    repair_stage_start = scene_init_flow_text.index(
+        '        if args.chair_qc or full:  # must follow TRELLIS — it repairs what TRELLIS made\n'
+    )
+    repair_stage_end = scene_init_flow_text.index("\n    def agent_branch(", repair_stage_start)
+    scene_init_flow_text = (
+        scene_init_flow_text[:repair_stage_start]
+        + "        # Automatic chair repair is temporarily disabled in this PoC.\n"
+        + scene_init_flow_text[repair_stage_end:]
+    )
+
     repair_text = chair_repair.read_text(encoding="utf-8")
     begin = repair_text.index("    from litereality_agent.settings import load_settings\n", repair_text.index("def _trellis_one("))
     finish = repair_text.index("\n\ndef repair_scan(", begin)
@@ -209,79 +226,16 @@ def install(checkout: Path) -> None:
         seed=seed,
         simplify=0.95,
         decimation=decimation,
-        chair_repair=True,
     )
     return 0 if generated and Path(generated).is_file() else 1'''
     repair_text = repair_text[:begin] + repaired_call + repair_text[finish:]
-    marker = '        shutil.copy2(glb, glb.with_suffix(".glb.orig"))  # back up the bad one\n        passed = False\n        for attempt in range(1, max_attempts + 1):\n            # 1. Regenerate the reference (force → a fresh, different image).\n'
-    recovery = '''        original = glb.with_suffix(".glb.orig")
-        shutil.copy2(glb, original)  # back up the bad one
-        metadata_path = glb.with_suffix(".trellis.json")
-        original_metadata = metadata_path.with_suffix(metadata_path.suffix + ".orig")
-        if metadata_path.is_file():
-            shutil.copy2(metadata_path, original_metadata)
-        else:
-            original_metadata.unlink(missing_ok=True)
-        passed = False
-        start_attempt = 1
-
-        # A previous invocation may have generated its repair image and accepted the
-        # incremented-seed job before polling was interrupted. Resume that exact request
-        # before asking the image provider for another reference.
-        from litereality_agent.models.trellis.remote_service import RemoteTrellisService, _image_bytes, _sha256
-
-        pending = RemoteTrellisService._read_metadata(metadata_path)
-        ref = _normalized_ref(scan, cid)
-        pending_states = {"queued", "running", "downloading", "interrupted"}
-        if pending and ref.is_file() and pending.get("status") in pending_states:
-            probe = RemoteTrellisService()
-            if pending.get("mode") in {"fast", "normal"} and pending.get("pipeline_type") == {"fast": "512", "normal": "1024_cascade"}[pending["mode"]]:
-                probe.mode = pending["mode"]
-                probe.pipeline_type = pending["pipeline_type"]
-            try:
-                ref_data, _, _ = _image_bytes(ref)
-                pending_seed = pending.get("seed")
-                if (
-                    type(pending_seed) is int
-                    and pending_seed > seed
-                    and probe._same_request(pending, cid, _sha256(ref_data), pending_seed)
-                ):
-                    repair_attempt = pending_seed - seed
-                    rc = _trellis_one(
-                        scan, ref, glb, python=python, seed=pending_seed, decimation=decimation
-                    )
-                    qa2 = (
-                        _qa(glb, scan, cid)
-                        if rc == 0 and glb.is_file()
-                        else {"status": "fail", "flags": ["trellis_failed"]}
-                    )
-                    rec["attempts"].append(
-                        {"attempt": repair_attempt, "status": qa2["status"], "flags": qa2["flags"]}
-                    )
-                    if qa2["status"] != "fail":
-                        passed = True
-                        rec["final"] = qa2["status"]
-                    start_attempt = repair_attempt + 1
-            except (OSError, ValueError, RuntimeError):
-                pass
-
-        for attempt in range(start_attempt, max_attempts + 1) if not passed else ():
-            # 1. Regenerate the reference (force → a fresh, different image).
-'''
-    if repair_text.count(marker) != 1:
-        raise RuntimeError("Expected one pinned chair-repair recovery anchor.")
-    repair_text = repair_text.replace(marker, recovery, 1)
-    repair_text = repair_text.replace(
-        '            shutil.copy2(glb.with_suffix(".glb.orig"), glb)\n            rec["final"] = "still_failing_restored_original"',
-        '            shutil.copy2(original, glb)\n'
-        '            if original_metadata.is_file():\n'
-        '                shutil.copy2(original_metadata, metadata_path)\n'
-        '            else:\n'
-        '                metadata_path.unlink(missing_ok=True)\n'
-        '            rec["final"] = "still_failing_restored_original"',
+    repair_text = _replace_once(
+        repair_text,
+        chair_repair.name,
+        '    """QC every chair of ``scan``; repair the failing ones via image-regen + TRELLIS."""\n',
+        '    """Chair repair is retained upstream but disabled in this PoC."""\n'
+        '    raise RuntimeError("Chair repair is temporarily unsupported in this PoC.")\n',
     )
-    if 'shutil.copy2(original, glb)' not in repair_text or 'shutil.copy2(original_metadata, metadata_path)' not in repair_text:
-        raise RuntimeError("Failed to patch chair-repair sidecar restoration.")
 
     # Validate every pinned replacement before changing the checkout.
     adapter.write_text(source, encoding="utf-8")
@@ -289,6 +243,7 @@ def install(checkout: Path) -> None:
     reconstruction.write_text(reconstruction_text, encoding="utf-8")
     reconstruction_service.write_text(reconstruction_service_text, encoding="utf-8")
     reconstruction_stage.write_text(reconstruction_stage_text, encoding="utf-8")
+    scene_init_flow.write_text(scene_init_flow_text, encoding="utf-8")
     runner.write_text(runner_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
     print(f"Installed university TRELLIS adapter into {checkout}")
