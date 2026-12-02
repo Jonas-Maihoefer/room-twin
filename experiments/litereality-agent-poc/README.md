@@ -64,6 +64,30 @@ LR_DINO_PYTHON=C:/Users/<you>/litereality-dino-cpu/Scripts/python.exe
 LR_DINO_CPU_THREADS=6
 ```
 
+`LR_DINO_BACKEND=cpu` selects the worker backend; it does not enable DINO in the ingest stage. Pass
+`--use-dino` explicitly to activate GroundingDINO crop refinement and DINOv2 chair grouping. From
+the pinned upstream checkout, the exact commands are:
+
+```powershell
+litereality run .\path\to\scan --through ingest --use-dino
+litereality stage ingest .\path\to\scan --use-dino
+```
+
+To guarantee fresh CPU inference for verification or benchmarking, force ingest. This recomputes
+crop generation and passes `--force-bbox-polish` through to the bbox completion marker; changing
+`LR_DINO_CPU_THREADS` alone does not invalidate cached results.
+
+```powershell
+litereality run .\path\to\scan --through ingest --force ingest --use-dino
+litereality stage ingest .\path\to\scan --use-dino --force
+```
+
+The ingest cache identity includes the selected backend and both checkpoint IDs. The bbox-polish
+marker records the same identity and crop fingerprint, so an unchanged backend can reuse valid
+work. CPU usage JSONL records are opt-in through `LR_DINO_USAGE_LOG` and include the actual backend,
+checkpoint, UTC timestamps, monotonic elapsed time, success state, and cold/warm status. Existing
+local-backend usage logging is retained and tagged as `local`; explicit CPU calls are tagged `cpu`.
+
 Clone exactly the pinned upstream revision once, then apply the committed integration (including
 the existing university TRELLIS adapter):
 
@@ -290,23 +314,28 @@ At the upstream pipeline boundary, the runner records the effective TRELLIS mode
 
 ### Automated tests and live verification
 
-Run the offline adapter tests from the repository root:
+The PoC suite requires the exact pinned upstream checkout; the integration fixture fails if it is
+missing so the behavioral tests cannot disappear as skips. From the repository root, install the
+test and upstream dependencies, install the pin, and run all checks:
 
 ```powershell
-python -m pytest experiments/litereality-agent-poc/tests -q
+$upstream = "$env:TEMP/litereality-agent"
+py -3.12 -m pip install -r experiments/litereality-agent-poc/requirements-test.txt
+git clone https://github.com/LiteReality/LiteReality-Agent.git $upstream
+git -C $upstream checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
+py -3.12 -m pip install -e "${upstream}[modal]"
+py -3.12 experiments/litereality-agent-poc/install_upstream.py $upstream
+$env:LITEREALITY_UPSTREAM_CHECKOUT = $upstream
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+py -3.12 -m compileall -q experiments/litereality-agent-poc
+py -3.12 -m pytest experiments/litereality-agent-poc/tests -q
 ```
 
-Install the test dependency once with `python -m pip install -r experiments/litereality-agent-poc/requirements-test.txt`. The tests mock HTTP and sleep; they do not need an API key or GPU. To run behavior checks against the actual pinned upstream modules, make a fresh checkout at `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`, apply the installer, and set `LITEREALITY_UPSTREAM_CHECKOUT` to that path before running the suite:
+The suite exercises the actual settings parser, production model registry, CPU worker service, real
+CLI/RunContext/runner and stage subprocess environment, bbox refinement, chair grouping, cache and
+completion markers, CPU failure boundary, existing Modal/local/auto selection, TRELLIS adapter,
+installer fresh install/upgrade/idempotence, and relative configuration after moving the experiment.
+Model inference is isolated behind a deterministic subprocess worker in CI; tests do not download
+weights or require GPUs, paid credentials, live Modal calls, or the university service.
 
-```powershell
-git clone https://github.com/LiteReality/LiteReality-Agent.git $env:TEMP/litereality-agent
-git -C $env:TEMP/litereality-agent checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
-python experiments/litereality-agent-poc/install_upstream.py $env:TEMP/litereality-agent
-$env:LITEREALITY_UPSTREAM_CHECKOUT = "$env:TEMP/litereality-agent"
-python -m compileall -q $env:TEMP/litereality-agent/src/litereality_agent
-python -m pytest experiments/litereality-agent-poc/tests -q
-```
-
-The behavioral checks exercise the actual registry, injected-service guard, reconstruction flow, mixed-route completion boundary, procedural/opening completion helpers, cache invalidation, disabled chair-repair entry points, ordinary chair generation, standalone `generate-3d`, and the patched `PipelineRunner`. Without `LITEREALITY_UPSTREAM_CHECKOUT`, upstream integration tests are skipped.
-
-Verification for the final correction cycle: the first-install CLI assertion failed on the previous installer, then passed after adding the missing CLI write. One installer invocation on a fresh checkout at the pinned commit produced both expected CLI defaults; a second invocation left the checkout unchanged. The complete experiment suite passed (**63 passed**, including **19 behavioral integration cases**), and patched upstream modules compiled successfully. The live smoke client was started with the experiment-local `.env` and `TRELLIS_MODE=normal`, but the sandbox denied the initial outbound socket. One escalated attempt remained at `submitting` without a response or job ID; it was stopped without resubmitting because the submission outcome was ambiguous. No live GLB or timing results were obtained.
+Final CPU correction verification on 2026-12-02 used a clean checkout at pinned upstream commit `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`; the installer succeeded twice, and the patched upstream package compiled. The full PoC suite passed (**84 passed, 0 failed, 0 skipped**), including **32 actual pinned-upstream behavioral cases**. Coverage includes explicit CPU inference error propagation, valid empty/no-chair results, actual GroundingDINO crop refinement and DINOv2 chair grouping through the production registry, CLI/runner/RunContext/stage environment, cache and force behavior, usage records, backend selection, and installer upgrade/idempotence/relocation. The worker tests inject model, startup, and RPC failures; model weights are not downloaded in CI. The earlier accepted Ryzen 5 1600 real inference and benchmark results are reused; no new model-weight smoke or performance benchmark was run because no local checkpoint cache was available and model execution code was not changed by this correction. This CPU verification does not satisfy the separate Modal acceptance criteria in #27 or #30.

@@ -6,6 +6,8 @@ Usage: python install_upstream.py PATH_TO_LITEREALITY_AGENT_CHECKOUT
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -40,6 +42,10 @@ def install(checkout: Path) -> None:
     runner = package / "pipeline" / "runner.py"
     cli = package / "cli.py"
     chair_repair = package / "pipeline" / "scene_init" / "reconstruct" / "mesh_qc" / "chair_repair.py"
+    ingest_stage = package / "pipeline" / "scene_init" / "ingest" / "__init__.py"
+    chair_clusters = package / "pipeline" / "scene_init" / "ingest" / "references" / "chair_clusters.py"
+    opening_references = package / "pipeline" / "scene_init" / "ingest" / "references" / "opening_references.py"
+    bbox_polish = package / "pipeline" / "scene_init" / "ingest" / "detect" / "bbox_polish.py"
     cpu_sources = (
         package / "models" / "device.py",
         package / "models" / "grounding_dino" / "service.py",
@@ -54,6 +60,10 @@ def install(checkout: Path) -> None:
         runner,
         cli,
         chair_repair,
+        ingest_stage,
+        chair_clusters,
+        opening_references,
+        bbox_polish,
         *cpu_sources,
     ):
         if not path.is_file():
@@ -95,7 +105,11 @@ def install(checkout: Path) -> None:
     old_dir = "EXPERIMENT_DIR = Path(__file__).resolve().parent"
     if old_dir not in source:
         raise RuntimeError("Adapter dotenv path anchor changed; refusing a partial install.")
-    source = source.replace(old_dir, f"EXPERIMENT_DIR = Path({str(HERE)!r})", 1)
+    source = source.replace(
+        old_dir,
+        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+        1,
+    )
     registry_text = registry.read_text(encoding="utf-8")
     start = registry_text.index("def gen3d_from_settings(")
     end = registry_text.index("\ndef detection_from_settings(", start)
@@ -219,11 +233,24 @@ def install(checkout: Path) -> None:
         '            cache_options = {key: value for key, value in stage_options.items() if key != "force"}',
         '\n'.join([
             '            cache_options = {key: value for key, value in stage_options.items() if key != "force"}',
+            '            if stage.name == "ingest":',
+            '                settings = context.settings',
+            '                cache_options["dino_backend"] = settings.dino_backend',
+            '                cache_options["dino_model"] = settings.dino_model',
+            '                cache_options["dino_embed_model"] = settings.dino_embed_model',
             '            if stage.name == "reconstruct":',
             '                from litereality_agent.models.trellis.remote_service import configured_mode',
             '',
             '                cache_options["trellis_mode"] = configured_mode()[0]',
         ]),
+    )
+    ingest_stage_text = ingest_stage.read_text(encoding="utf-8")
+    ingest_stage_text = _replace_once(
+        ingest_stage_text,
+        ingest_stage.name,
+        '    if options.get("force"):\n        args.extend(("--force-extract", "--force-crop", "--force-image-generation"))',
+        '    if options.get("force"):\n'
+        '        args.extend(("--force-extract", "--force-crop", "--force-image-generation", "--force-bbox-polish"))',
     )
 
     scene_init_flow_text = scene_init_flow.read_text(encoding="utf-8")
@@ -234,6 +261,89 @@ def install(checkout: Path) -> None:
         "    args = parser.parse_args(argv)\n"
         "    if args.chair_qc:\n"
         '        parser.error("chair repair is temporarily unsupported in this PoC")\n',
+    )
+
+    # Explicit CPU DINO is quality-critical: model and RPC failures must reach the ingest
+    # boundary. Other backends retain upstream fallback behavior.
+    chair_text = chair_clusters.read_text(encoding="utf-8")
+    chair_text = _replace_once(
+        chair_text,
+        chair_clusters.name,
+        '    if not detector.embed_available():\n        return None\n'
+        '    flat: list[Path] = []\n    spans: list[tuple[int, int]] = []\n'
+        '    for paths in image_lists:\n        chosen = list(paths[:EMBED_VIEWS])\n'
+        '        spans.append((len(flat), len(flat) + len(chosen)))\n        flat.extend(chosen)\n'
+        '    if not flat:\n        return None',
+        '    flat: list[Path] = []\n    spans: list[tuple[int, int]] = []\n'
+        '    for paths in image_lists:\n        chosen = list(paths[:EMBED_VIEWS])\n'
+        '        spans.append((len(flat), len(flat) + len(chosen)))\n        flat.extend(chosen)\n'
+        '    if not flat:\n        return None\n'
+        '    if not detector.embed_available():\n'
+        '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+        '            raise RuntimeError("Explicit CPU DINOv2 embedding service is unavailable")\n'
+        '        return None',
+    )
+    chair_text = _replace_once(
+        chair_text,
+        chair_clusters.name,
+        '    except Exception as exc:  # noqa: BLE001 — fall back to CV features rather than crash init\n'
+        '        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)\n'
+        '        return None',
+        '    except Exception as exc:  # noqa: BLE001\n'
+        '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+        '            raise RuntimeError("Explicit CPU DINOv2 embedding failed") from exc\n'
+        '        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)\n'
+        '        return None',
+    )
+    opening_text = opening_references.read_text(encoding="utf-8")
+    opening_text = _replace_once(
+        opening_text,
+        opening_references.name,
+        '    except Exception:\n        return False\n    best_iou, best_box = 0.0, None',
+        '    except Exception as exc:\n'
+        '        import os\n'
+        '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+        '            raise RuntimeError("Explicit CPU GroundingDINO opening refinement failed") from exc\n'
+        '        return False\n'
+        '    best_iou, best_box = 0.0, None',
+    )
+    bbox_text = bbox_polish.read_text(encoding="utf-8")
+    bbox_text = _replace_once(
+        bbox_text,
+        bbox_polish.name,
+        '    if not detector.available():\n        print(\n',
+        '    if not detector.available():\n'
+        '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+        '            raise RuntimeError("Explicit CPU GroundingDINO service is unavailable")\n'
+        '        print(\n',
+    )
+    bbox_text = _replace_once(
+        bbox_text,
+        bbox_polish.name,
+        '    key = hashlib.sha256(stamp.read_bytes()).hexdigest() if stamp.is_file() else None',
+        '    key = hashlib.sha256(stamp.read_bytes()).hexdigest() if stamp.is_file() else None\n'
+        '    import os\n'
+        '    from litereality_agent.settings import load_settings\n'
+        '    settings = load_settings()\n'
+        '    identity = {"backend": settings.dino_backend, "detector_model": settings.dino_model,\n'
+        '        "embedding_model": settings.dino_embed_model}\n'
+        '    identity_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()',
+    )
+    bbox_text = _replace_once(
+        bbox_text,
+        bbox_polish.name,
+        '            if key is None or previous.get(\'crop_fingerprint\') != key:',
+        '            if (key is None or previous.get(\'crop_fingerprint\') != key\n'
+        '                    or previous.get("dino_identity") != identity\n'
+        '                    or previous.get("dino_identity_key") != identity_key):',
+    )
+    bbox_text = _replace_once(
+        bbox_text,
+        bbox_polish.name,
+        '        "crop_fingerprint": key,',
+        '        "crop_fingerprint": key,\n'
+        '        "dino_identity": identity,\n'
+        '        "dino_identity_key": identity_key,',
     )
     repair_stage_start = scene_init_flow_text.index(
         '        if args.chair_qc or full:  # must follow TRELLIS — it repairs what TRELLIS made\n'
@@ -271,6 +381,12 @@ def install(checkout: Path) -> None:
         '    raise RuntimeError("Chair repair is temporarily unsupported in this PoC.")\n',
     )
 
+    runner.write_text(runner_text, encoding="utf-8")
+    ingest_stage.write_text(ingest_stage_text, encoding="utf-8")
+    chair_clusters.write_text(chair_text, encoding="utf-8")
+    opening_references.write_text(opening_text, encoding="utf-8")
+    bbox_polish.write_text(bbox_text, encoding="utf-8")
+
     # Validate every pinned replacement before changing the checkout.
     adapter.write_text(source, encoding="utf-8")
     registry.write_text(registry_text, encoding="utf-8")
@@ -297,8 +413,25 @@ def _install_cpu_backend(package: Path) -> None:
     for path in paths:
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream DINO source is missing: {path}")
+    _update_portable_config(package)
 
     texts = {path: path.read_text(encoding="utf-8") for path in paths}
+    already_cpu = (
+        'Literal["auto", "cpu", "local", "modal"]' in texts[settings]
+        and "force_cpu=True" in texts[registry]
+        and "embed_model_id" in texts[service]
+    )
+    needs_usage_upgrade = (
+        "dino_usage_log" not in texts[settings]
+        or "time.monotonic() - started" not in texts[service]
+        or "self._seen_operations.clear()" not in texts[service]
+        or "if not self.force_cpu" in texts[service]
+    )
+    if already_cpu and needs_usage_upgrade:
+        _upgrade_cpu_usage(package, texts)
+        _update_portable_config(package)
+        _install_dino_pipeline(package)
+        return
     installed = (
         'Literal["auto", "cpu", "local", "modal"]' in texts[settings]
         and "dino_cpu_threads" in texts[settings]
@@ -307,15 +440,21 @@ def _install_cpu_backend(package: Path) -> None:
         and "LR_DINO_FORCE_CPU" in texts[device]
         and "embed_model_id" in texts[service]
         and "LR_DINO_USAGE_LOG" in texts[service]
+        and "dino_usage_log" in texts[settings]
+        and "time.monotonic() - started" in texts[service]
+        and "self._seen_operations.clear()" in texts[service]
+        and "if not self.force_cpu" not in texts[service]
         and "torch.set_num_threads" in texts[worker]
     )
     if installed:
+        _install_dino_pipeline(package)
         return
 
     st = texts[settings]
+    relative_env = os.path.relpath(HERE.resolve(), package.parent.parent.resolve()).replace(os.sep, "/")
     st = _replace_once(st, settings.name,
         '_env_file=(root / "models.env", root / ".env"),',
-        '_env_file=(root / "models.env", Path(' + repr(str(HERE.resolve())) + ') / ".env", root / ".env"),  # LR_DINO_CPU_ENV_FILE')
+        '_env_file=(root / "models.env", root / ' + repr(relative_env) + ' / ".env", root / ".env"),  # LR_DINO_CPU_ENV_FILE')
     st = _replace_once(st, settings.name,
         'dino_backend: Literal["auto", "local", "modal"] = Field(',
         'dino_backend: Literal["auto", "cpu", "local", "modal"] = Field(')
@@ -324,9 +463,17 @@ def _install_cpu_backend(package: Path) -> None:
         '    dino_embed_model: str = Field(\n        default="facebook/dinov2-small", validation_alias="LR_DINO_EMBED_MODEL"\n    )\n'
         '    dino_cpu_threads: int | None = Field(default=None, gt=0, validation_alias="LR_DINO_CPU_THREADS")')
     st = _replace_once(st, settings.name,
+        '    dino_cpu_threads: int | None = Field(default=None, gt=0, validation_alias="LR_DINO_CPU_THREADS")',
+        '    dino_cpu_threads: int | None = Field(default=None, gt=0, validation_alias="LR_DINO_CPU_THREADS")\n'
+        '    dino_usage_log: Path | None = Field(default=None, validation_alias="LR_DINO_USAGE_LOG")')
+    st = _replace_once(st, settings.name,
         '            "LR_DINO_EMBED_MODEL": self.dino_embed_model,',
         '            "LR_DINO_EMBED_MODEL": self.dino_embed_model,\n'
         '            "LR_DINO_CPU_THREADS": self.dino_cpu_threads,')
+    st = _replace_once(st, settings.name,
+        '            "LR_DINO_CPU_THREADS": self.dino_cpu_threads,',
+        '            "LR_DINO_CPU_THREADS": self.dino_cpu_threads,\n'
+        '            "LR_DINO_USAGE_LOG": self.dino_usage_log,')
 
     reg = texts[registry]
     reg = _replace_once(reg, registry.name,
@@ -372,6 +519,10 @@ def _install_cpu_backend(package: Path) -> None:
         '        if self.cpu_threads is not None:\n            environ["LR_DINO_CPU_THREADS"] = str(self.cpu_threads)\n'
         '        environ["PYTHONPATH"] = os.pathsep.join(filter(None, (')
     svc = _replace_once(svc, service.name,
+        '        self._proc = subprocess.Popen(',
+        '        if self.force_cpu:\n            self._seen_operations.clear()\n'
+        '        self._proc = subprocess.Popen(')
+    svc = _replace_once(svc, service.name,
         '            if self.require_cuda and not hello.get("cuda"):',
         '            if self.force_cpu and hello.get("device") != "cpu":\n'
         '                raise RuntimeError(f"Explicit CPU DINO worker reported non-CPU device: {hello.get(\'device\')}")\n'
@@ -381,40 +532,60 @@ def _install_cpu_backend(package: Path) -> None:
         '{"op": "embed", "image_paths": paths, "upright": upright, "model_id": self.embed_model_id}')
     svc = _replace_once(svc, service.name,
         '    # -- DetectionService -------------------------------------------------------',
-        '    def _record_usage(self, operation: str, model_id: str | None, count: int, started: float, success: bool) -> None:\n'
+        '    def _record_usage(self, operation: str, model_id: str | None, count: int, started_at, started: float, success: bool) -> None:\n'
         '        path = os.environ.get("LR_DINO_USAGE_LOG")\n'
         '        if not path:\n            return\n'
-        '        ended = time.time()\n'
+        '        ended_at = datetime.now(timezone.utc)\n        elapsed = time.monotonic() - started\n'
         '        record = {"schema_version": 1, "backend": "cpu" if self.force_cpu else "local",\n'
         '            "provider": "cpu" if self.force_cpu else "local",\n'
         '            "execution_device": self._info.get("device", "cpu" if self.force_cpu else None),\n'
         '            "operation": operation, "model_id": model_id, "input_images": count,\n'
-        '            "started_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),\n'
-        '            "ended_at": datetime.fromtimestamp(ended, timezone.utc).isoformat(),\n'
-        '            "elapsed_request_seconds": ended - started, "cold": operation not in self._seen_operations,\n'
+        '            "started_at": started_at.isoformat(),\n'
+        '            "ended_at": ended_at.isoformat(),\n'
+        '            "elapsed_request_seconds": elapsed, "cold": operation not in self._seen_operations,\n'
         '            "success": success, "cpu_threads": self.cpu_threads, "external_charge_usd": 0.0,\n'
         '            "scan_id": os.environ.get("LITEREALITY_SCAN"), "run_id": os.environ.get("LR_RUN_ID"),\n'
         '            "stage_id": os.environ.get("LR_STAGE_ID"), "attempt_id": os.environ.get("LR_ATTEMPT_ID")}\n'
         '        target = Path(path).expanduser()\n        target.parent.mkdir(parents=True, exist_ok=True)\n'
         '        with target.open("a", encoding="utf-8") as stream:\n            stream.write(json.dumps(record) + "\\n")\n'
-        '        self._seen_operations.add(operation)\n\n'
+        '        if success:\n            self._seen_operations.add(operation)\n\n'
         '    # -- DetectionService -------------------------------------------------------')
     svc = _replace_once(svc, service.name,
         '        self._ensure()\n        path, is_tmp = self._as_path(image)',
-        '        self._ensure()\n        started = time.time()\n        path, is_tmp = self._as_path(image)')
+        '        started_at = datetime.now(timezone.utc)\n        started = time.monotonic()\n'
+        '        try:\n            self._ensure()\n        except Exception:\n'
+        '            self._record_usage("detection", self.model_id, 1, started_at, started, False)\n'
+        '            raise\n        path, is_tmp = self._as_path(image)')
     svc = _replace_once(svc, service.name,
         '        if not resp.get("ok"):\n            raise RuntimeError(f"DINO detect failed: {resp.get(\'error\')}")',
-        '        if not resp.get("ok"):\n            self._record_usage("detection", self.model_id, 1, started, False)\n'
+        '        if not resp.get("ok"):\n            self._record_usage("detection", self.model_id, 1, started_at, started, False)\n'
         '            raise RuntimeError(f"DINO detect failed: {resp.get(\'error\')}")\n'
-        '        self._record_usage("detection", self.model_id, 1, started, True)')
+        '        self._record_usage("detection", self.model_id, 1, started_at, started, True)')
+    rpc_detect_anchor = '            )\n        finally:\n            if is_tmp:'
+    if rpc_detect_anchor in svc:
+        svc = _replace_once(svc, service.name,
+            rpc_detect_anchor,
+            '            )\n        except Exception:\n'
+            '            self._record_usage("detection", self.model_id, 1, started_at, started, False)\n'
+            '            raise\n        finally:\n            if is_tmp:')
     svc = _replace_once(svc, service.name,
         '        self._ensure()\n        paths: list[str] = []',
-        '        self._ensure()\n        started = time.time()\n        paths: list[str] = []')
+        '        started_at = datetime.now(timezone.utc)\n        started = time.monotonic()\n'
+        '        try:\n            self._ensure()\n        except Exception:\n'
+        '            self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, False)\n'
+        '            raise\n        paths: list[str] = []')
     svc = _replace_once(svc, service.name,
         '        if not resp.get("ok"):\n            raise RuntimeError(f"DINO embed failed: {resp.get(\'error\')}")',
-        '        if not resp.get("ok"):\n            self._record_usage("embedding", self.embed_model_id, len(images), started, False)\n'
+        '        if not resp.get("ok"):\n            self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, False)\n'
         '            raise RuntimeError(f"DINO embed failed: {resp.get(\'error\')}")\n'
-        '        self._record_usage("embedding", self.embed_model_id, len(images), started, True)')
+        '        self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, True)')
+    rpc_embed_anchor = '            )\n        finally:\n            for p in temps:'
+    if rpc_embed_anchor in svc:
+        svc = _replace_once(svc, service.name,
+            rpc_embed_anchor,
+            '            )\n        except Exception:\n'
+            '            self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, False)\n'
+            '            raise\n        finally:\n            for p in temps:')
     svc = _replace_once(svc, service.name,
         '        # Model-loading progress can fill an unread stderr PIPE and deadlock the worker.\n'
         '        self._stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")\n',
@@ -451,6 +622,279 @@ def _install_cpu_backend(package: Path) -> None:
 
     for path, content in ((settings, st), (registry, reg), (device, dev), (service, svc), (worker, wk)):
         path.write_text(content, encoding="utf-8")
+    _install_dino_pipeline(package)
+
+
+def _upgrade_cpu_usage(package: Path, texts: dict[Path, str]) -> None:
+    """Migrate the reviewed CPU installer output to typed, complete usage records."""
+    settings = package / "settings.py"
+    service = package / "models" / "grounding_dino" / "service.py"
+    st = texts[settings]
+    if "dino_usage_log" not in st:
+        st = _replace_once(
+            st, settings.name,
+            '    dino_cpu_threads: int | None = Field(default=None, gt=0, validation_alias="LR_DINO_CPU_THREADS")',
+            '    dino_cpu_threads: int | None = Field(default=None, gt=0, validation_alias="LR_DINO_CPU_THREADS")\n'
+            '    dino_usage_log: Path | None = Field(default=None, validation_alias="LR_DINO_USAGE_LOG")',
+        )
+    if '"LR_DINO_USAGE_LOG": self.dino_usage_log' not in st:
+        st = _replace_once(
+            st, settings.name,
+            '            "LR_DINO_CPU_THREADS": self.dino_cpu_threads,',
+            '            "LR_DINO_CPU_THREADS": self.dino_cpu_threads,\n'
+            '            "LR_DINO_USAGE_LOG": self.dino_usage_log,',
+        )
+    svc = texts[service]
+    start = svc.index("    def _record_usage(")
+    end = svc.index("\n    # -- DetectionService", start)
+    method = '''    def _record_usage(self, operation: str, model_id: str | None, count: int, started_at, started: float, success: bool) -> None:
+        path = os.environ.get("LR_DINO_USAGE_LOG")
+        if not path:
+            return
+        ended_at = datetime.now(timezone.utc)
+        elapsed = time.monotonic() - started
+        record = {
+            "schema_version": 1,
+            "backend": "cpu" if self.force_cpu else "local",
+            "provider": "cpu" if self.force_cpu else "local",
+            "execution_device": self._info.get("device", "cpu" if self.force_cpu else None),
+            "operation": operation,
+            "model_id": model_id,
+            "input_images": count,
+            "started_at": started_at.isoformat(),
+            "ended_at": ended_at.isoformat(),
+            "elapsed_request_seconds": elapsed,
+            "cold": operation not in self._seen_operations,
+            "success": success,
+            "cpu_threads": self.cpu_threads,
+            "external_charge_usd": 0.0,
+            "scan_id": os.environ.get("LITEREALITY_SCAN"),
+            "run_id": os.environ.get("LR_RUN_ID"),
+            "stage_id": os.environ.get("LR_STAGE_ID"),
+            "attempt_id": os.environ.get("LR_ATTEMPT_ID"),
+        }
+        target = Path(path).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record) + "\\n")
+        if success:
+            self._seen_operations.add(operation)
+'''
+    svc = svc[:start] + method + svc[end:]
+    svc = re.sub(
+        r'\s*self\._ensure\(\)\n\s*started = time\.time\(\)\n\s*path, is_tmp = self\._as_path\(image\)',
+        '\n        started_at = datetime.now(timezone.utc)\n        started = time.monotonic()\n'
+        '        try:\n            self._ensure()\n        except Exception:\n'
+        '            self._record_usage("detection", self.model_id, 1, started_at, started, False)\n'
+        '            raise\n        path, is_tmp = self._as_path(image)',
+        svc,
+        count=1,
+    )
+    svc = re.sub(
+        r'\s*self\._ensure\(\)\n\s*started = time\.time\(\)\n\s*paths: list\[str\] = \[\]',
+        '\n        started_at = datetime.now(timezone.utc)\n        started = time.monotonic()\n'
+        '        try:\n            self._ensure()\n        except Exception:\n'
+        '            self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, False)\n'
+        '            raise\n        paths: list[str] = []',
+        svc,
+        count=1,
+    )
+    svc = svc.replace('self._record_usage("detection", self.model_id, 1, started, ',
+                      'self._record_usage("detection", self.model_id, 1, started_at, started, ')
+    svc = svc.replace('self._record_usage("embedding", self.embed_model_id, len(images), started, ',
+                      'self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, ')
+    detect_anchor = '            )\n        finally:\n            if is_tmp:'
+    if detect_anchor in svc and 'self._record_usage("detection", self.model_id, 1, started_at, started, False)\n            raise\n        finally:' not in svc:
+        svc = svc.replace(
+            detect_anchor,
+            '            )\n        except Exception:\n'
+            '            self._record_usage("detection", self.model_id, 1, started_at, started, False)\n'
+            '            raise\n        finally:\n            if is_tmp:',
+            1,
+        )
+    embed_anchor = '            )\n        finally:\n            for p in temps:'
+    if embed_anchor in svc and 'self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, False)\n            raise\n        finally:' not in svc:
+        svc = svc.replace(
+            embed_anchor,
+            '            )\n        except Exception:\n'
+            '            self._record_usage("embedding", self.embed_model_id, len(images), started_at, started, False)\n'
+            '            raise\n        finally:\n            for p in temps:',
+            1,
+        )
+    if "self._seen_operations.clear()" not in svc:
+        svc = svc.replace(
+            '        self._proc = subprocess.Popen(',
+            '        if self.force_cpu:\n            self._seen_operations.clear()\n'
+            '        self._proc = subprocess.Popen(',
+            1,
+        )
+    settings.write_text(st, encoding="utf-8")
+    service.write_text(svc, encoding="utf-8")
+
+
+def _update_portable_config(package: Path) -> None:
+    """Refresh installer-relative experiment paths after a worktree move or reinstall."""
+    checkout = package.parent.parent.resolve()
+    relative_env = os.path.relpath(HERE.resolve(), checkout).replace(os.sep, "/")
+    settings = package / "settings.py"
+    settings_text = settings.read_text(encoding="utf-8")
+    settings_text = re.sub(
+        r'^([ \t]*)_env_file=.*# LR_DINO_CPU_ENV_FILE$',
+        lambda match: match.group(1) + '_env_file=(root / "models.env", root / '
+        + repr(relative_env) + ' / ".env", root / ".env"),  # LR_DINO_CPU_ENV_FILE',
+        settings_text,
+        flags=re.MULTILINE,
+    )
+    settings.write_text(settings_text, encoding="utf-8")
+    adapter = package / "models" / "trellis" / "remote_service.py"
+    if adapter.is_file():
+        adapter_text = adapter.read_text(encoding="utf-8")
+        adapter_text = re.sub(
+            r'^EXPERIMENT_DIR = .*$',
+            f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+            adapter_text,
+            flags=re.MULTILINE,
+        )
+        adapter.write_text(adapter_text, encoding="utf-8")
+
+
+def _install_dino_pipeline(package: Path) -> None:
+    """Make CPU DINO failures and checkpoint-sensitive caches safe on fresh and old installs."""
+    pipeline = package / "pipeline"
+    chair = pipeline / "scene_init" / "ingest" / "references" / "chair_clusters.py"
+    opening = pipeline / "scene_init" / "ingest" / "references" / "opening_references.py"
+    bbox = pipeline / "scene_init" / "ingest" / "detect" / "bbox_polish.py"
+    runner = pipeline / "runner.py"
+    ingest = pipeline / "scene_init" / "ingest" / "__init__.py"
+    for path in (chair, opening, bbox, runner, ingest):
+        if not path.is_file():
+            raise RuntimeError(f"Pinned upstream DINO pipeline source is missing: {path}")
+
+    text = chair.read_text(encoding="utf-8")
+    if "Explicit CPU DINOv2 embedding service is unavailable" not in text:
+        old_block = ('    if not detector.embed_available():\n        return None\n'
+            '    flat: list[Path] = []\n    spans: list[tuple[int, int]] = []\n'
+            '    for paths in image_lists:\n        chosen = list(paths[:EMBED_VIEWS])\n'
+            '        spans.append((len(flat), len(flat) + len(chosen)))\n        flat.extend(chosen)\n'
+            '    if not flat:\n        return None')
+        new_block = ('    flat: list[Path] = []\n    spans: list[tuple[int, int]] = []\n'
+            '    for paths in image_lists:\n        chosen = list(paths[:EMBED_VIEWS])\n'
+            '        spans.append((len(flat), len(flat) + len(chosen)))\n        flat.extend(chosen)\n'
+            '    if not flat:\n        return None\n'
+            '    if not detector.embed_available():\n'
+            '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+            '            raise RuntimeError("Explicit CPU DINOv2 embedding service is unavailable")\n'
+            '        return None')
+        if old_block in text:
+            text = _replace_once(text, chair.name, old_block, new_block)
+        else:  # small synthetic fixtures still cover the core installer patch independently
+            text = _replace_once(
+                text, chair.name,
+                '    if not detector.embed_available():\n        return None',
+                '    if not detector.embed_available():\n'
+                '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+                '            raise RuntimeError("Explicit CPU DINOv2 embedding service is unavailable")\n'
+                '        return None',
+            )
+    guard = (
+        '    if not detector.embed_available():\n'
+        '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+        '            raise RuntimeError("Explicit CPU DINOv2 embedding service is unavailable")\n'
+        '        return None\n'
+    )
+    empty_workload = '    if not flat:\n        return None'
+    if empty_workload in text and guard in text and text.index(guard) < text.index(empty_workload):
+        text = text.replace(guard, "", 1)
+        text = _replace_once(text, chair.name, empty_workload, empty_workload + "\n" + guard.rstrip())
+    if "Explicit CPU DINOv2 embedding failed" not in text:
+        text = _replace_once(
+            text, chair.name,
+            '    except Exception as exc:  # noqa: BLE001 — fall back to CV features rather than crash init\n'
+            '        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)\n'
+            '        return None',
+            '    except Exception as exc:  # noqa: BLE001\n'
+            '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+            '            raise RuntimeError("Explicit CPU DINOv2 embedding failed") from exc\n'
+            '        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)\n'
+            '        return None',
+        )
+    chair.write_text(text, encoding="utf-8")
+
+    text = opening.read_text(encoding="utf-8")
+    if "Explicit CPU GroundingDINO opening refinement failed" not in text:
+        text = _replace_once(
+            text, opening.name,
+            '    except Exception:\n        return False\n    best_iou, best_box = 0.0, None',
+            '    except Exception as exc:\n'
+            '        import os\n'
+            '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+            '            raise RuntimeError("Explicit CPU GroundingDINO opening refinement failed") from exc\n'
+            '        return False\n'
+            '    best_iou, best_box = 0.0, None',
+        )
+    opening.write_text(text, encoding="utf-8")
+
+    text = bbox.read_text(encoding="utf-8")
+    if "dino_identity_key" not in text:
+        text = _replace_once(
+            text, bbox.name,
+            '    key = hashlib.sha256(stamp.read_bytes()).hexdigest() if stamp.is_file() else None',
+            '    key = hashlib.sha256(stamp.read_bytes()).hexdigest() if stamp.is_file() else None\n'
+            '    import os\n'
+            '    from litereality_agent.settings import load_settings\n'
+            '    settings = load_settings()\n'
+            '    identity = {"backend": settings.dino_backend, "detector_model": settings.dino_model,\n'
+            '        "embedding_model": settings.dino_embed_model}\n'
+            '    identity_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()',
+        )
+        text = _replace_once(
+            text, bbox.name,
+            '            if key is None or previous.get(\'crop_fingerprint\') != key:',
+            '            if (key is None or previous.get(\'crop_fingerprint\') != key\n'
+            '                    or previous.get("dino_identity") != identity\n'
+            '                    or previous.get("dino_identity_key") != identity_key):',
+        )
+        text = _replace_once(
+            text, bbox.name,
+            '        "crop_fingerprint": key,',
+            '        "crop_fingerprint": key,\n'
+            '        "dino_identity": identity,\n'
+            '        "dino_identity_key": identity_key,',
+        )
+    if '"Explicit CPU GroundingDINO service is unavailable"' not in text:
+        text = _replace_once(
+            text, bbox.name,
+            '    if not detector.available():\n        print(\n',
+            '    if not detector.available():\n'
+            '        if os.environ.get("LR_DINO_BACKEND", "").strip().lower() == "cpu":\n'
+            '            raise RuntimeError("Explicit CPU GroundingDINO service is unavailable")\n'
+            '        print(\n',
+        )
+    bbox.write_text(text, encoding="utf-8")
+
+    text = runner.read_text(encoding="utf-8")
+    if 'cache_options["dino_backend"]' not in text:
+        text = _replace_once(
+            text, runner.name,
+            '            cache_options = {key: value for key, value in stage_options.items() if key != "force"}',
+            '            cache_options = {key: value for key, value in stage_options.items() if key != "force"}\n'
+            '            if stage.name == "ingest":\n'
+            '                settings = context.settings\n'
+            '                cache_options["dino_backend"] = settings.dino_backend\n'
+            '                cache_options["dino_model"] = settings.dino_model\n'
+            '                cache_options["dino_embed_model"] = settings.dino_embed_model',
+        )
+    runner.write_text(text, encoding="utf-8")
+
+    text = ingest.read_text(encoding="utf-8")
+    if "--force-bbox-polish" not in text:
+        text = _replace_once(
+            text, ingest.name,
+            '    if options.get("force"):\n        args.extend(("--force-extract", "--force-crop", "--force-image-generation"))',
+            '    if options.get("force"):\n'
+            '        args.extend(("--force-extract", "--force-crop", "--force-image-generation", "--force-bbox-polish"))',
+        )
+    ingest.write_text(text, encoding="utf-8")
 
 
 def _patch_cli_defaults(source: str, filename: str) -> str:

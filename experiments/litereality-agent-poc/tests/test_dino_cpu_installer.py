@@ -75,6 +75,7 @@ class Service:
         self._proc = None
         self._stderr = None
         self._info: dict = {}
+        self._seen_operations = set()
     def _ensure(self):
         environ = {**os.environ, **(self.env or {})}
         environ["PYTHONPATH"] = os.pathsep.join(filter(None, (
@@ -99,14 +100,67 @@ class Service:
     def detect(self, image):
         self._ensure()
         path, is_tmp = self._as_path(image)
+        try:
+            resp = self._rpc({})
+        finally:
+            if is_tmp:
+                os.unlink(path)
         if not resp.get("ok"):
             raise RuntimeError(f"DINO detect failed: {resp.get('error')}")
     def embed(self, images):
         self._ensure()
         paths: list[str] = []
         self._rpc({"op": "embed", "image_paths": paths, "upright": upright, "model_id": None})
+        try:
+            resp = self._rpc({})
+        finally:
+            for p in temps:
+                os.unlink(p)
         if not resp.get("ok"):
             raise RuntimeError(f"DINO embed failed: {resp.get('error')}")
+''',
+        "pipeline/scene_init/ingest/detect/bbox_polish.py": "",
+        "pipeline/scene_init/ingest/references/chair_clusters.py": '''import os
+def dino_features(image_lists):
+    if not detector.embed_available():
+        return None
+    try:
+        embs = detector.embed([str(p) for p in flat], upright=True)
+    except Exception as exc:  # noqa: BLE001 — fall back to CV features rather than crash init
+        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)
+        return None
+''',
+        "pipeline/scene_init/ingest/references/opening_references.py": '''def refine_box_with_dino(opening, cand, prompt):
+    try:
+        dets = detector.detect(image, prompt, box_threshold=0.25, text_threshold=0.20)
+    except Exception:
+        return False
+    best_iou, best_box = 0.0, None
+''',
+        "pipeline/scene_init/ingest/detect/bbox_polish.py": '''def polish(scan, *, force=False):
+    key = hashlib.sha256(stamp.read_bytes()).hexdigest() if stamp.is_file() else None
+    if not detector.available():
+        print(
+            "detector unavailable"
+        )
+        return {"scan": scan}
+    if not force and marker.is_file():
+        try:
+            previous = json.loads(marker.read_text(encoding="utf-8"))
+            if key is None or previous.get('crop_fingerprint') != key:
+                raise ValueError('crop inputs changed')
+        except ValueError:
+            pass
+    summary = {
+        "crop_fingerprint": key,
+    }
+''',
+        "pipeline/runner.py": '''def run(stage, context, stage_options):
+            cache_options = {key: value for key, value in stage_options.items() if key != "force"}
+''',
+        "pipeline/scene_init/ingest/__init__.py": '''def run(options, args):
+    if options.get("force"):
+        args.extend(("--force-extract", "--force-crop", "--force-image-generation"))
 ''',
         "models/grounding_dino/worker.py": '''import sys
 def _handle(req: dict) -> dict:
