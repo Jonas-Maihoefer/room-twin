@@ -248,6 +248,42 @@ def test_busy_and_frp_submission_retry_are_bounded(monkeypatch, tmp_path):
     assert len(busy) == 2
 
 
+def test_documented_json_503_busy_response_retries_then_submits(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    monkeypatch.setattr("trellis_service.BUSY_RETRY_DELAY_SECONDS", 0)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    service = RemoteTrellisService()
+    responses = iter([
+        json_response(503, {"error": "This device is currently in use"}),
+        json_response(202, {"id": "accepted", "status": "queued"}),
+    ])
+    calls = install_fake(service, lambda method, url, _kw: next(responses) if method == "POST" else successful_handler(method, url, _kw))
+    service.reconstruct([image], out_dir=str(tmp_path / "out"))
+    assert [call[0] for call in calls].count("POST") == 2
+    assert json.loads((tmp_path / "out" / "asset.trellis.json").read_text())["job_id"] == "accepted"
+
+
+def test_persistent_documented_busy_is_retryable_on_later_invocation(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    monkeypatch.setattr("trellis_service.BUSY_RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr("trellis_service.MAX_SUBMIT_ATTEMPTS", 2)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    out = tmp_path / "out"
+    first = RemoteTrellisService()
+    busy_calls = install_fake(first, lambda *_: json_response(503, {"error": "This device is currently in use"}))
+    with pytest.raises(TrellisError, match="remained busy"):
+        first.reconstruct([image], out_dir=str(out))
+    assert len([call for call in busy_calls if call[0] == "POST"]) == 2
+    assert json.loads((out / "asset.trellis.json").read_text())["status"] == "rejected"
+
+    retry = RemoteTrellisService()
+    retry_calls = install_fake(retry, successful_handler)
+    retry.reconstruct([image], out_dir=str(out))
+    assert len([call for call in retry_calls if call[0] == "POST"]) == 1
+
+
 def test_auth_failure_does_not_retry(monkeypatch, tmp_path):
     configure(monkeypatch)
     image = tmp_path / "input.png"
@@ -483,6 +519,27 @@ def test_download_deadline_is_checked_while_streaming_and_response_closes(monkey
     assert streamed.closed
     assert not (tmp_path / "out" / "asset.glb.part").exists()
     assert len([call for call in calls if call[0] == "POST"]) == 1
+
+
+def test_stream_request_exception_closes_response_before_retry(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    monkeypatch.setattr("trellis_service.GET_BACKOFF_SECONDS", (0, 0))
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    broken = Response(200, content=valid_glb(), content_type="model/gltf-binary")
+    original_iter = broken.iter_content
+
+    def broken_chunks(chunk_size):
+        yield from original_iter(chunk_size)
+        raise requests.ConnectionError("stream interrupted")
+
+    broken.iter_content = broken_chunks
+    downloads = iter([broken, Response(200, content=valid_glb(), content_type="model/gltf-binary")])
+    service = RemoteTrellisService()
+    calls = install_fake(service, lambda method, url, _kw: json_response(202, {"id": "job-1", "status": "queued"}) if method == "POST" else json_response(200, {"status": "done"}) if not url.endswith("result.glb") else next(downloads))
+    service.reconstruct([image], out_dir=str(tmp_path / "out"))
+    assert broken.closed
+    assert len([call for call in calls if call[1].endswith("result.glb")]) == 2
 
 
 def test_failed_download_response_closes_before_retry(monkeypatch, tmp_path):

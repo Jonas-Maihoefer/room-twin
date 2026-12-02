@@ -202,7 +202,8 @@ def _explicit_busy(response: requests.Response) -> bool:
         detail = " ".join(str(payload.get(key, "")) for key in ("status", "error", "detail", "message"))
     else:
         detail = str(payload)
-    return bool(re.search(r"\b(busy|queue(?:d|ue)?|overloaded|capacity)\b", detail, re.I))
+    documented_busy = detail.strip().casefold() == "this device is currently in use"
+    return documented_busy or bool(re.search(r"\b(busy|queue(?:d|ue)?|overloaded|capacity)\b", detail, re.I))
 
 
 def _retry_after(response: requests.Response, default: float) -> float:
@@ -264,6 +265,7 @@ class RemoteTrellisService:
         decimation: int = 50000,
         texture_size: int = 1024,
         pipeline_type: str | None = None,
+        chair_repair: bool = False,
         **opts: Any,
     ) -> dict[str, str]:
         if opts:
@@ -272,6 +274,8 @@ class RemoteTrellisService:
             raise TrellisError("Remote export settings are controlled by the university service.")
         if pipeline_type is not None and pipeline_type != self.pipeline_type:
             raise TrellisError("pipeline_type conflicts with TRELLIS_MODE configuration.")
+        if type(chair_repair) is not bool:
+            raise TrellisError("chair_repair must be a boolean.")
         if type(seed) is not int:
             raise TrellisError("Seed must be an integer.")
         # Validate all inputs before any job can be submitted.
@@ -294,11 +298,13 @@ class RemoteTrellisService:
         results: dict[str, str] = {}
         for asset_id, image_data, filename, content_type in prepared:
             started = time.monotonic()
+            configured_mode, configured_pipeline = self.mode, self.pipeline_type
+            asset_seed = seed
             report: dict[str, Any] = {
                 "asset_id": asset_id,
                 "mode": self.mode,
                 "pipeline_type": self.pipeline_type,
-                "seed": seed,
+                "seed": asset_seed,
                 "retry_counts": {"submit": 0, "status": 0, "download": 0},
                 "cache_reused": False,
                 "resumed": False,
@@ -309,7 +315,24 @@ class RemoteTrellisService:
                 metadata_path = out / f"{asset_id}.trellis.json"
                 image_hash = _sha256(image_data)
                 metadata = self._read_metadata(metadata_path)
-                if self._cache_matches(metadata, output, image_hash, seed):
+                if (
+                    metadata
+                    and metadata.get("job_id")
+                    and metadata.get("status") in {"queued", "running", "downloading", "interrupted"}
+                    and metadata.get("image_sha256") == image_hash
+                    and type(metadata.get("seed")) is int
+                    and metadata["seed"] > asset_seed
+                    and (metadata.get("chair_repair") or asset_id.startswith("ChairCluster"))
+                    and metadata.get("mode") in PIPELINE_TYPES
+                    and metadata.get("pipeline_type") == PIPELINE_TYPES[metadata["mode"]]
+                ):
+                    # Chair repair intentionally increments the seed. If its accepted
+                    # job survived a restart, continue that exact image/seed/mode before
+                    # the ordinary reconstruction request can submit another job.
+                    asset_seed = metadata["seed"]
+                    self.mode, self.pipeline_type = metadata["mode"], metadata["pipeline_type"]
+                    report.update(mode=self.mode, pipeline_type=self.pipeline_type, seed=asset_seed)
+                if self._cache_matches(metadata, output, image_hash, asset_seed):
                     report.update(
                         status="done",
                         cache_reused=True,
@@ -330,11 +353,11 @@ class RemoteTrellisService:
                     raise TrellisError(
                         f"{asset_id}: previous job is lost; confirm it is unavailable before clearing {metadata_path.name}."
                     )
-                if metadata and metadata.get("job_id") and metadata.get("status") in {"queued", "running", "downloading", "interrupted"} and not self._same_request(metadata, asset_id, image_hash, seed):
+                if metadata and metadata.get("job_id") and metadata.get("status") in {"queued", "running", "downloading", "interrupted"} and not self._same_request(metadata, asset_id, image_hash, asset_seed):
                     raise TrellisError(
                         f"{asset_id}: a different request already has a pending job; resolve {metadata_path.name} before starting another job."
                     )
-                if metadata and self._same_request(metadata, asset_id, image_hash, seed) and metadata.get("status") in {
+                if metadata and self._same_request(metadata, asset_id, image_hash, asset_seed) and metadata.get("status") in {
                     "submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted", "lost", "failed"
                 }:
                     if metadata.get("status") in {"lost", "failed"}:
@@ -348,13 +371,15 @@ class RemoteTrellisService:
                     report["job_id"] = job_id
                     print(f"[TRELLIS] {asset_id}: resuming job {job_id}")
                 else:
-                    metadata = self._base_metadata(asset_id, image_hash, seed)
+                    metadata = self._base_metadata(asset_id, image_hash, asset_seed)
+                    if chair_repair or asset_id.startswith("ChairCluster"):
+                        metadata["chair_repair"] = True
                     metadata.update(status="submitting", job_id=None)
                     _atomic_json(metadata_path, metadata)
                     print(f"[TRELLIS] {asset_id}: submitting reference image")
                     try:
                         job_id, submission = self._submit_job(
-                            image_data, filename, content_type, seed, report, started
+                            image_data, filename, content_type, asset_seed, report, started
                         )
                     except AmbiguousSubmissionError:
                         metadata["status"] = "outcome_unknown"
@@ -400,6 +425,8 @@ class RemoteTrellisService:
                 self._update_elapsed(batch_started)
                 self._mark_failure(out / f"{asset_id}.trellis.json", report, exc)
                 raise
+            finally:
+                self.mode, self.pipeline_type = configured_mode, configured_pipeline
             self._update_elapsed(batch_started)
         return results
 
@@ -679,7 +706,6 @@ class RemoteTrellisService:
                 else:
                     raise
             except requests.RequestException:
-                response = None
                 kind = "network"
             except OSError:
                 kind = "temporary"
