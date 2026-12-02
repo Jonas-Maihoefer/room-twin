@@ -40,6 +40,11 @@ def install(checkout: Path) -> None:
     runner = package / "pipeline" / "runner.py"
     cli = package / "cli.py"
     chair_repair = package / "pipeline" / "scene_init" / "reconstruct" / "mesh_qc" / "chair_repair.py"
+    cpu_sources = (
+        package / "models" / "device.py",
+        package / "models" / "grounding_dino" / "service.py",
+        package / "models" / "grounding_dino" / "worker.py",
+    )
     for path in (
         registry,
         reconstruction,
@@ -49,6 +54,7 @@ def install(checkout: Path) -> None:
         runner,
         cli,
         chair_repair,
+        *cpu_sources,
     ):
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream file is missing: {path}")
@@ -75,9 +81,11 @@ def install(checkout: Path) -> None:
         # chair repair by default. Correct that file in place instead of reapplying every patch.
         cli_text = _patch_cli_defaults(cli_text, cli.name)
         cli.write_text(cli_text, encoding="utf-8")
+        _install_cpu_backend(package)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
     if integration_installed and cli_defaults_patched:
+        _install_cpu_backend(package)
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
 
@@ -273,8 +281,167 @@ def install(checkout: Path) -> None:
     runner.write_text(runner_text, encoding="utf-8")
     cli.write_text(cli_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
+    _install_cpu_backend(package)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
+
+
+def _install_cpu_backend(package: Path) -> None:
+    """Apply the explicit CPU backend to the pinned upstream DINO subprocess."""
+    settings = package / "settings.py"
+    registry = package / "models" / "registry.py"
+    device = package / "models" / "device.py"
+    service = package / "models" / "grounding_dino" / "service.py"
+    worker = package / "models" / "grounding_dino" / "worker.py"
+    paths = (settings, registry, device, service, worker)
+    for path in paths:
+        if not path.is_file():
+            raise RuntimeError(f"Pinned upstream DINO source is missing: {path}")
+
+    texts = {path: path.read_text(encoding="utf-8") for path in paths}
+    installed = (
+        'Literal["auto", "cpu", "local", "modal"]' in texts[settings]
+        and "dino_cpu_threads" in texts[settings]
+        and "force_cpu=True" in texts[registry]
+        and "LR_DINO_FORCE_CPU" in texts[device]
+        and "embed_model_id" in texts[service]
+        and "LR_DINO_USAGE_LOG" in texts[service]
+        and "torch.set_num_threads" in texts[worker]
+    )
+    if installed:
+        return
+
+    st = texts[settings]
+    st = _replace_once(st, settings.name,
+        'dino_backend: Literal["auto", "local", "modal"] = Field(',
+        'dino_backend: Literal["auto", "cpu", "local", "modal"] = Field(')
+    st = _replace_once(st, settings.name,
+        '    dino_embed_model: str = Field(\n        default="facebook/dinov2-small", validation_alias="LR_DINO_EMBED_MODEL"\n    )',
+        '    dino_embed_model: str = Field(\n        default="facebook/dinov2-small", validation_alias="LR_DINO_EMBED_MODEL"\n    )\n'
+        '    dino_cpu_threads: int | None = Field(default=None, gt=0, validation_alias="LR_DINO_CPU_THREADS")')
+    st = _replace_once(st, settings.name,
+        '            "LR_DINO_EMBED_MODEL": self.dino_embed_model,',
+        '            "LR_DINO_EMBED_MODEL": self.dino_embed_model,\n'
+        '            "LR_DINO_CPU_THREADS": self.dino_cpu_threads,')
+
+    reg = texts[registry]
+    reg = _replace_once(reg, registry.name,
+        '    if settings.dino_backend == "local":',
+        '    if settings.dino_backend in {"cpu", "local"}:')
+    reg = _replace_once(reg, registry.name,
+        '        if not settings.dino_python:\n            raise RuntimeError("Local DINO requires LR_DINO_PYTHON pointing to a CUDA-enabled "\n                               "torch/transformers environment.")\n        return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model, require_cuda=True)',
+        '        if not settings.dino_python:\n'
+        '            raise RuntimeError("Local DINO requires LR_DINO_PYTHON pointing to a valid isolated Python environment.")\n'
+        '        if settings.dino_backend == "cpu":\n'
+        '            return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model,\n'
+        '                embed_model_id=settings.dino_embed_model, force_cpu=True, cpu_threads=settings.dino_cpu_threads)\n'
+        '        return DinoSubprocessService(python=str(settings.dino_python), model_id=settings.dino_model,\n'
+        '            embed_model_id=settings.dino_embed_model, require_cuda=True)')
+
+    dev = texts[device]
+    dev = _replace_once(dev, device.name,
+        '    if torch.cuda.is_available():',
+        '    if os.environ.get("LR_DINO_FORCE_CPU") == "1":\n        return "cpu"\n\n    if torch.cuda.is_available():')
+
+    svc = texts[service]
+    svc = _replace_once(svc, service.name,
+        'from dataclasses import dataclass\n',
+        'from dataclasses import dataclass\nfrom datetime import datetime, timezone\nfrom pathlib import Path\nimport time\n')
+    svc = _replace_once(svc, service.name,
+        '        require_cuda: bool = False,',
+        '        require_cuda: bool = False,\n        embed_model_id: str | None = None,\n'
+        '        force_cpu: bool = False,\n        cpu_threads: int | None = None,')
+    svc = _replace_once(svc, service.name,
+        '        self.model_id = model_id or os.environ.get("LR_DINO_MODEL")',
+        '        self.model_id = model_id or os.environ.get("LR_DINO_MODEL")\n'
+        '        self.embed_model_id = embed_model_id or os.environ.get("LR_DINO_EMBED_MODEL")\n'
+        '        self.force_cpu = force_cpu\n        self.cpu_threads = cpu_threads\n'
+        '        self._seen_operations: set[str] = set()')
+    svc = _replace_once(svc, service.name,
+        '        environ["PYTHONPATH"] = os.pathsep.join(filter(None, (',
+        '        if self.force_cpu:\n            environ["LR_DINO_FORCE_CPU"] = "1"\n'
+        '            environ["CUDA_VISIBLE_DEVICES"] = ""\n'
+        '        if self.cpu_threads is not None:\n            environ["LR_DINO_CPU_THREADS"] = str(self.cpu_threads)\n'
+        '        environ["PYTHONPATH"] = os.pathsep.join(filter(None, (')
+    svc = _replace_once(svc, service.name,
+        '            if self.require_cuda and not hello.get("cuda"):',
+        '            if self.force_cpu and hello.get("device") != "cpu":\n'
+        '                raise RuntimeError(f"Explicit CPU DINO worker reported non-CPU device: {hello.get(\'device\')}")\n'
+        '            if self.require_cuda and not hello.get("cuda"):')
+    svc = _replace_once(svc, service.name,
+        '{"op": "embed", "image_paths": paths, "upright": upright, "model_id": None}',
+        '{"op": "embed", "image_paths": paths, "upright": upright, "model_id": self.embed_model_id}')
+    svc = _replace_once(svc, service.name,
+        '    # -- DetectionService -------------------------------------------------------',
+        '    def _record_usage(self, operation: str, model_id: str | None, count: int, started: float, success: bool) -> None:\n'
+        '        path = os.environ.get("LR_DINO_USAGE_LOG")\n'
+        '        if not path:\n            return\n'
+        '        ended = time.time()\n'
+        '        record = {"schema_version": 1, "backend": "cpu" if self.force_cpu else "local",\n'
+        '            "provider": "cpu" if self.force_cpu else "local",\n'
+        '            "execution_device": self._info.get("device", "cpu" if self.force_cpu else None),\n'
+        '            "operation": operation, "model_id": model_id, "input_images": count,\n'
+        '            "started_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),\n'
+        '            "ended_at": datetime.fromtimestamp(ended, timezone.utc).isoformat(),\n'
+        '            "elapsed_request_seconds": ended - started, "cold": operation not in self._seen_operations,\n'
+        '            "success": success, "cpu_threads": self.cpu_threads, "external_charge_usd": 0.0,\n'
+        '            "scan_id": os.environ.get("LITEREALITY_SCAN"), "run_id": os.environ.get("LR_RUN_ID"),\n'
+        '            "stage_id": os.environ.get("LR_STAGE_ID"), "attempt_id": os.environ.get("LR_ATTEMPT_ID")}\n'
+        '        target = Path(path).expanduser()\n        target.parent.mkdir(parents=True, exist_ok=True)\n'
+        '        with target.open("a", encoding="utf-8") as stream:\n            stream.write(json.dumps(record) + "\\n")\n'
+        '        self._seen_operations.add(operation)\n\n'
+        '    # -- DetectionService -------------------------------------------------------')
+    svc = _replace_once(svc, service.name,
+        '        self._ensure()\n        path, is_tmp = self._as_path(image)',
+        '        self._ensure()\n        started = time.time()\n        path, is_tmp = self._as_path(image)')
+    svc = _replace_once(svc, service.name,
+        '        if not resp.get("ok"):\n            raise RuntimeError(f"DINO detect failed: {resp.get(\'error\')}")',
+        '        if not resp.get("ok"):\n            self._record_usage("detection", self.model_id, 1, started, False)\n'
+        '            raise RuntimeError(f"DINO detect failed: {resp.get(\'error\')}")\n'
+        '        self._record_usage("detection", self.model_id, 1, started, True)')
+    svc = _replace_once(svc, service.name,
+        '        self._ensure()\n        paths: list[str] = []',
+        '        self._ensure()\n        started = time.time()\n        paths: list[str] = []')
+    svc = _replace_once(svc, service.name,
+        '        if not resp.get("ok"):\n            raise RuntimeError(f"DINO embed failed: {resp.get(\'error\')}")',
+        '        if not resp.get("ok"):\n            self._record_usage("embedding", self.embed_model_id, len(images), started, False)\n'
+        '            raise RuntimeError(f"DINO embed failed: {resp.get(\'error\')}")\n'
+        '        self._record_usage("embedding", self.embed_model_id, len(images), started, True)')
+    svc = _replace_once(svc, service.name,
+        '        # Model-loading progress can fill an unread stderr PIPE and deadlock the worker.\n'
+        '        self._stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")\n',
+        '        if not Path(self.python).expanduser().is_absolute():\n'
+        '            raise RuntimeError(f"LR_DINO_PYTHON must be an absolute interpreter path: {self.python}")\n'
+        '        if not Path(self.python).is_file():\n'
+        '            raise RuntimeError(f"LR_DINO_PYTHON does not exist or is not a file: {self.python}; install the isolated DINO environment first")\n'
+        '        try:\n            check = subprocess.run([self.python, "-c", "pass"], capture_output=True, text=True, timeout=10)\n'
+        '        except (OSError, subprocess.TimeoutExpired) as exc:\n'
+        '            raise RuntimeError(f"Cannot run LR_DINO_PYTHON {self.python}; verify the configured path points to a working Python interpreter: {exc}") from exc\n'
+        '        if check.returncode != 0:\n'
+        '            raise RuntimeError(f"LR_DINO_PYTHON is not a working interpreter ({self.python}): {check.stderr[-500:]}")\n'
+        '        # Model-loading progress can fill an unread stderr PIPE and deadlock the worker.\n'
+        '        self._stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")\n')
+
+    wk = texts[worker]
+    wk = _replace_once(wk, worker.name,
+        'def _handle(req: dict) -> dict:\n',
+        'def _configure_torch() -> None:\n'
+        '    import os\n'
+        '    value = os.environ.get("LR_DINO_CPU_THREADS")\n'
+        '    if value is not None:\n'
+        '        try:\n            threads = int(value)\n'
+        '        except ValueError as exc:\n            raise ValueError("LR_DINO_CPU_THREADS must be a positive integer") from exc\n'
+        '        if threads <= 0:\n            raise ValueError("LR_DINO_CPU_THREADS must be a positive integer")\n'
+        '        import torch\n        torch.set_num_threads(threads)\n\n\n'
+        'def _handle(req: dict) -> dict:\n'
+        '    _configure_torch()\n')
+    wk = _replace_once(wk, worker.name,
+        '        return {"ok": True, "model": inference.default_model_id(), "cuda": cuda, "gpu": gpu}',
+        '        from litereality_agent.models.device import pick_device\n'
+        '        return {"ok": True, "model": inference.default_model_id(), "embed_model": __import__("litereality_agent.models.dinov2.inference", fromlist=["default_model_id"]).default_model_id(), "cuda": cuda, "gpu": gpu, "device": pick_device(), "threads": __import__("torch").get_num_threads() if "torch" in sys.modules else None}')
+
+    for path, content in ((settings, st), (registry, reg), (device, dev), (service, svc), (worker, wk)):
+        path.write_text(content, encoding="utf-8")
 
 
 def _patch_cli_defaults(source: str, filename: str) -> str:

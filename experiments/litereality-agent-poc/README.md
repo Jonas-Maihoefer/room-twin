@@ -4,6 +4,140 @@
 
 See the [active architecture](../../docs/architecture/architecture.md) and [stage/model status](../../docs/architecture/litereality-agent.md).
 
+## Local CPU GroundingDINO and DINOv2
+
+The PoC supports four DINO execution choices through `LR_DINO_BACKEND`: `cpu` explicitly runs
+both models in LiteReality-Agent's existing persistent local subprocess and forces `torch.device("cpu")`;
+`local` preserves the explicit CUDA-capable local worker; `modal` selects the remote Modal function;
+and `auto` preserves upstream automatic selection. `cpu` takes precedence over Modal credentials,
+and an invalid CPU interpreter or failed worker is an error with no provider fallback.
+
+GroundingDINO finds prompted objects and returns scored labels and image-space boxes used by object
+crop refinement. DINOv2 extracts normalized CLS-token features used to group chair crops. Both use
+the pinned upstream inference code and defaults (`IDEA-Research/grounding-dino-tiny` and
+`facebook/dinov2-small`). CPU/GPU floating point outputs can differ slightly.
+
+The integration remains a patch applied by `install_upstream.py`; it does not add another upstream
+checkout or vendor LiteReality-Agent. TRELLIS.2 remains exclusively on the existing university API.
+Local DINO does not remove the other remote services required by the complete reconstruction pipeline.
+
+### Isolated CPU environment
+
+Use Python 3.12. These commands create an isolated inference environment, separate from Room Twin's
+backend environment. The pinned versions align with the upstream Modal image (PyTorch 2.5.1,
+Torchvision 0.20.1, Transformers 4.51.3, Pillow 11.1.0, NumPy 1.26.4). The PyTorch CPU wheel index
+is used for Torch packages.
+
+PowerShell:
+
+```powershell
+py -3.12 -m venv "$HOME\litereality-dino-cpu"
+& "$HOME\litereality-dino-cpu\Scripts\python.exe" -m pip install --upgrade pip
+& "$HOME\litereality-dino-cpu\Scripts\python.exe" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu torchvision==0.20.1+cpu
+& "$HOME\litereality-dino-cpu\Scripts\python.exe" -m pip install -r experiments/litereality-agent-poc/requirements-dino-cpu.txt
+```
+
+Linux:
+
+```bash
+python3.12 -m venv "$HOME/litereality-dino-cpu"
+"$HOME/litereality-dino-cpu/bin/python" -m pip install --upgrade pip
+"$HOME/litereality-dino-cpu/bin/python" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu torchvision==0.20.1+cpu
+"$HOME/litereality-dino-cpu/bin/python" -m pip install -r experiments/litereality-agent-poc/requirements-dino-cpu.txt
+```
+
+In the ignored experiment `.env`, set `LR_DINO_BACKEND=cpu`, `LR_DINO_PYTHON` to the **absolute**
+path to that environment's Python executable, and optionally `LR_DINO_CPU_THREADS=6`. On Windows use
+`C:\Users\<you>\litereality-dino-cpu\Scripts\python.exe`; on Linux use
+`/home/<you>/litereality-dino-cpu/bin/python`. The thread count must be a positive integer. If unset,
+PyTorch chooses its normal thread count. CPU overrides are scoped to this DINO worker process.
+
+For example, the ignored experiment `.env` contains:
+
+```dotenv
+LR_DINO_BACKEND=cpu
+LR_DINO_PYTHON=C:/Users/<you>/litereality-dino-cpu/Scripts/python.exe
+LR_DINO_CPU_THREADS=6
+```
+
+Clone exactly the pinned upstream revision once, then apply the committed integration (including
+the existing university TRELLIS adapter):
+
+```bash
+git clone https://github.com/LiteReality/LiteReality-Agent.git
+git -C LiteReality-Agent checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
+python experiments/litereality-agent-poc/install_upstream.py LiteReality-Agent
+```
+
+The first smoke run downloads the public checkpoints from Hugging Face into the normal Hugging Face
+cache for the configured user. Set `HF_HOME` before the run to choose a cache directory. Later runs
+reuse the local weights. To reuse them without network access, download both checkpoints once, then
+set `HF_HUB_OFFLINE=1` (or `TRANSFORMERS_OFFLINE=1`) for subsequent runs.
+
+### Smoke test and benchmark
+
+Run with one or more ordinary upright images. The utility passes `upright=False` so scanner-specific
+rotation is not applied to these photos. It validates real boxes, labels and scores plus finite,
+384-dimensional, L2-normalized default DINOv2 embeddings, writes `dino-results.json`, and closes the
+persistent worker. `--annotated` additionally writes boxes over each source image.
+
+```powershell
+& "$HOME\litereality-dino-cpu\Scripts\python.exe" experiments/litereality-agent-poc/dino_smoke.py `
+  --upstream .\LiteReality-Agent `
+  --image .\chair.jpg `
+  --prompt "chair ." `
+  --threads 6 `
+  --output $HOME\dino-smoke `
+  --annotated
+```
+
+```bash
+"$HOME/litereality-dino-cpu/bin/python" experiments/litereality-agent-poc/dino_smoke.py \
+  --upstream ./LiteReality-Agent \
+  --image ./chair.jpg --image ./chair-side.jpg \
+  --prompt "chair ." --threads 6 --benchmark --iterations 5 \
+  --output "$HOME/dino-smoke" --annotated
+```
+
+The utility reports worker startup, cold first calls (including model loading and any download),
+warm detection latency, warm embedding latency and batch size, software versions, image dimensions,
+effective threads/device and model IDs. It does not claim download time separately from cold model
+loading. Run separate processes with `--threads 4`, `6`, and `12` to compare thread counts. Record the
+CPU model, OS and installed RAM from the host alongside `dino-results.json`; the script records OS
+and CPU strings but does not infer unavailable system details. Run benchmarks on representative
+images and compare medians/ranges; p95 is reported only over the recorded warm samples. Inference is
+CPU and memory intensive, especially during first model load. A Ryzen 5 1600 result must be measured
+on that CPU; this repository does not claim a result without that run.
+
+For repeated benchmarking, pass at least two representative images with `--benchmark --iterations 5`.
+Run the command separately with `--threads 4`, `6`, and `12` to compare settings. A single-image
+smoke run does one warm round and validates the real model outputs.
+
+### Configuration and troubleshooting
+
+Environment variables take precedence over `models.env`, which takes precedence over `.env`, as in
+upstream. `RunContext` serializes the selected backend, both checkpoint IDs, interpreter and thread
+count into stage subprocesses. Explicit `cpu` is checked before Modal credentials. To return to the
+existing remote provider set `LR_DINO_BACKEND=modal`; to restore automatic selection set `auto`.
+
+If the interpreter fails, verify that `LR_DINO_PYTHON` points to the environment executable and run
+`<interpreter> -m pip show torch torchvision transformers pillow numpy`. If the worker reports a
+missing model dependency, reinstall the isolated requirements. If checkpoint download fails, verify
+Hugging Face access and cache permissions; no provider fallback occurs. To debug model download use
+`HF_HUB_VERBOSITY=info`. The service starts once and keeps both loaded models in process memory until
+the pipeline ends.
+
+### Intentional scope extension and acceptance tracking
+
+CPU inference is an additional explicit mode for local development. It does not satisfy the
+Modal-only live L4 acceptance criteria in issue #27 or the Modal GPU evidence required by #30.
+This changes the previously Modal-only DINO design recorded in #18/#27; CPU-specific acceptance is
+tracked independently: provider selection, real CPU detections and embeddings, subprocess reuse,
+thread configuration and reproducible setup. Modal and TRELLIS results must be verified separately.
+
+Platforms exercised are listed in the pull request evidence. Do not treat mock tests or benchmark
+results from other hardware as proof of Ryzen 5 1600 performance.
+
 Experiment, getrennt von der OpenUSD-Pipeline in `backend/`.
 
 - [UPSTREAM.md](UPSTREAM.md): welcher Upstream-Stand verwendet wird
