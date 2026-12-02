@@ -6,7 +6,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from install_upstream import _install_cpu_backend
+from install_upstream import PIN, _install_cpu_backend, install
+
+
+def test_main_installer_rejects_wrong_upstream_commit(tmp_path, monkeypatch):
+    import install_upstream
+
+    monkeypatch.setattr(
+        install_upstream.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout="0" * 40),
+    )
+    with pytest.raises(RuntimeError, match=f"must be pinned at {PIN}"):
+        install(tmp_path)
 
 
 @pytest.fixture
