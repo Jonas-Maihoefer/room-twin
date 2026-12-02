@@ -21,12 +21,11 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from dotenv import dotenv_values, load_dotenv
+from dotenv import dotenv_values
 
 EXPERIMENT_DIR = Path(__file__).resolve().parent
 ENV_FILE = EXPERIMENT_DIR / ".env"
 ENV_CONFIG = dotenv_values(ENV_FILE)
-load_dotenv(ENV_FILE, override=False)
 
 BASE_URL = "https://trellis.aurilabs.de"
 PIPELINE_TYPES = {"fast": "512", "normal": "1024_cascade"}
@@ -173,10 +172,16 @@ def _response_kind(response: requests.Response) -> str:
             return "malformed"
         return "json" if isinstance(payload, dict) else "malformed"
     if response.status_code == 404 and "text/html" in content_type:
-        body = response.content[:2048].decode("utf-8", errors="replace").lower()
-        if "powered by frp" in body and FRP_DIAGNOSTIC.lower() in body:
+        body = response.content[:4096].decode("utf-8", errors="replace").lower()
+        if re.search(r"powered by\s*<a\b[^>]*>\s*frp\s*</a\s*>", body) and FRP_DIAGNOSTIC.lower() in body:
             return "frp"
     return "malformed"
+
+
+def _close_response(response: Any) -> None:
+    close = getattr(response, "close", None)
+    if callable(close):
+        close()
 
 
 def _safe_detail(response: requests.Response) -> str:
@@ -185,6 +190,19 @@ def _safe_detail(response: requests.Response) -> str:
     if kind == "frp":
         return f"HTTP {response.status_code}, FRP reverse proxy HTML ({content_type})"
     return f"HTTP {response.status_code}, {content_type}; response was not valid TRELLIS JSON"
+
+
+def _explicit_busy(response: requests.Response) -> bool:
+    """Only retry a 503 when the service positively identifies queue pressure."""
+    try:
+        payload = response.json()
+    except (ValueError, json.JSONDecodeError):
+        payload = response.content[:512].decode("utf-8", errors="replace")
+    if isinstance(payload, dict):
+        detail = " ".join(str(payload.get(key, "")) for key in ("status", "error", "detail", "message"))
+    else:
+        detail = str(payload)
+    return bool(re.search(r"\b(busy|queue(?:d|ue)?|overloaded|capacity)\b", detail, re.I))
 
 
 def _retry_after(response: requests.Response, default: float) -> float:
@@ -202,11 +220,9 @@ def _retry_after(response: requests.Response, default: float) -> float:
     return max(0.0, seconds)
 
 
-def _validate_position(payload: dict[str, Any]) -> None:
-    for key in ("position", "waiting"):
-        value = payload.get(key)
-        if value is not None and (type(value) is not int or value < 0):
-            raise TrellisError(f"Malformed job response: {key} must be a non-negative integer.")
+def _display_count(payload: dict[str, Any], key: str) -> int | None:
+    value = payload.get(key)
+    return value if type(value) is int and value >= 0 else None
 
 
 def _validate_timings(timings: Any) -> None:
@@ -230,7 +246,7 @@ class RemoteTrellisService:
 
     def __init__(self) -> None:
         self.mode, self.pipeline_type = configured_mode()
-        self.api_key = os.environ.get("TRELLIS_API_KEY", "").strip()
+        self.api_key = str(ENV_CONFIG.get("TRELLIS_API_KEY") or os.environ.get("TRELLIS_API_KEY", "")).strip()
         self.last_report: dict[str, Any] = {"provider": self.name, "assets": []}
         self._session = requests.Session()
 
@@ -319,7 +335,7 @@ class RemoteTrellisService:
                         f"{asset_id}: a different request already has a pending job; resolve {metadata_path.name} before starting another job."
                     )
                 if metadata and self._same_request(metadata, asset_id, image_hash, seed) and metadata.get("status") in {
-                    "submitting", "outcome_unknown", "queued", "running", "downloading", "lost", "failed"
+                    "submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted", "lost", "failed"
                 }:
                     if metadata.get("status") in {"lost", "failed"}:
                         raise TrellisError(
@@ -473,6 +489,7 @@ class RemoteTrellisService:
             except requests.RequestException as exc:
                 raise AmbiguousSubmissionError("Submission outcome is unknown after a network failure.") from exc
             kind = _response_kind(response)
+            _close_response(response)
             if kind == "frp":
                 if attempt < MAX_SUBMIT_ATTEMPTS:
                     delay = min(_retry_after(response, BUSY_RETRY_DELAY_SECONDS), deadline - time.monotonic())
@@ -480,8 +497,10 @@ class RemoteTrellisService:
                     print(f"[TRELLIS] {report['asset_id']}: retrying submission in {delay:.0f}s (attempt {attempt + 1}/{MAX_SUBMIT_ATTEMPTS})")
                     time.sleep(max(0, delay))
                     continue
-                raise TrellisError("University TRELLIS reverse proxy remained unavailable during submission.")
-            if response.status_code in {429, 503}:
+                raise AmbiguousSubmissionError(
+                    "Submission outcome is unknown; university TRELLIS reverse proxy remained unavailable."
+                )
+            if response.status_code == 429 or (response.status_code == 503 and _explicit_busy(response)):
                 if attempt < MAX_SUBMIT_ATTEMPTS:
                     delay = min(_retry_after(response, BUSY_RETRY_DELAY_SECONDS), deadline - time.monotonic())
                     print(f"[TRELLIS] {report['asset_id']}: service busy (HTTP {response.status_code}); retrying in {delay:.0f}s")
@@ -504,10 +523,16 @@ class RemoteTrellisService:
                 raise AmbiguousSubmissionError(f"Unexpected successful submission status HTTP {response.status_code}; outcome is unknown.")
             payload = response.json()
             job_id = payload.get("id")
-            if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id) or payload.get("status") not in JOB_STATES:
+            if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
                 raise AmbiguousSubmissionError("Malformed accepted-job response; submission outcome is unknown.")
-            _validate_position(payload)
-            return job_id, {"submission_status": payload["status"], "position": payload.get("position")}
+            # The accepted ID is the recovery anchor. Optional display fields never
+            # prevent the caller from persisting it before polling begins.
+            status = payload.get("status")
+            return job_id, {
+                "submission_status": status if isinstance(status, str) and status in JOB_STATES else "queued",
+                "position": _display_count(payload, "position"),
+                "waiting": _display_count(payload, "waiting"),
+            }
         raise TrellisError("Submission attempt limit reached.")
 
     def _get_json(self, url: str, *, operation: str, report: dict[str, Any], deadline: float) -> tuple[dict[str, Any] | None, requests.Response | None, str | None]:
@@ -526,6 +551,7 @@ class RemoteTrellisService:
                 kind = "network"
             else:
                 kind = _response_kind(response)
+                _close_response(response)
                 if response.status_code in {401, 403}:
                     raise TrellisError(f"University TRELLIS rejected authentication during {operation} (HTTP {response.status_code}).")
                 if response.status_code == 404 and kind == "json":
@@ -575,18 +601,22 @@ class RemoteTrellisService:
                 raise LostJobError(f"Job {job_id} is missing or expired; manual recovery is required.")
             if payload is None or not isinstance(payload.get("status"), str) or payload["status"] not in JOB_STATES:
                 raise TrellisError("Malformed job status response; expected queued, running, done or failed.")
-            _validate_position(payload)
             state = payload["status"]
             if state == "failed":
-                return {"status": "failed", "server_error": str(payload.get("error", "inference failed"))[:240]}
+                return {"status": "failed", "server_error": self._redact(payload.get("error", "inference failed"))[:240]}
             if state == "done":
                 timings = payload.get("timings")
-                _validate_timings(timings)
+                try:
+                    _validate_timings(timings)
+                except TrellisError:
+                    timings = None
                 print(f"[TRELLIS] {metadata['asset_id']}: done")
-                return {"status": "done", "timings": timings, "position": payload.get("position")}
-            metadata.update(status=state, position=payload.get("position"), waiting=payload.get("waiting"))
+                return {"status": "done", "timings": timings, "position": _display_count(payload, "position")}
+            position = _display_count(payload, "position")
+            waiting = _display_count(payload, "waiting")
+            metadata.update(status=state, position=position, waiting=waiting)
             _atomic_json(metadata_path, metadata)
-            print(f"[TRELLIS] {metadata['asset_id']}: {state}" + (f" (position {payload['position']})" if payload.get("position") is not None else ""))
+            print(f"[TRELLIS] {metadata['asset_id']}: {state}" + (f" (position {position})" if position is not None else ""))
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TrellisError(f"Job {job_id} exceeded the bounded polling deadline; it can be resumed later.")
@@ -603,6 +633,7 @@ class RemoteTrellisService:
             if remaining <= 0:
                 raise TrellisError("Asset deadline expired during result download.")
             part = output.with_name(output.name + ".part")
+            response = None
             try:
                 response = self._session_request(
                     "GET", url, timeout=min(DOWNLOAD_TIMEOUT_SECONDS, remaining), stream=True
@@ -624,8 +655,12 @@ class RemoteTrellisService:
                     part.unlink(missing_ok=True)
                     with part.open("wb") as stream:
                         for chunk in response.iter_content(chunk_size=1024 * 1024):
+                            if time.monotonic() >= deadline:
+                                raise TrellisError("Asset deadline expired during result download.")
                             if chunk:
                                 stream.write(chunk)
+                        if time.monotonic() >= deadline:
+                            raise TrellisError("Asset deadline expired during result download.")
                     _validate_glb(part)
                     digest = _sha256_file(part)
                     byte_count = part.stat().st_size
@@ -649,6 +684,8 @@ class RemoteTrellisService:
             except OSError:
                 kind = "temporary"
             finally:
+                if response is not None:
+                    _close_response(response)
                 if part.exists():
                     part.unlink(missing_ok=True)
             if attempt >= MAX_GET_ATTEMPTS and kind != "frp":
@@ -673,11 +710,20 @@ class RemoteTrellisService:
             print(f"[TRELLIS] {report['asset_id']}: retrying download of job {job_id} in {delay:.0f}s")
             time.sleep(delay)
 
-    @staticmethod
-    def _sanitized_error(exc: Exception) -> str:
-        if isinstance(exc, TrellisError):
-            return str(exc)[:400]
-        return f"{type(exc).__name__}: {str(exc)[:240]}"
+    def _redact(self, value: Any) -> str:
+        message = str(value)
+        if self.api_key:
+            message = message.replace(self.api_key, "[REDACTED]")
+        message = re.sub(r"(?i)\b(Bearer|Basic)\s+[^\s,;\"']+", r"\1 [REDACTED]", message)
+        message = re.sub(
+            r"(?i)(x-api-key|api[\s_-]?key|token|password|secret|credential)(\s*[=:]\s*)[^\s,;\"']+",
+            r"\1\2[REDACTED]",
+            message,
+        )
+        return message
+
+    def _sanitized_error(self, exc: Exception) -> str:
+        return self._redact(exc)[:400]
 
     def _mark_failure(self, metadata_path: Path, report: dict[str, Any], exc: Exception) -> None:
         try:

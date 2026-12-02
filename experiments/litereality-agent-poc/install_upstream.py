@@ -35,10 +35,21 @@ def install(checkout: Path) -> None:
     registry = package / "models" / "registry.py"
     reconstruction = package / "pipeline" / "scene_init" / "reconstruct" / "flow.py"
     reconstruction_service = package / "pipeline" / "scene_init" / "reconstruct" / "service.py"
+    reconstruction_stage = package / "pipeline" / "scene_init" / "reconstruct" / "__init__.py"
+    runner = package / "pipeline" / "runner.py"
     chair_repair = package / "pipeline" / "scene_init" / "reconstruct" / "mesh_qc" / "chair_repair.py"
-    for path in (registry, reconstruction, reconstruction_service, chair_repair):
+    for path in (registry, reconstruction, reconstruction_service, reconstruction_stage, runner, chair_repair):
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream file is missing: {path}")
+
+    if (
+        "trellis_mode" in runner.read_text(encoding="utf-8")
+        and "Only the university RemoteTrellisService" in reconstruction_service.read_text(encoding="utf-8")
+        and "decimation=decimation" in chair_repair.read_text(encoding="utf-8")
+        and "local TRELLIS fallback is disabled" in reconstruction.read_text(encoding="utf-8")
+    ):
+        print(f"University TRELLIS integration is already installed in {checkout}")
+        return
 
     adapter = package / "models" / "trellis" / "remote_service.py"
     adapter.parent.mkdir(parents=True, exist_ok=True)
@@ -71,11 +82,25 @@ def install(checkout: Path) -> None:
         "staged, recon_dir, seed=seed\n",
         "staged, recon_dir, seed=seed, decimation=decimation\n",
     )
+    reconstruction_text = reconstruction_text.replace(
+        '''            print(f"[reconstruct] {exc}", flush=True)
+            return plan''',
+        '''            print(f"[reconstruct] {exc}", flush=True)
+            raise''',
+    )
     reconstruction_text = _replace_once(
         reconstruction_text,
         reconstruction.name,
         "            if not dst.exists() or dst.stat().st_mtime < ref.stat().st_mtime:\n                shutil.copy(ref, dst)\n",
         "            shutil.copy2(ref, dst)\n",
+    )
+
+    reconstruction_text = _replace_once(
+        reconstruction_text,
+        reconstruction.name,
+        '    plan["backend"] = "local-launcher"',
+        '    raise RuntimeError("The university TRELLIS API is required; local TRELLIS fallback is disabled.")\n'
+        '    plan["backend"] = "local-launcher"',
     )
 
     reconstruction_service_text = reconstruction_service.read_text(encoding="utf-8")
@@ -92,6 +117,59 @@ def install(checkout: Path) -> None:
         "items, out_dir=str(out_dir), seed=seed, simplify=simplify, texture_size=texture_size,\n        decimation=decimation\n",
     )
 
+    reconstruction_service_text = _replace_once(
+        reconstruction_service_text,
+        reconstruction_service.name,
+        "    _SERVICE = service",
+        '''    from litereality_agent.models.trellis.remote_service import RemoteTrellisService
+
+    if not isinstance(service, RemoteTrellisService):
+        raise TypeError("Only the university RemoteTrellisService is supported.")
+    _SERVICE = service''',
+    )
+
+    reconstruction_stage_text = reconstruction_stage.read_text(encoding="utf-8")
+    complete_start = reconstruction_stage_text.index("def complete(context: RunContext) -> bool:")
+    complete_end = reconstruction_stage_text.index("\n\ndef run(", complete_start)
+    complete_code = "\n".join([
+        "def complete(context: RunContext) -> bool:",
+        '    """Reuse only TRELLIS assets valid for the current references and mode."""',
+        "    from litereality_agent.models.trellis.remote_service import RemoteTrellisService, _image_bytes, _sha256",
+        "    from litereality_agent.pipeline.scene_init.reconstruct.flow import collect_references",
+        "",
+        '    root = context.object_root / "reconstructed_objs"',
+        "    refs = collect_references(context.scan)",
+        "    if not refs:",
+        "        return False",
+        "    service = RemoteTrellisService()",
+        "    for asset_id, reference in refs:",
+        "        try:",
+        "            data, _, _ = _image_bytes(reference)",
+        '            output = root / f"{asset_id}.glb"',
+        '            metadata = service._read_metadata(root / f"{asset_id}.trellis.json")',
+        '            seed = metadata.get("seed") if metadata else None',
+        "            if type(seed) is not int or not service._cache_matches(metadata, output, _sha256(data), seed):",
+        "                return False",
+        "        except (OSError, ValueError, RuntimeError):",
+        "            return False",
+        "    return True",
+    ])
+    reconstruction_stage_text = reconstruction_stage_text[:complete_start] + complete_code + reconstruction_stage_text[complete_end:]
+
+    runner_text = runner.read_text(encoding="utf-8")
+    runner_text = _replace_once(
+        runner_text,
+        runner.name,
+        '            cache_options = {key: value for key, value in stage_options.items() if key != "force"}',
+        '\n'.join([
+            '            cache_options = {key: value for key, value in stage_options.items() if key != "force"}',
+            '            if stage.name == "reconstruct":',
+            '                from litereality_agent.models.trellis.remote_service import configured_mode',
+            '',
+            '                cache_options["trellis_mode"] = configured_mode()[0]',
+        ]),
+    )
+
     repair_text = chair_repair.read_text(encoding="utf-8")
     begin = repair_text.index("    from litereality_agent.settings import load_settings\n", repair_text.index("def _trellis_one("))
     finish = repair_text.index("\n\ndef repair_scan(", begin)
@@ -104,6 +182,7 @@ def install(checkout: Path) -> None:
         asset_id=out_glb.stem,
         seed=seed,
         simplify=0.95,
+        decimation=decimation,
     )
     return 0 if generated and Path(generated).is_file() else 1'''
     repair_text = repair_text[:begin] + repaired_call + repair_text[finish:]
@@ -113,6 +192,8 @@ def install(checkout: Path) -> None:
     registry.write_text(registry_text, encoding="utf-8")
     reconstruction.write_text(reconstruction_text, encoding="utf-8")
     reconstruction_service.write_text(reconstruction_service_text, encoding="utf-8")
+    reconstruction_stage.write_text(reconstruction_stage_text, encoding="utf-8")
+    runner.write_text(runner_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")

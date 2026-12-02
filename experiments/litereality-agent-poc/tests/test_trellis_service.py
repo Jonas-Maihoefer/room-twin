@@ -16,7 +16,7 @@ from trellis_service import (
 )
 
 
-FRP_HTML = b"<html><title>404</title>The page you requested was not found. The server is powered by frp. Faithfully yours, frp.</html>"
+FRP_HTML = b'''<!DOCTYPE html><html><title>404</title><body>The page you requested was not found. The server is powered by <a href="https://github.com/fatedier/frp">frp</a>. Faithfully yours, frp.</body></html>'''
 
 
 class Response:
@@ -24,6 +24,7 @@ class Response:
         self.status_code = status
         self.headers = dict(headers or {})
         self.content = content if content is not None else json.dumps(payload).encode() if payload is not None else b""
+        self.closed = False
         if content_type:
             self.headers["Content-Type"] = content_type
 
@@ -33,6 +34,9 @@ class Response:
     def iter_content(self, chunk_size):
         for offset in range(0, len(self.content), chunk_size):
             yield self.content[offset : offset + chunk_size]
+
+    def close(self):
+        self.closed = True
 
 
 def valid_glb():
@@ -91,6 +95,7 @@ def test_dotenv_is_resolved_from_module_directory_not_cwd(monkeypatch, tmp_path)
     spec.loader.exec_module(module)
     assert module.configured_mode() == ("fast", "512")
     assert module.RemoteTrellisService().api_key == "local-test-key"
+    assert "TRELLIS_API_KEY" not in __import__("os").environ
 
 
 def test_invalid_mode_fails_before_network(monkeypatch, tmp_path):
@@ -227,6 +232,14 @@ def test_busy_and_frp_submission_retry_are_bounded(monkeypatch, tmp_path):
     service.reconstruct([image], out_dir=str(tmp_path / "out"))
     assert len([call for call in calls if call[0] == "POST"]) == 2
 
+    service3 = RemoteTrellisService()
+    monkeypatch.setattr("trellis_service.MAX_SUBMIT_ATTEMPTS", 2)
+    repeated_frp = install_fake(service3, lambda _method, _url, _kw: Response(404, content=FRP_HTML, content_type="text/html"))
+    with pytest.raises(AmbiguousSubmissionError, match="outcome is unknown"):
+        service3.reconstruct([image], out_dir=str(tmp_path / "frp-exhausted"))
+    assert len(repeated_frp) == 2
+    assert json.loads((tmp_path / "frp-exhausted" / "asset.trellis.json").read_text())["status"] == "outcome_unknown"
+
     service2 = RemoteTrellisService()
     busy = install_fake(service2, lambda _method, _url, _kw: Response(503, content=b"busy", content_type="text/plain"))
     monkeypatch.setattr("trellis_service.MAX_SUBMIT_ATTEMPTS", 2)
@@ -287,6 +300,75 @@ def test_malformed_accepted_post_is_persisted_as_ambiguous(monkeypatch, tmp_path
     assert json.loads((tmp_path / "out" / "asset.trellis.json").read_text())["status"] == "outcome_unknown"
 
 
+def test_accepted_job_with_malformed_optional_metadata_is_persisted(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    out = tmp_path / "out"
+    phase = [0]
+    def handler(method, url, _kwargs):
+        if method == "POST":
+            return json_response(202, {"id": "accepted-job", "status": ["unexpected"], "position": "soon", "waiting": {"count": 2}})
+        if url.endswith("result.glb"):
+            return Response(200, content=valid_glb(), content_type="model/gltf-binary")
+        if phase[0] == 0:
+            return Response(502, content=b"temporary gateway")
+        return json_response(200, {"status": "done", "timings": "unknown display value"})
+
+    service = RemoteTrellisService()
+    calls = install_fake(service, handler)
+    with pytest.raises(TrellisError, match="status failed"):
+        service.reconstruct([image], out_dir=str(out))
+    interrupted = json.loads((out / "asset.trellis.json").read_text())
+    assert interrupted["job_id"] == "accepted-job"
+    assert interrupted["status"] == "interrupted"
+
+    phase[0] = 1
+    resumed = RemoteTrellisService()
+    resumed_calls = install_fake(resumed, handler)
+    resumed.reconstruct([image], out_dir=str(out))
+    metadata = json.loads((out / "asset.trellis.json").read_text())
+    assert metadata["job_id"] == "accepted-job"
+    assert metadata["status"] == "done"
+    assert metadata["position"] is None
+    assert metadata["waiting"] is None
+    assert metadata["timings"] is None
+    assert [call[0] for call in calls + resumed_calls].count("POST") == 1
+
+
+def test_generic_503_is_ambiguous_and_not_retried(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    service = RemoteTrellisService()
+    calls = install_fake(service, lambda *_: Response(503, content=b"upstream gateway failure", content_type="text/plain"))
+    with pytest.raises(AmbiguousSubmissionError):
+        service.reconstruct([image], out_dir=str(tmp_path / "out"))
+    assert len(calls) == 1
+    assert json.loads((tmp_path / "out" / "asset.trellis.json").read_text())["status"] == "outcome_unknown"
+
+
+def test_server_diagnostics_are_redacted_from_reports_and_sidecars(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    service = RemoteTrellisService()
+
+    def handler(method, _url, _kwargs):
+        if method == "POST":
+            return json_response(202, {"id": "job-1", "status": "queued"})
+        return json_response(200, {"status": "failed", "error": "secret-test-value api_key=LEAKME API key: SPACELEAK Bearer bearer-leak"})
+
+    install_fake(service, handler)
+    with pytest.raises(TrellisError, match="job failed") as exc_info:
+        service.reconstruct([image], out_dir=str(tmp_path / "out"))
+    persisted = (tmp_path / "out" / "asset.trellis.json").read_text()
+    report = json.dumps(service.last_report)
+    assert "secret-test-value" not in persisted + report + str(exc_info.value)
+    assert all(value not in persisted + report + str(exc_info.value) for value in ("LEAKME", "SPACELEAK", "bearer-leak"))
+    assert "[REDACTED]" in persisted + report
+
+
 def test_frp_outage_during_poll_and_download_reuses_same_job(monkeypatch, tmp_path):
     configure(monkeypatch)
     monkeypatch.setattr("trellis_service.FRP_RETRY_SECONDS", 0)
@@ -342,6 +424,80 @@ def test_persistent_frp_polling_stops_at_deadline_and_retains_job(monkeypatch, t
     sidecar = json.loads((tmp_path / "out" / "asset.trellis.json").read_text())
     assert sidecar["job_id"] == "job-1"
     assert sidecar["status"] == "interrupted"
+
+
+def test_poll_deadline_restart_resumes_and_downloads_without_second_post(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr("trellis_service.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("trellis_service.time.sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr("trellis_service.MAX_ASSET_SECONDS", 100)
+    monkeypatch.setattr("trellis_service.MAX_POLL_SECONDS", 2)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    out = tmp_path / "out"
+    phase = [0]
+
+    def handler(method, url, _kwargs):
+        if method == "POST":
+            return json_response(202, {"id": "resumable-job", "status": "queued"})
+        if url.endswith("result.glb"):
+            return Response(200, content=valid_glb(), content_type="model/gltf-binary")
+        if phase[0] == 0:
+            return json_response(200, {"status": "running"})
+        return json_response(200, {"status": "done"})
+
+    first = RemoteTrellisService()
+    calls = install_fake(first, handler)
+    with pytest.raises(TrellisError, match="deadline"):
+        first.reconstruct([image], out_dir=str(out))
+    assert json.loads((out / "asset.trellis.json").read_text())["status"] == "interrupted"
+
+    phase[0] = 1
+    second = RemoteTrellisService()
+    second_calls = install_fake(second, handler)
+    second.reconstruct([image], out_dir=str(out))
+    assert second.last_report["assets"][0]["resumed"] is True
+    assert len([call for call in calls + second_calls if call[0] == "POST"]) == 1
+    assert (out / "asset.glb").is_file()
+
+
+def test_download_deadline_is_checked_while_streaming_and_response_closes(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr("trellis_service.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("trellis_service.MAX_ASSET_SECONDS", 1)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    streamed = Response(200, content=valid_glb(), content_type="model/gltf-binary")
+
+    def slow_chunks(chunk_size):
+        clock[0] = 2.0
+        yield valid_glb()
+
+    streamed.iter_content = slow_chunks
+    service = RemoteTrellisService()
+    calls = install_fake(service, lambda method, url, _kw: json_response(202, {"id": "job-1", "status": "queued"}) if method == "POST" else json_response(200, {"status": "done"}) if not url.endswith("result.glb") else streamed)
+    with pytest.raises(TrellisError, match="deadline"):
+        service.reconstruct([image], out_dir=str(tmp_path / "out"))
+    assert streamed.closed
+    assert not (tmp_path / "out" / "asset.glb.part").exists()
+    assert len([call for call in calls if call[0] == "POST"]) == 1
+
+
+def test_failed_download_response_closes_before_retry(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    monkeypatch.setattr("trellis_service.GET_BACKOFF_SECONDS", (0, 0))
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    failed = Response(502, content=b"gateway")
+    success = Response(200, content=valid_glb(), content_type="model/gltf-binary")
+    responses = iter([failed, success])
+    service = RemoteTrellisService()
+    calls = install_fake(service, lambda method, url, _kw: json_response(202, {"id": "job-1", "status": "queued"}) if method == "POST" else json_response(200, {"status": "done"}) if not url.endswith("result.glb") else next(responses))
+    service.reconstruct([image], out_dir=str(tmp_path / "out"))
+    assert failed.closed and success.closed
+    assert len([call for call in calls if call[1].endswith("result.glb")]) == 2
 
 
 def test_status_json_404_is_explicit_lost_job(monkeypatch, tmp_path):
