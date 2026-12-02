@@ -6,6 +6,31 @@ on:
     branches: [main]
 
 jobs:
+  litereality-poc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: experiments/litereality-agent-poc/requirements-test.txt
+      - run: python -m pip install -r experiments/litereality-agent-poc/requirements-test.txt
+      - name: Checkout pinned LiteReality-Agent
+        run: |
+          git clone --no-checkout https://github.com/LiteReality/LiteReality-Agent.git "$RUNNER_TEMP/litereality-agent"
+          git -C "$RUNNER_TEMP/litereality-agent" checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
+      - name: Install pinned upstream runtime and Modal client
+        run: python -m pip install -e "$RUNNER_TEMP/litereality-agent[modal]"
+      - name: Apply PoC integration
+        run: python experiments/litereality-agent-poc/install_upstream.py "$RUNNER_TEMP/litereality-agent"
+      - run: python -m compileall -q experiments/litereality-agent-poc
+      - name: Run PoC and pinned-upstream behavioral tests
+        env:
+          LITEREALITY_UPSTREAM_CHECKOUT: ${{ runner.temp }}/litereality-agent
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: python -m pytest experiments/litereality-agent-poc/tests -q
+
   backend:
     runs-on: ubuntu-latest
     defaults:

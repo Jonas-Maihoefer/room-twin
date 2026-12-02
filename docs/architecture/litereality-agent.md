@@ -18,6 +18,7 @@ The upstream runner records prerequisites, stage completion and resumable state 
 
 - **GroundingDINO** provides open-vocabulary 2D detections used by upstream detection/box-refinement and opening-matching paths. It produces image-space boxes and labels; it is not the final 3D geometry generator.
 - **DINOv2** provides visual embeddings used by upstream model paths. GroundingDINO and DINOv2 requests are independent inference workloads; they do not depend on TRELLIS output.
+- The PoC's explicit `LR_DINO_BACKEND=cpu` extension uses the existing persistent DINO subprocess and forces both models onto CPU. The upstream `local`, `modal`, and `auto` choices remain available. This local development option does not satisfy issue #27's Modal L4 deployment or live GPU acceptance, and it does not change the remaining remote dependencies of the full pipeline.
 - **TRELLIS.2** generates 3D object assets from image evidence for reconstruction routes that use it. It is an input to reconstruction/seed assembly, not to the agent's language-model gateway. Room Twin's adapter targets the university API and provides `fast`/`normal` modes; see the [PoC adapter guide](../../experiments/litereality-agent-poc/README.md).
 - The pipeline can also use procedural object routes. In upstream, the reconstruction stage accounts for multiple routes and validates expected artifacts before treating a stage as complete.
 - The authoring agent uses render/evidence tools, material search, view selection, a critic, grid and collision tools. These tools operate on the run/room context. Their orchestration does not own model-provider authentication or GPU inference.
@@ -94,6 +95,7 @@ Deep Agents tools should receive only the paths and operations required for the 
 - Keep upstream LiteReality-Agent unvendored. The TRELLIS adapter installer checks the pinned commit before patching it, connects reconstruction to the university service, enforces route-aware cache completion, and disables the automatic chair repair path until its resume/backup issues are resolved.
 - Replace upstream Codex/Claude Code harness choices with Deep Agents under #28; route models through LiteLLM under #29. These harness/gateway adaptations are not yet integrated on `main`.
 - Keep inference runtime/provider configuration separate from agent orchestration to support cost-conscious swaps without provider-specific logic in agent tools.
+- The local CPU DINO mode is an opt-in PoC execution mode for independent detector/embedding checks; it does not replace the Modal DINO baseline used by the Modal-specific acceptance criteria.
 
 ## Initial PoC model and deployment target
 

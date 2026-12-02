@@ -25,6 +25,9 @@ from install_upstream import PIN, install
 class _Settings:
     def __init__(self, **values):
         self.__dict__.update(values)
+        self.dino_backend = values.get("dino_backend", os.environ.get("LR_DINO_BACKEND", "auto"))
+        self.dino_model = values.get("dino_model", os.environ.get("LR_DINO_MODEL", "IDEA-Research/grounding-dino-tiny"))
+        self.dino_embed_model = values.get("dino_embed_model", os.environ.get("LR_DINO_EMBED_MODEL", "facebook/dinov2-small"))
         self.repo_root = Path.cwd()
         self.final_root = None
 
@@ -64,7 +67,7 @@ class _ApiResponse:
 def upstream():
     checkout_value = os.environ.get("LITEREALITY_UPSTREAM_CHECKOUT")
     if not checkout_value:
-        pytest.skip("Set LITEREALITY_UPSTREAM_CHECKOUT to a fresh checkout of the pinned upstream commit.")
+        pytest.fail("LITEREALITY_UPSTREAM_CHECKOUT is required; pinned integration tests must run.")
     checkout = Path(checkout_value).resolve()
     head = __import__("subprocess").run(
         ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
@@ -77,6 +80,14 @@ def upstream():
     cli_source = (checkout / "src/litereality_agent/cli.py").read_text(encoding="utf-8")
     assert 'getattr(args, "chair_qc", False)' in cli_source
     assert '"--chair-qc", dest="chair_qc", action="store_true", default=False,' in cli_source
+    installed_files = (
+        checkout / "src/litereality_agent/pipeline/runner.py",
+        checkout / "src/litereality_agent/pipeline/scene_init/ingest/references/fingerprint.py",
+        checkout / "src/litereality_agent/pipeline/scene_init/ingest/__init__.py",
+    )
+    first_install = [path.read_bytes() for path in installed_files]
+    install(checkout)  # repeat on the installed pin to verify idempotence before behavior tests
+    assert [path.read_bytes() for path in installed_files] == first_install
 
     for name in list(sys.modules):
         if name == "litereality_agent" or name.startswith("litereality_agent."):
@@ -90,8 +101,7 @@ def upstream():
     open3d = types.ModuleType("open3d")
     open3d.io = SimpleNamespace(read_triangle_mesh=lambda *_args, **_kwargs: None)
     sys.modules["open3d"] = open3d
-    # Scene-init CLI imports bbox_polish, but these tests never execute its image detector.
-    sys.modules["cv2"] = types.ModuleType("cv2")
+    # Use real OpenCV in the stage behavior tests; model and unrelated services remain mocked.
     preprocessing = types.ModuleType(
         "litereality_agent.pipeline.scene_init.ingest.preprocessing.vendor.litereality.scene_preprocessing"
     )
@@ -711,3 +721,777 @@ def test_installed_upstream_contains_no_reachable_legacy_launcher_fallback(upstr
     source = (upstream.checkout / "src/litereality_agent/pipeline/scene_init/reconstruct/flow.py").read_text(encoding="utf-8")
     assert 'raise RuntimeError("The university TRELLIS API is required; local TRELLIS fallback is disabled.")' in source
     assert "if not reconstructor.using_service() and python is None" not in source
+
+
+def _actual_settings(upstream, tmp_path, monkeypatch):
+    settings_path = upstream.checkout / "src/litereality_agent/settings.py"
+    spec = importlib.util.spec_from_file_location("pinned_litereality_settings", settings_path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    (tmp_path / "models.env").write_text(
+        "LR_DINO_BACKEND=auto\nLR_DINO_MODEL=from-models\n", encoding="utf-8"
+    )
+    (tmp_path / ".env").write_text(
+        "LR_DINO_BACKEND=modal\nLR_DINO_MODEL=from-dotenv\nLR_DINO_USAGE_LOG=dotenv.jsonl\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LR_DINO_BACKEND", "cpu")
+    monkeypatch.setenv("LR_DINO_MODEL", "process-detector")
+    monkeypatch.setenv("LR_DINO_EMBED_MODEL", "process-embedder")
+    monkeypatch.setenv("LR_DINO_PYTHON", sys.executable)
+    monkeypatch.setenv("LR_DINO_CPU_THREADS", "4")
+    monkeypatch.setenv("LR_DINO_USAGE_LOG", str(tmp_path / "usage.jsonl"))
+    return module.LiteRealitySettings.load(root=tmp_path)
+
+
+def test_real_settings_precedence_and_usage_log_reach_run_context(
+    monkeypatch, tmp_path, upstream
+):
+    settings = _actual_settings(upstream, tmp_path, monkeypatch)
+    assert settings.dino_backend == "cpu"  # process env > checkout .env > models.env
+    assert settings.dino_model == "process-detector"
+    assert settings.dino_embed_model == "process-embedder"
+    assert settings.as_environment()["LR_DINO_USAGE_LOG"] == str(tmp_path / "usage.jsonl")
+    assert settings.as_environment()["LR_DINO_CPU_THREADS"] == "4"
+
+    from litereality_agent.pipeline.context import RunContext
+
+    context = RunContext(
+        "scan-a", tmp_path, tmp_path / "scene", tmp_path, upstream.checkout, settings
+    )
+    assert context.environment["LR_DINO_USAGE_LOG"] == str(tmp_path / "usage.jsonl")
+    assert context.environment["LR_DINO_BACKEND"] == "cpu"
+    assert context.environment["LR_DINO_MODEL"] == "process-detector"
+    assert context.environment["LR_DINO_EMBED_MODEL"] == "process-embedder"
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "bad"])
+def test_real_settings_reject_invalid_cpu_thread_counts(monkeypatch, tmp_path, upstream, value):
+    _actual_settings(upstream, tmp_path, monkeypatch)
+    monkeypatch.setenv("LR_DINO_CPU_THREADS", value)
+    settings_path = upstream.checkout / "src/litereality_agent/settings.py"
+    spec = importlib.util.spec_from_file_location("pinned_settings_invalid", settings_path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    with pytest.raises(Exception):
+        module.LiteRealitySettings.load(root=tmp_path)
+
+
+def test_real_cpu_registry_precedes_modal_and_forces_cpu_with_gpu_available(
+    monkeypatch, tmp_path, upstream
+):
+    from litereality_agent.models import device
+    from litereality_agent.models.registry import detection_from_settings
+
+    settings = _actual_settings(upstream, tmp_path, monkeypatch)
+    from pydantic import SecretStr
+
+    settings.modal_token_id = SecretStr("configured-id")
+    settings.modal_token_secret = SecretStr("configured-secret")
+    settings.modal_profile = "configured-profile"
+    service = detection_from_settings(settings)
+    assert service.force_cpu is True
+    assert service.model_id == "process-detector"
+    assert service.embed_model_id == "process-embedder"
+    assert service.cpu_threads == 4
+
+    torch = types.ModuleType("torch")
+    torch.cuda = SimpleNamespace(is_available=lambda: True)
+    torch.backends = SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True, is_built=lambda: True))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setenv("LR_DINO_FORCE_CPU", "1")
+    assert device.pick_device() == "cpu"
+
+    settings.dino_backend = "modal"
+    modal = detection_from_settings(settings)
+    assert modal.name == "dino-modal"
+    settings.dino_backend = "local"
+    local = detection_from_settings(settings)
+    assert local.require_cuda is True and local.force_cpu is False
+    settings.dino_backend = "auto"
+    automatic_modal = detection_from_settings(settings)
+    assert automatic_modal.name == "dino-modal"
+    settings.modal_token_id = None
+    settings.modal_token_secret = None
+    settings.modal_profile = None
+    automatic_local = detection_from_settings(settings)
+    assert automatic_local.require_cuda is False
+
+
+def test_actual_chair_and_opening_paths_propagate_cpu_failures_but_keep_empty_results(
+    monkeypatch, tmp_path, upstream
+):
+    monkeypatch.setenv("LR_DINO_BACKEND", "cpu")
+    references = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.chair_clusters"
+    )
+    detector = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.detect.detector"
+    )
+    monkeypatch.setattr(detector, "embed_available", lambda: False)
+    assert references.dino_features([[]]) is None  # genuine no-chair workload
+    monkeypatch.setattr(detector, "embed_available", lambda: True)
+    monkeypatch.setattr(detector, "embed", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("worker failed")))
+    with pytest.raises(RuntimeError, match="Explicit CPU DINOv2 embedding failed"):
+        references.dino_features([[tmp_path / "chair.jpg"]])
+
+    openings = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.opening_references"
+    )
+    from PIL import Image
+
+    image = tmp_path / "opening.png"
+    Image.new("RGB", (32, 32), "white").save(image)
+    monkeypatch.setattr(detector, "detect", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("worker failed")))
+    with pytest.raises(RuntimeError, match="Explicit CPU GroundingDINO opening refinement failed"):
+        openings.refine_box_with_dino(
+            {"type": "door"}, {"path": image, "box": [0, 0, 20, 20]}, "door ."
+        )
+    monkeypatch.setattr(detector, "detect", lambda *_a, **_kw: [])
+    assert openings.refine_box_with_dino(
+        {"type": "door"}, {"path": image, "box": [0, 0, 20, 20]}, "door ."
+    ) is False  # successful no-detection stays a legitimate empty result
+
+    monkeypatch.setenv("LR_DINO_BACKEND", "modal")
+    assert references.dino_features([[tmp_path / "chair.jpg"]]) is None
+    assert openings.refine_box_with_dino(
+        {"type": "door"}, {"path": image, "box": [0, 0, 20, 20]}, "door ."
+    ) is False
+
+
+def test_cpu_failure_reaches_real_ingest_stage_failure_boundary(monkeypatch, tmp_path, upstream):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.result import StageStatus
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.stage import Stage
+    from litereality_agent.pipeline.scene_init import ingest
+
+    monkeypatch.setenv("LR_DINO_BACKEND", "cpu")
+    references = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.chair_clusters"
+    )
+    detector = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.detect.detector"
+    )
+    monkeypatch.setattr(detector, "embed_available", lambda: True)
+    monkeypatch.setattr(
+        detector, "embed",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("injected worker failure")),
+    )
+
+    def stage_subprocess(_context, _module, _args, **_kwargs):
+        references.dino_features([[tmp_path / "chair.jpg"]])
+
+    monkeypatch.setattr(ingest, "run_module", stage_subprocess)
+    context = RunContext(
+        "scan-failed", tmp_path, tmp_path / "scene", tmp_path, tmp_path,
+        _Settings(dino_backend="cpu"),
+    )
+    result = PipelineRunner((Stage("ingest", ingest.run),)).run_stage(
+        context, "ingest", options={"use_dino": True}
+    )
+    assert result.status == StageStatus.FAILED
+    assert "Explicit CPU DINOv2 embedding failed" in result.error
+
+
+def test_actual_bbox_refinement_and_chair_grouping_use_cpu_registry_worker(
+    monkeypatch, tmp_path, upstream
+):
+    from PIL import Image
+
+    from litereality_agent.models import registry
+    from litereality_agent.models.grounding_dino import service as service_module
+    from litereality_agent.pipeline.scene_init import paths as config
+
+    settings = _Settings(
+        dino_backend="cpu", dino_model="detector-id", dino_embed_model="embedder-id",
+        dino_python=Path(sys.executable), dino_cpu_threads=2,
+        modal_token_id="configured-modal-id", modal_token_secret="configured-modal-secret",
+    )
+    child = '''import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    result = {"ok": True, "device": "cpu", "cuda": False}
+    if op == "detect":
+        result["detections"] = [{"label": "chair", "box": [5, 5, 25, 25], "score": 0.95}]
+    if op == "embed":
+        result["embeddings"] = [[1.0] + [0.0] * 383 for _ in req["image_paths"]]
+    print(json.dumps(result), flush=True)
+'''
+    real_service = service_module.DinoSubprocessService
+    monkeypatch.setattr(
+        service_module,
+        "DinoSubprocessService",
+        lambda **kwargs: real_service(
+            **kwargs, command=[sys.executable, "-u", "-c", child]
+        ),
+    )
+    service = registry.detection_from_settings(settings)
+    assert service.force_cpu and service.embed_model_id == "embedder-id"
+    detector = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.detect.detector"
+    )
+    monkeypatch.setattr(detector, "_SERVICE", service)
+
+    full_image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 32), "white").save(full_image)
+    obj_dir = tmp_path / "parsed" / "Cabinet0"
+    camera = obj_dir / "camera"
+    camera.mkdir(parents=True)
+    crop = obj_dir / "frame_0001_ranking_0.jpg"
+    Image.new("RGB", (20, 20), "gray").save(crop)
+    (camera / "frame_0001_ranking_0.json").write_text(json.dumps({
+        "original_image_path": str(full_image),
+        "resized_bbox": [0, 0, 20, 20],
+    }), encoding="utf-8")
+    bbox = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.detect.bbox_polish"
+    )
+    polished = bbox.polish_object(obj_dir)
+    assert polished["refined"] == 1
+    assert json.loads((camera / "frame_0001_ranking_0.json").read_text())["dino_refined"] is True
+
+    openings = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.opening_references"
+    )
+    candidate = {"path": full_image, "box": [0, 0, 20, 20]}
+    assert openings.refine_box_with_dino({"type": "door"}, candidate, "door .") is True
+    assert candidate["dino_iou"] > 0.2
+
+    parsed = tmp_path / "parsed-chairs"
+    chair_dir = parsed / "Chair0"
+    chair_dir.mkdir(parents=True)
+    chair_image = chair_dir / "frame_0001_ranking_0.jpg"
+    Image.new("RGB", (64, 64), "white").save(chair_image)
+    scene_data = tmp_path / "scene-data"
+    scene_data.mkdir()
+    import pickle
+
+    (scene_data / "objects.pkl").write_bytes(pickle.dumps([
+        {"mesh_id": "Chair0", "bbox": [0.5, 0.5, 0.8], "position": [0, 0, 0]}
+    ]))
+    monkeypatch.setattr(config, "parsed_images_dir", lambda _scan: parsed)
+    monkeypatch.setattr(config, "scene_data_dir", lambda _scan: scene_data)
+    clusters = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.chair_clusters"
+    )
+    monkeypatch.setattr(clusters, "USE_JUDGE", False)
+    result = clusters.cluster_scan("scan-a", tmp_path / "out", use_dino=True)
+    assert result["chair_count"] == 1
+    assert result["clusters"][0]["members"] == ["Chair0"]
+    service.close()
+
+
+def test_cpu_worker_usage_records_success_startup_and_rpc_failures(monkeypatch, tmp_path, upstream):
+    from litereality_agent.models.grounding_dino.service import DinoSubprocessService
+
+    usage = tmp_path / "usage.jsonl"
+    monkeypatch.setenv("LR_DINO_USAGE_LOG", str(usage))
+    child = '''import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    result = {"ok": True, "device": "cpu", "cuda": False}
+    if op == "detect": result["detections"] = []
+    if op == "embed": result["embeddings"] = [[1.0] + [0.0] * 383 for _ in req["image_paths"]]
+    print(json.dumps(result), flush=True)
+'''
+    service = DinoSubprocessService(
+        python=sys.executable,
+        command=[sys.executable, "-u", "-c", child],
+        model_id="detector-id",
+        embed_model_id="embedder-id",
+        force_cpu=True,
+        cpu_threads=2,
+    )
+    assert service.detect("unused.png", "chair .") == []
+    pid = service._proc.pid
+    assert service.embed(["unused.png"])[0][0] == 1.0
+    assert service.detect("unused.png", "chair .") == []
+    assert service._proc.pid == pid  # one persistent worker serves both models
+    service.close()
+    assert service.detect("unused.png", "chair .") == []
+    service.close()
+
+    class BrokenStartup(DinoSubprocessService):
+        def _ensure(self):
+            raise RuntimeError("injected worker startup failure")
+
+    broken = BrokenStartup(python=sys.executable, force_cpu=True, model_id="detector-id")
+    with pytest.raises(RuntimeError, match="injected worker startup failure"):
+        broken.detect("unused.png", "chair .")
+
+    invalid = DinoSubprocessService(python="relative-python", force_cpu=True, model_id="detector-id")
+    with pytest.raises(RuntimeError, match="must be an absolute interpreter path"):
+        invalid.detect("unused.png", "chair .")
+
+    model_failure = '''import json, sys
+for line in sys.stdin:
+    json.loads(line)
+    print(json.dumps({"ok": False, "error": "injected model initialization failure"}), flush=True)
+'''
+    failed_start = DinoSubprocessService(
+        python=sys.executable,
+        command=[sys.executable, "-u", "-c", model_failure],
+        force_cpu=True,
+        model_id="detector-id",
+    )
+    with pytest.raises(RuntimeError, match="worker failed to start"):
+        failed_start.detect("unused.png", "chair .")
+
+    fail_rpc = '''import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    result = {"ok": True, "device": "cpu", "cuda": False}
+    if req.get("op") == "detect": result = {"ok": False, "error": "injected RPC failure"}
+    print(json.dumps(result), flush=True)
+'''
+    rpc = DinoSubprocessService(
+        python=sys.executable, command=[sys.executable, "-u", "-c", fail_rpc], force_cpu=True
+    )
+    with pytest.raises(RuntimeError, match="injected RPC failure"):
+        rpc.detect("unused.png", "chair .")
+    rpc.close()
+
+    records = [json.loads(line) for line in usage.read_text(encoding="utf-8").splitlines()]
+    assert [r["operation"] for r in records] == [
+        "detection", "embedding", "detection", "detection",
+        "detection", "detection", "detection", "detection",
+    ]
+    assert [r["cold"] for r in records[:4]] == [True, True, False, True]
+    assert all(r["backend"] == "cpu" and r["success"] is True for r in records[:4])
+    assert records[1]["model_id"] == "embedder-id"
+    assert all(r["success"] is False for r in records[4:])
+    assert all(r["elapsed_request_seconds"] >= 0 for r in records)
+    assert all(r["started_at"].endswith("+00:00") and r["ended_at"].endswith("+00:00") for r in records)
+
+    local = DinoSubprocessService(
+        python=sys.executable,
+        command=[sys.executable, "-u", "-c", child],
+        model_id="local-detector",
+    )
+    assert local.detect("unused.png", "chair .") == []
+    local.close()
+    local_record = json.loads(usage.read_text(encoding="utf-8").splitlines()[-1])
+    assert local_record["backend"] == "local" and local_record["success"] is True
+
+
+def test_real_ingest_cli_runner_context_and_stage_subprocess_propagate_cpu_configuration(
+    monkeypatch, tmp_path, upstream
+):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.result import StageStatus
+    from litereality_agent.pipeline.stage import Stage
+    from litereality_agent.pipeline.scene_init import ingest
+    from litereality_agent.pipeline.support import run_module as actual_run_module
+
+    settings = _actual_settings(upstream, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        sys.modules["litereality_agent.settings"],
+        "load_settings",
+        lambda **_kwargs: settings,
+    )
+    monkeypatch.setattr(upstream.cli, "load_settings", lambda **_kwargs: settings)
+    context_module = importlib.import_module("litereality_agent.pipeline.context")
+    monkeypatch.setattr(context_module, "load_settings", lambda **_kwargs: settings)
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "room.usdz").write_bytes(b"stub capture marker")
+    output = tmp_path / "output"
+    env_seen = {}
+    stage_args = {}
+
+    def exercise_subprocess(context, module, args, **kwargs):
+        stage_args["module"] = module
+        stage_args["args"] = list(args)
+        env_seen.update(context.environment)
+        # Launch the actual pinned bbox-polish CLI in the stage subprocess environment.
+        rc, log = actual_run_module(
+            context,
+            "litereality_agent.pipeline.scene_init.ingest.detect.bbox_polish",
+            ["--help"],
+        )
+        assert rc == 0, log
+        return 0, "bbox-polish help subprocess completed"
+
+    monkeypatch.setattr(ingest, "run_module", exercise_subprocess)
+    ingest_stage = Stage("ingest", ingest.run, is_complete=ingest.complete)
+    monkeypatch.setattr(upstream.cli, "STAGES", (ingest_stage,))
+    monkeypatch.setattr(
+        upstream.cli,
+        "PipelineRunner",
+        lambda: PipelineRunner((ingest_stage,)),
+    )
+    monkeypatch.setattr(upstream.cli, "_print_results", lambda _results: 0)
+    monkeypatch.setattr(
+        upstream.cli,
+        "_live_viewer",
+        lambda _args, _context: nullcontext(lambda _note: None),
+    )
+    rc = upstream.cli.main(
+        ["stage", "ingest", str(capture), "--output-root", str(output), "--use-dino", "--force"]
+    )
+    assert rc == 0
+    assert stage_args["module"] == "litereality_agent.pipeline.scene_init.flow"
+    assert "--use-dino" in stage_args["args"]
+    assert "--force-bbox-polish" in stage_args["args"]
+    assert env_seen["LR_DINO_BACKEND"] == "cpu"
+    assert env_seen["LR_DINO_MODEL"] == "process-detector"
+    assert env_seen["LR_DINO_EMBED_MODEL"] == "process-embedder"
+    assert env_seen["LR_DINO_USAGE_LOG"] == str(tmp_path / "usage.jsonl")
+
+
+def test_public_cli_runs_pinned_cpu_detection_embedding_and_propagates_worker_failure(
+    monkeypatch, tmp_path, upstream
+):
+    """Exercise CLI -> Runner -> ingest -> flow -> registry -> real CPU worker service."""
+    import pickle
+
+    from PIL import Image
+
+    from litereality_agent.models.grounding_dino import service as service_module
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.result import StageResult, StageStatus
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.stage import Stage
+    from litereality_agent.pipeline.scene_init import flow as ingest_flow
+    from litereality_agent.pipeline.scene_init import paths
+    from litereality_agent.pipeline.scene_init.ingest.crop import crop_objects
+    for color in ("BLUE", "RESET", "GREEN"):
+        setattr(crop_objects.Colors, color, "")
+
+    # Keep extraction, merge/layout agents, image generation, and opening calls outside this
+    # test's scope. The pinned crop, bbox-refinement, chair-grouping, registry and worker paths run.
+    monkeypatch.setenv("LR_DINO_BACKEND", "cpu")
+    monkeypatch.setenv("LR_DINO_MODEL", "detector-new")
+    monkeypatch.setenv("LR_DINO_EMBED_MODEL", "embedder-new")
+    monkeypatch.setenv("LR_DINO_PYTHON", sys.executable)
+    monkeypatch.setenv("LR_DINO_CPU_THREADS", "2")
+    settings = _actual_settings(upstream, tmp_path, monkeypatch)
+    settings.dino_model = "detector-new"
+    settings.dino_embed_model = "embedder-new"
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "room.usdz").write_bytes(b"stub")
+    output = tmp_path / "output"
+    settings.output_root = output
+    settings.final_root = output
+    context = RunContext("scan-combined", capture, output / "scan-combined", output, tmp_path, settings)
+    monkeypatch.setattr(upstream.cli, "_context", lambda _args: context)
+    settings_module = sys.modules["litereality_agent.settings"]
+    monkeypatch.setattr(settings_module, "load_settings", lambda **_kwargs: settings)
+    monkeypatch.setattr(upstream.cli, "load_settings", lambda **_kwargs: settings)
+    monkeypatch.setattr(paths, "load_settings", lambda: settings)
+
+    state_root = output / context.scan / "scene_init" / "obj_stage" / "object_init"
+    scene_data = state_root / "input" / "scene_data" / context.scan
+    scene_data.mkdir(parents=True)
+    for name, value in (("walls", []), ("objects", [
+        {"mesh_id": "Chair0", "bbox": [0.5, 0.5, 0.8], "position": [0, 0, 0]},
+        {"mesh_id": "Table0", "bbox": [1.0, 1.0, 0.7], "position": [1, 0, 0]},
+    ]), ("wall_holes", []), ("floor", {})):
+        (scene_data / f"{name}.pkl").write_bytes(pickle.dumps(value))
+
+    monkeypatch.setattr(ingest_flow.merge_boxes, "policy_current", lambda _path: True)
+    monkeypatch.setattr(ingest_flow.merge_boxes, "merge_for_scan", lambda _scan: {"merged": {}})
+    monkeypatch.setattr(ingest_flow.layout, "run_layout", lambda _scan: {"moved": [], "resized": [], "dropped": []})
+    monkeypatch.setattr(ingest_flow.layout, "require_valid_layout", lambda *_args: None)
+    monkeypatch.setattr(ingest_flow, "extract_scene", SimpleNamespace(extract=lambda *_args: None))
+    monkeypatch.setattr(ingest_flow.config, "scene_data_complete", lambda _scan: True)
+    monkeypatch.setattr(ingest_flow.object_references, "generate_for_scan", lambda *_a, **_kw: {"objects": []})
+    monkeypatch.setattr(ingest_flow.opening_references, "generate_for_scan", lambda *_a, **_kw: {"openings": []})
+    monkeypatch.setattr(ingest_flow, "_reconstruction_phase", lambda *_args: None)
+
+    full = tmp_path / "full-frame.jpg"
+    Image.effect_noise((64, 64), 100).convert("RGB").save(full)
+
+    def regenerate_crop_evidence(scan, _walls, objects, _holes, **_kwargs):
+        parsed = paths.parsed_images_dir(scan)
+        for obj in objects:
+            name = obj.get("mesh_id") or obj.get("object_type")
+            if name not in {"Chair0", "Table0"}:
+                continue
+            obj_dir = parsed / name
+            camera = obj_dir / "camera"
+            camera.mkdir(parents=True, exist_ok=True)
+            for index, box in enumerate(([5, 5, 25, 25], [35, 35, 55, 55]) if name == "Table0" else ([5, 5, 25, 25],)):
+                stem = f"frame_{index + 1:04d}_ranking_0"
+                Image.effect_noise((20, 20), 80).convert("RGB").save(obj_dir / f"{stem}.jpg")
+                (camera / f"{stem}.json").write_text(json.dumps({
+                    "original_image_path": str(full), "resized_bbox": box,
+                }), encoding="utf-8")
+
+    monkeypatch.setattr(crop_objects, "process_object_images", regenerate_crop_evidence)
+    monkeypatch.setattr(crop_objects, "process_all_folders", lambda *_args: None)
+    monkeypatch.setattr(crop_objects, "prepare_camera_data_for_retrieval", lambda *_args: None)
+    monkeypatch.setattr(ingest_flow.chair_clusters, "USE_JUDGE", False)
+
+    request_log = tmp_path / "worker-requests.jsonl"
+    child = '''import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    with open(os.environ["TEST_DINO_REQUEST_LOG"], "a", encoding="utf-8") as out:
+        out.write(json.dumps(req) + "\\n")
+    if os.environ.get("INJECT_DINO_FAILURE") and req.get("op") in {"detect", "embed"}:
+        print(json.dumps({"ok": False, "error": "injected inference failure"}), flush=True)
+        continue
+    result = {"ok": True, "device": "cpu", "cuda": False}
+    if req.get("op") == "detect":
+        result["detections"] = [{"label": "chair", "box": [5, 5, 25, 25], "score": 0.95}]
+        if os.environ.get("TEST_INCLUDE_SECOND"):
+            result["detections"].append({"label": "table", "box": [35, 35, 55, 55], "score": 0.94})
+    if req.get("op") == "embed":
+        result["embeddings"] = [[1.0] + [0.0] * 383 for _ in req["image_paths"]]
+    print(json.dumps(result), flush=True)
+'''
+    monkeypatch.setenv("TEST_DINO_REQUEST_LOG", str(request_log))
+    real_service = service_module.DinoSubprocessService
+    monkeypatch.setattr(
+        service_module, "DinoSubprocessService",
+        lambda **kwargs: real_service(**kwargs, command=[sys.executable, "-u", "-c", child]),
+    )
+    from litereality_agent.pipeline.scene_init.ingest.detect import detector
+
+    # Seed the runner with a completed result from the prior detector. Its destructive bbox pass
+    # already removed Table0's second crop. Changing detector identity must take the force-crop path.
+    paths.set_scan(context.scan)
+    monkeypatch.setenv("LITEREALITY_OUTPUT", str(output))
+    monkeypatch.setenv("LITEREALITY_FINAL", str(output))
+    parsed = paths.parsed_images_dir(context.scan)
+    parsed.mkdir(parents=True, exist_ok=True)
+    for name, boxes in (("Chair0", [[5, 5, 25, 25]]), ("Table0", [[5, 5, 25, 25], [35, 35, 55, 55]])):
+        obj_dir = parsed / name
+        camera = obj_dir / "camera"
+        camera.mkdir(parents=True)
+        for index, box in enumerate(boxes):
+            stem = f"frame_{index + 1:04d}_ranking_0"
+            Image.effect_noise((20, 20), 70).convert("RGB").save(obj_dir / f"{stem}.jpg")
+            (camera / f"{stem}.json").write_text(json.dumps({
+                "original_image_path": str(full), "resized_bbox": box,
+            }), encoding="utf-8")
+    (parsed / crop_objects.STAMP).write_text(json.dumps({"inputs": {"seed": True}}), encoding="utf-8")
+    monkeypatch.setenv("LR_DINO_MODEL", "detector-old")
+    monkeypatch.setenv("LR_DINO_EMBED_MODEL", "embedder-old")
+    old_service = real_service(
+        python=sys.executable, model_id="detector-old", embed_model_id="embedder-old", force_cpu=True,
+        command=[sys.executable, "-u", "-c", child],
+    )
+    detector.set_service(old_service)
+    bbox = importlib.import_module("litereality_agent.pipeline.scene_init.ingest.detect.bbox_polish")
+    prior_polish = bbox.polish(context.scan, force=True)
+    assert prior_polish["dropped_total"] >= 1
+    assert len(list((parsed / "Table0").glob("frame_*_ranking_*.jpg"))) == 1
+    old_service.close()
+    detector.set_service(None)
+    monkeypatch.setenv("TEST_INCLUDE_SECOND", "1")
+
+    state = {
+        "version": 1, "scan": context.scan,
+        "stages": {"ingest": {
+            "stage": "ingest", "status": "completed",
+            "input_options": {"use_dino": True, "dino_backend": "cpu",
+                              "dino_model": "detector-old", "dino_embed_model": "embedder-old"},
+        }, "reconstruct": {"stage": "reconstruct", "status": "completed", "input_options": {}}},
+    }
+    context.state_path.parent.mkdir(parents=True)
+    context.state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    from litereality_agent.pipeline.scene_init import ingest as ingest_stage
+
+    stage = Stage("ingest", ingest_stage.run, is_complete=lambda _context: True)
+    downstream = Stage("reconstruct", lambda *_args: StageResult("reconstruct", StageStatus.COMPLETED))
+    pipeline = (stage, downstream)
+    monkeypatch.setattr(upstream.cli, "STAGES", pipeline)
+    monkeypatch.setattr(upstream.cli, "PipelineRunner", lambda: PipelineRunner(pipeline))
+    flow_calls = []
+
+    def execute_real_flow(_context, module, args, **_kwargs):
+        flow_calls.append((module, list(args)))
+        detector.set_service(None)
+        previous_cwd = Path.cwd()
+        try:
+            return ingest_flow.main([str(arg) for arg in args]), "pinned ingest flow executed"
+        finally:
+            os.chdir(previous_cwd)
+
+    monkeypatch.setattr(ingest_stage, "run_module", execute_real_flow)
+    rc = upstream.cli.main(["stage", "ingest", str(capture), "--output-root", str(output), "--use-dino"])
+    assert rc == 0
+    assert flow_calls and "--force-crop" in flow_calls[-1][1]
+    assert "--force-bbox-polish" in flow_calls[-1][1]
+    assert len(list((parsed / "Table0").glob("frame_*_ranking_*.jpg"))) == 2
+    requests = [json.loads(line) for line in request_log.read_text(encoding="utf-8").splitlines()]
+    assert {request.get("model_id") for request in requests if request.get("op") == "detect"} >= {"detector-old", "detector-new"}
+    assert {request.get("model_id") for request in requests if request.get("op") == "embed"} >= {"embedder-new"}
+    saved = json.loads(context.state_path.read_text(encoding="utf-8"))
+    assert "reconstruct" not in saved["stages"]
+
+    monkeypatch.setenv("INJECT_DINO_FAILURE", "1")
+    detector.set_service(None)
+    failed_rc = upstream.cli.main([
+        "stage", "ingest", str(capture), "--output-root", str(output), "--use-dino", "--force"
+    ])
+    assert failed_rc != 0
+    failed = json.loads(context.state_path.read_text(encoding="utf-8"))["stages"]["ingest"]
+    assert failed["status"] == StageStatus.FAILED.value
+
+
+def test_real_ingest_cache_reuses_valid_identity_but_invalidates_checkpoint_changes(
+    monkeypatch, tmp_path, upstream
+):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.result import StageStatus
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.stage import Stage
+
+    executions = []
+    context = RunContext(
+        "scan-cache", tmp_path, tmp_path / "scene", tmp_path, tmp_path,
+        _Settings(dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-a"),
+    )
+    stage = Stage(
+        "ingest",
+        lambda _context, options: (
+            executions.append(dict(options))
+            or __import__("litereality_agent.pipeline.result", fromlist=["StageResult"]).StageResult(
+                "ingest", StageStatus.COMPLETED
+            )
+        ),
+        is_complete=lambda _context: True,
+    )
+    runner = PipelineRunner((stage,))
+    context.state_path.parent.mkdir(parents=True, exist_ok=True)
+    context.state_path.write_text(json.dumps({
+        "version": 1,
+        "scan": context.scan,
+        "stages": {"ingest": {
+            "stage": "ingest", "status": "completed",
+            "input_options": {
+                "use_dino": True, "dino_backend": "cpu",
+                "dino_model": "detector-a", "dino_embed_model": "embedder-a",
+            },
+        }},
+    }), encoding="utf-8")
+    reused = runner.run_stage(context, "ingest", options={"use_dino": True})
+    assert reused.status == StageStatus.REUSED
+    assert executions == []
+
+    changed_settings = _Settings(
+        dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-b"
+    )
+    changed = RunContext(
+        context.scan, context.capture_dir, context.scene_dir, context.output_root,
+        context.repo_root, changed_settings,
+    )
+    rerun = runner.run_stage(changed, "ingest", options={"use_dino": True})
+    assert rerun.status == StageStatus.COMPLETED
+    assert executions == [{"use_dino": True, "force": True}]
+
+    changed_settings.dino_cpu_threads = 8
+    thread_only = RunContext(
+        context.scan, context.capture_dir, context.scene_dir, context.output_root,
+        context.repo_root, changed_settings,
+    )
+    second = runner.run_stage(thread_only, "ingest", options={"use_dino": True})
+    assert second.status == StageStatus.REUSED
+    assert len(executions) == 1
+
+
+def test_real_reference_fingerprint_invalidates_chair_references_for_embedding_change(
+    monkeypatch, tmp_path, upstream
+):
+    fingerprint = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.fingerprint"
+    )
+    paths = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
+    settings_module = sys.modules["litereality_agent.settings"]
+    parsed = tmp_path / "parsed"
+    parsed.mkdir()
+    (parsed / "Chair0.jpg").write_bytes(b"crop evidence")
+    monkeypatch.setattr(paths, "parsed_images_dir", lambda _scan: parsed)
+    monkeypatch.setattr(fingerprint, "_input_fingerprint", lambda *_args: {"same": True})
+    monkeypatch.setattr(
+        settings_module, "load_settings",
+        lambda **_kwargs: _Settings(dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-a"),
+    )
+    before = fingerprint.reference_inputs("scan-refs")
+    monkeypatch.setattr(
+        settings_module, "load_settings",
+        lambda **_kwargs: _Settings(dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-b"),
+    )
+    after = fingerprint.reference_inputs("scan-refs")
+    assert before["geometry"] == after["geometry"]
+    assert before["evidence"] == after["evidence"]
+    assert before["dino_identity"]["embedding_model"] == "embedder-a"
+    assert after["dino_identity"]["embedding_model"] == "embedder-b"
+    assert before != after
+
+
+def test_real_bbox_marker_reuses_same_checkpoint_and_invalidates_changed_checkpoint(
+    monkeypatch, tmp_path, upstream
+):
+    bbox = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.detect.bbox_polish"
+    )
+    detector = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.detect.detector"
+    )
+    crop_objects = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.crop.crop_objects"
+    )
+    scan = "scan-marker"
+    parsed = tmp_path / "parsed"
+    parsed.mkdir()
+    (parsed / crop_objects.STAMP).write_text("same crops", encoding="utf-8")
+    marker = tmp_path / "bbox-marker.json"
+    identity = {
+        "backend": "cpu", "detector_model": "detector-a", "embedding_model": "embedder-a"
+    }
+    identity_key = __import__("hashlib").sha256(
+        json.dumps(identity, sort_keys=True).encode()
+    ).hexdigest()
+    crop_fingerprint = __import__("hashlib").sha256(b"same crops").hexdigest()
+    marker.write_text(json.dumps({
+        "crop_fingerprint": crop_fingerprint,
+        "dino_identity": identity,
+        "dino_identity_key": identity_key,
+        "refined_total": 1,
+    }), encoding="utf-8")
+    monkeypatch.setattr(bbox, "marker_path", lambda _scan: marker)
+    monkeypatch.setattr(bbox.config, "parsed_images_dir", lambda _scan: parsed)
+    monkeypatch.setenv("LR_DINO_BACKEND", "cpu")
+    monkeypatch.setenv("LR_DINO_MODEL", "detector-a")
+    monkeypatch.setenv("LR_DINO_EMBED_MODEL", "embedder-a")
+    detector.set_service(object())
+    assert bbox.polish(scan)["reused"] is True
+
+    monkeypatch.setenv("LR_DINO_EMBED_MODEL", "embedder-b")
+    changed = bbox.polish(scan)
+    assert changed.get("reused") is not True
+    assert changed["dino_identity"]["embedding_model"] == "embedder-b"
+
+
+def test_installer_refreshes_relative_config_after_experiment_moves(monkeypatch, tmp_path, upstream):
+    import install_upstream as installer
+    from types import SimpleNamespace
+
+    moved_experiment = tmp_path / "moved-room-twin" / "experiments" / "litereality-agent-poc"
+    moved_experiment.mkdir(parents=True)
+    monkeypatch.setattr(installer, "HERE", moved_experiment)
+    monkeypatch.setattr(
+        installer.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout=PIN + "\n"),
+    )
+    installer.install(upstream.checkout)
+    settings = (upstream.checkout / "src/litereality_agent/settings.py").read_text(encoding="utf-8")
+    adapter = (upstream.checkout / "src/litereality_agent/models/trellis/remote_service.py").read_text(encoding="utf-8")
+    relative = os.path.relpath(moved_experiment, upstream.checkout).replace(os.sep, "/")
+    assert f"root / {relative!r} / \".env\"" in settings
+    assert f"/ {relative!r}" in adapter
+    assert str(moved_experiment) not in settings
+    assert str(moved_experiment) not in adapter
