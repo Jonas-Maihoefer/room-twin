@@ -130,6 +130,12 @@ def dino_features(image_lists):
         print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)
         return None
 ''',
+        "pipeline/scene_init/ingest/references/fingerprint.py": '''import json
+from ..crop.crop_objects import _input_fingerprint
+def reference_inputs(scan):
+    return {'geometry': json.loads(json.dumps(_input_fingerprint(scan, False))),
+            'evidence': {}}
+''',
         "pipeline/scene_init/ingest/references/opening_references.py": '''def refine_box_with_dino(opening, cand, prompt):
     try:
         dets = detector.detect(image, prompt, box_threshold=0.25, text_threshold=0.20)
@@ -157,6 +163,11 @@ def dino_features(image_lists):
 ''',
         "pipeline/runner.py": '''def run(stage, context, stage_options):
             cache_options = {key: value for key, value in stage_options.items() if key != "force"}
+            same_options = old is not None and old.get("input_options", {}) == cache_options
+            if True:
+                if True:
+                    if stage.name in force:
+                        stage_options.setdefault("force", True)
 ''',
         "pipeline/scene_init/ingest/__init__.py": '''def run(options, args):
     if options.get("force"):
@@ -185,6 +196,8 @@ def test_cpu_installer_is_independent_and_idempotent(pinned_dino_sources):
     device = (package / "models/device.py").read_text()
     service = (package / "models/grounding_dino/service.py").read_text()
     worker = (package / "models/grounding_dino/worker.py").read_text()
+    runner = (package / "pipeline/runner.py").read_text()
+    fingerprint = (package / "pipeline/scene_init/ingest/references/fingerprint.py").read_text()
 
     assert 'Literal["auto", "cpu", "local", "modal"]' in settings
     assert "dino_cpu_threads" in settings and '"LR_DINO_CPU_THREADS"' in settings
@@ -197,6 +210,8 @@ def test_cpu_installer_is_independent_and_idempotent(pinned_dino_sources):
     assert "must be an absolute interpreter path" in service
     assert "torch.set_num_threads(threads)" in worker
     assert '"device": pick_device()' in worker
+    assert "dino_identity_changed" in runner
+    assert "dino_identity =" in fingerprint
     for path in package.rglob("*.py"):
         ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 

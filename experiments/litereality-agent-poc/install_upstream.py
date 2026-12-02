@@ -762,11 +762,12 @@ def _install_dino_pipeline(package: Path) -> None:
     """Make CPU DINO failures and checkpoint-sensitive caches safe on fresh and old installs."""
     pipeline = package / "pipeline"
     chair = pipeline / "scene_init" / "ingest" / "references" / "chair_clusters.py"
+    reference_fingerprint = pipeline / "scene_init" / "ingest" / "references" / "fingerprint.py"
     opening = pipeline / "scene_init" / "ingest" / "references" / "opening_references.py"
     bbox = pipeline / "scene_init" / "ingest" / "detect" / "bbox_polish.py"
     runner = pipeline / "runner.py"
     ingest = pipeline / "scene_init" / "ingest" / "__init__.py"
-    for path in (chair, opening, bbox, runner, ingest):
+    for path in (chair, opening, bbox, runner, ingest, reference_fingerprint):
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream DINO pipeline source is missing: {path}")
 
@@ -885,6 +886,51 @@ def _install_dino_pipeline(package: Path) -> None:
             '                cache_options["dino_embed_model"] = settings.dino_embed_model',
         )
     runner.write_text(text, encoding="utf-8")
+
+    # A model identity change must restore the immutable crop evidence before bbox polish
+    # runs again. Runner cache invalidation already reruns ingest and drops downstream stages;
+    # promote that rerun to the existing force path so upstream recreates crops and references.
+    text = runner.read_text(encoding="utf-8")
+    if "dino_identity_changed" not in text:
+        text = _replace_once(
+            text, runner.name,
+            '            same_options = old is not None and old.get("input_options", {}) == cache_options',
+            '            same_options = old is not None and old.get("input_options", {}) == cache_options\n'
+            '            dino_identity_changed = (stage.name == "ingest" and old is not None and any(\n'
+            '                old.get("input_options", {}).get(key) != cache_options.get(key)\n'
+            '                for key in ("dino_backend", "dino_model", "dino_embed_model")\n'
+            '            ))',
+        )
+        text = _replace_once(
+            text, runner.name,
+            '                    if stage.name in force:\n                        stage_options.setdefault("force", True)',
+            '                    if stage.name in force or dino_identity_changed:\n'
+            '                        stage_options.setdefault("force", True)',
+        )
+    runner.write_text(text, encoding="utf-8")
+
+    # Chair membership and generated references depend on DINOv2 even when crop files do
+    # not change. Include the active inference identity in the upstream reference fingerprint
+    # so flow.py forces regeneration instead of silently reusing old chair references.
+    text = reference_fingerprint.read_text(encoding="utf-8")
+    if "dino_identity" not in text:
+        text = _replace_once(
+            text, reference_fingerprint.name,
+            "def reference_inputs(scan):\n",
+            'def reference_inputs(scan):\n'
+            '    from litereality_agent.settings import load_settings\n'
+            '    settings = load_settings()\n'
+            '    dino_identity = {"backend": settings.dino_backend,\n'
+            '                     "detector_model": settings.dino_model,\n'
+            '                     "embedding_model": settings.dino_embed_model}\n',
+        )
+        text = _replace_once(
+            text, reference_fingerprint.name,
+            "return {'geometry': json.loads(json.dumps(_input_fingerprint(scan, False))),\n",
+            "return {'geometry': json.loads(json.dumps(_input_fingerprint(scan, False))),\n"
+            "            'dino_identity': dino_identity,\n",
+        )
+    reference_fingerprint.write_text(text, encoding="utf-8")
 
     text = ingest.read_text(encoding="utf-8")
     if "--force-bbox-polish" not in text:
