@@ -24,6 +24,10 @@ class Spec:  # Ersatz für SessionSpec mit denselben Feldnamen
     file_tools: tuple = ("Read", "Edit", "Write", "Glob")
     model: str | None = None
     max_turns: int = 80
+    capability_scene: Path | None = None
+
+    def scene(self):
+        return self.capability_scene or self.cwd
 
 
 class Fake(GenericFakeChatModel):
@@ -118,10 +122,10 @@ async def test_model_error_becomes_error_result(tmp_path):
     assert len(out) == 1 and out[0].is_error and "API down" in out[0].result
 
 
-async def test_capability_tools_are_rejected_loudly(tmp_path):
+async def test_extra_mcp_is_rejected_loudly(tmp_path):
     h, _ = harness_mit(AIMessage(content="x"))
     with pytest.raises(NotImplementedError):
-        await sammle(h, Spec(cwd=tmp_path, capability_tools=("render",)))
+        await sammle(h, Spec(cwd=tmp_path, extra_mcp={"obj": object()}))
 
 
 async def test_ls_lists_real_disk_inside_sandbox_and_denies_outside(tmp_path):

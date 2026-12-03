@@ -11,6 +11,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 
+from .capability_tools import make_capability_tools
 from .events import AgentMessage, TextBlock, uebersetze_update
 from .file_tools import make_file_tools
 from .guard import ToolAllowlist
@@ -40,6 +41,13 @@ RESERVE_SCHRITTE = 20
 IMMER_ERLAUBT = {"ls"}
 
 
+# Holt die echte Registry erst bei Bedarf, damit das Paket auch ohne LiteReality-Agent importierbar bleibt.
+def _upstream_registry():
+    from litereality_agent.agent.tools import build_default_registry
+
+    return build_default_registry()
+
+
 class DeepAgentsHarness:
     """Agent-Harness auf Basis von LangChain Deep Agents."""
 
@@ -48,8 +56,10 @@ class DeepAgentsHarness:
     supports = frozenset({"inproc_tools", "restricted", "images", "read_events"})
 
     # model_factory: Funktion spec -> Chat-Modell (Schnittstelle zu #29, in Tests ein Fake-Modell).
-    def __init__(self, model_factory: Callable[[SessionSpec], BaseChatModel]):
+    # registry_factory: liefert die Upstream-Werkzeug-Registry (Standard: build_default_registry von LiteReality-Agent).
+    def __init__(self, model_factory: Callable[[SessionSpec], BaseChatModel], registry_factory=None):
         self._model_factory = model_factory
+        self._registry_factory = registry_factory or _upstream_registry
 
     # Modell fürs Log: spec.model oder der Hinweis auf die Modell-Fabrik.
     def effective_model(self, spec: SessionSpec) -> str:
@@ -58,12 +68,14 @@ class DeepAgentsHarness:
     # Führt die Sitzung aus: Ereignisse streamen, am Ende genau ein SessionResult.
     # Zeitlimit -> stopped; max_turns -> selbst gezählt (Fehler); andere Fehler -> is_error.
     async def run(self, spec: SessionSpec) -> AsyncIterator[AgentMessage | SessionResult]:
-        if spec.capability_tools or spec.extra_mcp or spec.stdio_mcp:
-            raise NotImplementedError("Capability-Werkzeuge und MCP sind in DeepAgentsHarness noch nicht gebaut")
+        if spec.extra_mcp or spec.stdio_mcp:
+            raise NotImplementedError("extra_mcp/stdio_mcp (z. B. render_object) sind noch nicht gebaut")
 
         policy = PathPolicy(spec.cwd, spec.read_roots, spec.read_only)
         erlaubt = set(spec.file_tools) | set(spec.extra_allowed) | IMMER_ERLAUBT
         tools = [t for t in make_file_tools(policy) if t.name in erlaubt]
+        if spec.capability_tools:
+            tools += make_capability_tools(self._registry_factory(), spec.capability_tools, spec.scene())
 
         ergebnis = SessionResult()
         turns = 0
