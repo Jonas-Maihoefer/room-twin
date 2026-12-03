@@ -1,0 +1,121 @@
+"""DeepAgentsHarness: der Ersatz für ClaudeHarness / CodexHarness, gebaut auf LangChain Deep Agents."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+
+from deepagents import create_deep_agent
+from langchain.agents.middleware import TodoListMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langgraph.errors import GraphRecursionError
+
+from .events import AgentMessage, TextBlock, uebersetze_update
+from .file_tools import make_file_tools
+from .guard import ToolAllowlist
+from .sandbox import PathPolicy
+
+try:
+    from litereality_agent.agent.providers.base import SessionResult, SessionSpec
+except ImportError:  # Ersatz für Betrieb ohne LiteReality-Agent (Tests)
+    from dataclasses import dataclass
+    from typing import Any
+
+    @dataclass
+    class SessionResult:
+        result: str = ""
+        total_cost_usd: float | None = None
+        is_error: bool = False
+        num_turns: int | None = None
+        stopped: str = ""
+        raw: Any = None
+
+    SessionSpec = Any
+
+# recursion_limit ist nur ein Sicherheitsnetz; max_turns wird in run() selbst gezählt.
+SCHRITTE_PRO_RUNDE = 4
+RESERVE_SCHRITTE = 20
+# Immer erlaubt, zusätzlich zu spec.file_tools: eigenes ls (mit Sandbox) und write_todos (Todo-Middleware).
+IMMER_ERLAUBT = {"ls"}
+
+
+class DeepAgentsHarness:
+    """Agent-Harness auf Basis von LangChain Deep Agents."""
+
+    name = "deepagents"
+    # "hooks", "cost" und "skills" fehlen noch (Schritt 6).
+    supports = frozenset({"inproc_tools", "restricted", "images", "read_events"})
+
+    # model_factory: Funktion spec -> Chat-Modell (Schnittstelle zu #29, in Tests ein Fake-Modell).
+    def __init__(self, model_factory: Callable[[SessionSpec], BaseChatModel]):
+        self._model_factory = model_factory
+
+    # Modell fürs Log: spec.model oder der Hinweis auf die Modell-Fabrik.
+    def effective_model(self, spec: SessionSpec) -> str:
+        return spec.model or "(model factory default)"
+
+    # Führt die Sitzung aus: Ereignisse streamen, am Ende genau ein SessionResult.
+    # Zeitlimit -> stopped; max_turns -> selbst gezählt (Fehler); andere Fehler -> is_error.
+    async def run(self, spec: SessionSpec) -> AsyncIterator[AgentMessage | SessionResult]:
+        if spec.capability_tools or spec.extra_mcp or spec.stdio_mcp:
+            raise NotImplementedError("Capability-Werkzeuge und MCP sind in DeepAgentsHarness noch nicht gebaut")
+
+        policy = PathPolicy(spec.cwd, spec.read_roots, spec.read_only)
+        erlaubt = set(spec.file_tools) | set(spec.extra_allowed) | IMMER_ERLAUBT
+        tools = [t for t in make_file_tools(policy) if t.name in erlaubt]
+
+        ergebnis = SessionResult()
+        turns = 0
+        zu_viele_runden = False
+        letzter_text = ""
+        stream = None
+        try:
+            agent = create_deep_agent(
+                model=self._model_factory(spec),
+                tools=tools,
+                middleware=[TodoListMiddleware(), ToolAllowlist([t.name for t in tools] + ["write_todos"])],
+            )
+            config = {"recursion_limit": spec.max_turns * SCHRITTE_PRO_RUNDE + RESERVE_SCHRITTE}
+            stream = agent.astream(
+                {"messages": [{"role": "user", "content": spec.prompt}]}, config=config, stream_mode="updates"
+            )
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + spec.timeout_seconds if spec.timeout_seconds > 0 else None
+            while True:
+                rest = max(0.0, deadline - loop.time()) if deadline is not None else None
+                try:
+                    update = await asyncio.wait_for(stream.__anext__(), rest)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    ergebnis.stopped = f"wall time budget {spec.timeout_seconds:g}s reached"
+                    break
+                for nachricht in uebersetze_update(update):
+                    if isinstance(nachricht.raw, AIMessage):
+                        turns += 1
+                        for block in nachricht.content:
+                            if isinstance(block, TextBlock) and block.text.strip():
+                                letzter_text = block.text
+                    yield nachricht
+                    if isinstance(nachricht.raw, AIMessage) and nachricht.raw.tool_calls and turns >= spec.max_turns:
+                        zu_viele_runden = True
+                if zu_viele_runden:
+                    ergebnis.is_error = True
+                    letzter_text = f"max_turns {spec.max_turns} reached"
+                    break
+        except GraphRecursionError:
+            ergebnis.is_error = True
+            ergebnis.stopped = ""
+            letzter_text = f"max_turns {spec.max_turns} reached"
+        except Exception as fehler:  # noqa: BLE001
+            ergebnis.is_error = True
+            letzter_text = f"{type(fehler).__name__}: {fehler}"
+        finally:
+            if stream is not None:
+                await stream.aclose()
+
+        ergebnis.result = letzter_text
+        ergebnis.num_turns = turns or None
+        ergebnis.total_cost_usd = None  # unbekannt bleibt unbekannt, nie 0
+        yield ergebnis

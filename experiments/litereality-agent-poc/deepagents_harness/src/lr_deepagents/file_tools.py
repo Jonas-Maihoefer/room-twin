@@ -1,0 +1,136 @@
+"""Datei-Werkzeuge mit Claude-Code-Namen (Read, Write, Edit, Glob, Grep).
+
+Jedes Werkzeug fragt zuerst die PathPolicy; Fehler gehen als Text "Error: ..." ans Modell zurück.
+"""
+
+import base64
+import mimetypes
+import re
+
+from langchain_core.tools import tool
+
+from .sandbox import PathDenied, PathPolicy
+
+BILD_ENDUNGEN = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+MAX_ERGEBNISSE = 200
+
+
+# Baut die fünf Werkzeuge; sie teilen sich dieselbe PathPolicy.
+def make_file_tools(policy: PathPolicy) -> list:
+
+    # Liest Text mit Zeilennummern (offset ab 1, limit Zeilen) oder gibt ein Bild als Bild-Block zurück.
+    @tool("Read")
+    def read(file_path: str, offset: int = 1, limit: int = 2000):
+        """Read a file. Text is returned with line numbers; images are returned as images."""
+        try:
+            pfad = policy.readable(file_path)
+            if not pfad.is_file():
+                return f"Error: Datei nicht gefunden: {file_path}"
+            if pfad.suffix.lower() in BILD_ENDUNGEN:
+                mime = mimetypes.guess_type(pfad.name)[0] or "image/png"
+                daten = base64.b64encode(pfad.read_bytes()).decode("ascii")
+                return [{"type": "image", "base64": daten, "mime_type": mime}]
+            zeilen = pfad.read_text(encoding="utf-8", errors="replace").splitlines()
+            start = max(offset, 1) - 1
+            ausschnitt = zeilen[start:start + limit]
+            return "\n".join(f"{start + i + 1:>6}\t{z}" for i, z in enumerate(ausschnitt))
+        except PathDenied as fehler:
+            return f"Error: {fehler}"
+        except OSError as fehler:
+            return f"Error: {fehler}"
+
+    # Schreibt eine Datei komplett neu (nur im Arbeitsordner).
+    @tool("Write")
+    def write(file_path: str, content: str) -> str:
+        """Write a file (overwrites it if it exists)."""
+        try:
+            pfad = policy.writable(file_path)
+            pfad.parent.mkdir(parents=True, exist_ok=True)
+            pfad.write_text(content, encoding="utf-8")
+            return f"OK: {len(content)} Zeichen nach {file_path} geschrieben"
+        except PathDenied as fehler:
+            return f"Error: {fehler}"
+        except OSError as fehler:
+            return f"Error: {fehler}"
+
+    # Ersetzt old_string durch new_string; old_string muss eindeutig sein, außer bei replace_all.
+    @tool("Edit")
+    def edit(file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
+        """Replace old_string with new_string in an existing file. old_string must be unique unless replace_all."""
+        try:
+            pfad = policy.writable(file_path)
+            if not pfad.is_file():
+                return f"Error: Datei nicht gefunden: {file_path}"
+            text = pfad.read_text(encoding="utf-8")
+            anzahl = text.count(old_string)
+            if old_string == "" or anzahl == 0:
+                return "Error: old_string nicht gefunden"
+            if anzahl > 1 and not replace_all:
+                return f"Error: old_string kommt {anzahl}-mal vor; mehr Kontext angeben oder replace_all=true"
+            neu = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
+            pfad.write_text(neu, encoding="utf-8")
+            return f"OK: {anzahl if replace_all else 1} Ersetzung(en) in {file_path}"
+        except PathDenied as fehler:
+            return f"Error: {fehler}"
+        except OSError as fehler:
+            return f"Error: {fehler}"
+
+    # Sucht Dateien nach Muster; Treffer außerhalb der erlaubten Ordner werden verworfen.
+    @tool("Glob")
+    def glob(pattern: str, path: str = "") -> str:
+        """Find files by glob pattern, e.g. '**/*.py'."""
+        try:
+            start = policy.readable(path or policy.cwd)
+            treffer = []
+            for p in sorted(start.glob(pattern)):
+                try:
+                    treffer.append(str(policy.readable(p)))
+                except PathDenied:
+                    continue
+            return "\n".join(treffer[:MAX_ERGEBNISSE]) or "(keine Treffer)"
+        except PathDenied as fehler:
+            return f"Error: {fehler}"
+        except (OSError, ValueError, NotImplementedError) as fehler:
+            return f"Error: {fehler}"
+
+    # Sucht per Regex in Textdateien; Ausgabe "datei:zeile:text".
+    @tool("Grep")
+    def grep(pattern: str, path: str = "", glob: str = "*") -> str:
+        """Search file contents with a regular expression. Returns 'file:line:text' lines."""
+        try:
+            regex = re.compile(pattern)
+            start = policy.readable(path or policy.cwd)
+            dateien = [start] if start.is_file() else sorted(p for p in start.rglob(glob) if p.is_file())
+            treffer = []
+            for datei in dateien:
+                try:
+                    echt = policy.readable(datei)
+                    for nr, zeile in enumerate(echt.read_text(encoding="utf-8").splitlines(), 1):
+                        if regex.search(zeile):
+                            treffer.append(f"{echt}:{nr}:{zeile}")
+                except (PathDenied, UnicodeDecodeError, OSError):
+                    continue
+                if len(treffer) >= MAX_ERGEBNISSE:
+                    break
+            return "\n".join(treffer[:MAX_ERGEBNISSE]) or "(keine Treffer)"
+        except PathDenied as fehler:
+            return f"Error: {fehler}"
+        except (re.error, OSError) as fehler:
+            return f"Error: {fehler}"
+
+    # Listet einen Ordner (Unterordner mit "/" am Ende), nur in erlaubten Ordnern.
+    @tool("ls")
+    def ls(path: str = "") -> str:
+        """List the entries of a directory."""
+        try:
+            ordner = policy.readable(path or policy.cwd)
+            if not ordner.is_dir():
+                return f"Error: kein Ordner: {path}"
+            eintraege = sorted(f"{p.name}/" if p.is_dir() else p.name for p in ordner.iterdir())
+            return "\n".join(eintraege[:MAX_ERGEBNISSE]) or "(leer)"
+        except PathDenied as fehler:
+            return f"Error: {fehler}"
+        except OSError as fehler:
+            return f"Error: {fehler}"
+
+    return [read, write, edit, glob, grep, ls]
