@@ -122,10 +122,16 @@ async def test_model_error_becomes_error_result(tmp_path):
     assert len(out) == 1 and out[0].is_error and "API down" in out[0].result
 
 
-async def test_extra_mcp_is_rejected_loudly(tmp_path):
+async def test_stdio_mcp_is_rejected_loudly(tmp_path):
     h, _ = harness_mit(AIMessage(content="x"))
     with pytest.raises(NotImplementedError):
-        await sammle(h, Spec(cwd=tmp_path, extra_mcp={"obj": object()}))
+        await sammle(h, Spec(cwd=tmp_path, stdio_mcp={"obj": {}}))
+
+
+async def test_non_sdk_extra_mcp_is_rejected_loudly(tmp_path):
+    h, _ = harness_mit(AIMessage(content="x"))
+    with pytest.raises(NotImplementedError):
+        await sammle(h, Spec(cwd=tmp_path, extra_mcp={"obj": {"type": "stdio"}}))
 
 
 async def test_ls_lists_real_disk_inside_sandbox_and_denies_outside(tmp_path):
