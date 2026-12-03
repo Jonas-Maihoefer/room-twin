@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack
 
 from deepagents import create_deep_agent
 from langchain.agents.middleware import TodoListMiddleware
@@ -15,6 +16,7 @@ from .capability_tools import make_capability_tools
 from .events import AgentMessage, TextBlock, uebersetze_update
 from .file_tools import make_file_tools
 from .guard import ToolAllowlist
+from .mcp_tools import make_mcp_tools
 from .sandbox import PathPolicy
 
 try:
@@ -68,14 +70,21 @@ class DeepAgentsHarness:
     # Führt die Sitzung aus: Ereignisse streamen, am Ende genau ein SessionResult.
     # Zeitlimit -> stopped; max_turns -> selbst gezählt (Fehler); andere Fehler -> is_error.
     async def run(self, spec: SessionSpec) -> AsyncIterator[AgentMessage | SessionResult]:
-        if spec.extra_mcp or spec.stdio_mcp:
-            raise NotImplementedError("extra_mcp/stdio_mcp (z. B. render_object) sind noch nicht gebaut")
+        if spec.stdio_mcp:
+            raise NotImplementedError("stdio_mcp wird nicht unterstützt (nur extra_mcp mit SDK-Server)")
 
         policy = PathPolicy(spec.cwd, spec.read_roots, spec.read_only)
         erlaubt = set(spec.file_tools) | set(spec.extra_allowed) | IMMER_ERLAUBT
         tools = [t for t in make_file_tools(policy) if t.name in erlaubt]
         if spec.capability_tools:
             tools += make_capability_tools(self._registry_factory(), spec.capability_tools, spec.scene())
+        async with AsyncExitStack() as stack:
+            tools += await make_mcp_tools(stack, spec.extra_mcp)
+            async for nachricht in self._lauf(spec, tools):
+                yield nachricht
+
+    # Der eigentliche Lauf (Agent bauen, streamen, Ergebnis); die MCP-Verbindungen bleiben dafür offen.
+    async def _lauf(self, spec, tools):
 
         ergebnis = SessionResult()
         turns = 0
