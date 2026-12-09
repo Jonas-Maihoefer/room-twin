@@ -1,5 +1,7 @@
 # Adding backend-owned furniture assets
 
+> **Legacy implementation guide:** the asset catalog belongs to the retained Python/OpenUSD processor, not the active backend direction. See [Room Twin architecture history](../../docs/legacy/architecture-history.md).
+
 The replacement processor reads an independent catalog under backend/assets. It does not read a local Apple sample project. Keep each model and any license/attribution notice with this backend-owned copy.
 
 ## Model file and location

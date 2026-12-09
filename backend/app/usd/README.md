@@ -1,5 +1,7 @@
 # Room Twin OpenUSD replacement engine
 
+> **Legacy implementation:** retained for reference and reproducibility. LiteReality-Agent is the sole supported backend direction; see [active architecture](../../../docs/architecture/architecture.md) and [legacy pipeline history](../../../docs/legacy/python-openusd-pipeline.md).
+
 `process_roomplan(usdz_path, json_path, catalog, output_workspace, metadata_path=...)`
 is the file-oriented entry point. It validates the existing RoomPlan JSON,
 reads the USDZ inventory, plans by UUID, and creates an editable output

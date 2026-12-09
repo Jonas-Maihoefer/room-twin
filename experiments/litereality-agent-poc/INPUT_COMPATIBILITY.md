@@ -1,6 +1,8 @@
 # Eingabe-Kompatibilität: Room Twin Scan → LiteReality-Agent
 
-**Stand:** Room Twin `main` @ `4d09670`, LiteReality-Agent @ `28ffe1f` (gepinnt, siehe [UPSTREAM.md](UPSTREAM.md)).
+> **Compatibility reference:** this document records the converter's tested file mapping. It is not a full pipeline integration or a decision to change the Swift export contract. See the [active architecture](../../docs/architecture/architecture.md) for current decisions and open items.
+
+**Stand:** Room Twin `main` (scan converter source), LiteReality-Agent @ `28ffe1f` (pinned, see [UPSTREAM.md](UPSTREAM.md)).
 
 **Ergebnis vorab:** Der Testdatensatz in `backend/testdata/` ist **nicht direkt kompatibel** mit LiteReality-Agent. Die Informationen sind größtenteils vorhanden, liegen aber in anderer Struktur, anderem Format und anderen Pfaden vor. Eine Umwandlung ist nötig.
 

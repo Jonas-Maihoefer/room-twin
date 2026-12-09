@@ -1,6 +1,8 @@
 # RoomScanner
 
-iOS-App (Swift, RoomPlan + ARKit), die einen Raum mit dem LiDAR-Scanner des iPhones scannt und die Daten für die Digital-Twin-Pipeline exportiert.
+RoomScanner is a native Swift/SwiftUI app using RoomPlan and ARKit to scan a room on a supported iPhone or iPad. RoomPlan provides the semantic room model. When the device and session support them, ARKit also provides RGB/depth/confidence frames and a classified mesh. Depth frames are recorded only when the current AR frame supplies scene depth; confidence files may be absent.
+
+There is currently **no connection from this app to LiteReality-Agent**. The app does not upload scans or receive processed results. It previews `room.usdz` locally and shares the scan directory as a ZIP. The [LiteReality-Agent conversion PoC](../../experiments/litereality-agent-poc/README.md) consumes a scan directory as local files.
 
 ## Export-Struktur
 

@@ -1,33 +1,54 @@
-# Room Twin architecture
+# Active architecture
 
-## Components
+Room Twin captures a semantic and visual scan on an iOS device. The target backend is the upstream **LiteReality-Agent** pipeline with Room Twin's agreed harness and model-gateway adaptations. The connection between the iOS app and that backend is unresolved; the diagram marks it as an open boundary.
 
-- **Scanner:** native Swift and SwiftUI using RoomPlan for room geometry and furniture recognition and ARKit for the scan session.
-- **Processor:** Python 3.12, using OpenUSD through the pinned usd-core==26.11 package. The offline processor reads scan USDZ and JSON, matches furniture, replaces supported objects and packages a standalone USDZ.
-- **API scaffold:** FastAPI exposes GET /health and a provisional JSON-only POST /scans stub. The stub is not a file upload, persistence or processing service.
-- **Interchange:** USDZ input and output. There is no active GLB conversion workflow.
+## Components and status
 
-## Implemented behavior
+| Component | Responsibility | Status on `main` |
+| --- | --- | --- |
+| Native Swift frontend | RoomPlan semantic room capture; ARKit RGB/depth/confidence frames and classified mesh where device/session support allows; local export, preview and sharing | Implemented |
+| Scan preparation and inference adapter | Convert Room Twin frames to LiteReality-Agent inputs; adapt the pinned upstream TRELLIS.2 path to the university API | Converter, adapter, installer and standalone smoke utility implemented; a successful live GLB has not been verified |
+| LiteReality-Agent | Ingest, reconstruct, create a seed room, agentic authoring and publish | Upstream is pinned and input compatibility was checked; full pipeline is not integrated or run by Room Twin on `main` |
+| Agent harness | LangChain Deep Agents replaces upstream Codex/Claude Code execution for Room Twin | Agreed in [#28](https://github.com/Jonas-Maihoefer/room-twin/issues/28); implementation/integration remains work in progress |
+| Model gateway | LiteLLM separates agent/model clients from provider-specific APIs and credentials | Agreed in [#29](https://github.com/Jonas-Maihoefer/room-twin/issues/29); gateway and joint harness integration are not complete on `main` |
+| Inference | TRELLIS.2, GroundingDINO, DINOv2 and reference-image generation | TRELLIS.2 university adapter is implemented; GroundingDINO/DINOv2 hosting and image generation remain unresolved |
 
-| Component | Current behavior |
-| --- | --- |
-| [RoomScanner](../../RoomScanner/) | RoomPlan capture; exports USDZ, JSON and metadata; previews/shares local files |
-| Offline CLI | Opens the RoomPlan USDZ and JSON, uses metadata when supplied, replaces supported furniture, writes a USDZ and JSON report |
-| Asset catalog | Backend-owned catalog maps RoomPlan category and exact attribute sets to .usdc model files; category defaults are supported |
-| Fallback | Objects without a catalog match retain their original geometry and are reported as preserved |
-| USDZ validation | Reopens the package, validates the default prim and dependencies, replacement/preserved mesh presence, UUID identity, transforms, bounds and architecture |
-| CI | Linux GitHub Actions installs the backend extras and runs the complete pytest suite |
+The former Python/OpenUSD asset-replacement implementation remains in the repository as legacy code. It is not the active backend direction. See [architecture history](../legacy/architecture-history.md) and [legacy pipeline notes](../legacy/python-openusd-pipeline.md).
 
-The checked-in real scan has eight furniture objects: three chairs, two tables, one shelf, one cabinet and one bed. The default catalog replaces the chairs, tables and shelf. The cabinet and bed are preserved because they have no matching model. All architecture remains in the scene.
+## Overall system boundary
 
-## Data flow and boundaries
+```mermaid
+flowchart LR
+    IOS["Swift iOS app<br/>RoomPlan + ARKit"] --> SCAN["Local scan export<br/>RoomPlan + RGB-D + mesh"]
+    SCAN -. "transfer contract unresolved" .-> PREP["LiteReality-Agent input preparation"]
+    PREP --> AGENT["LiteReality-Agent pipeline"]
+    AGENT --> RESULT["Reconstructed room output<br/>format and delivery to iOS unresolved"]
+    RESULT -. "result delivery unresolved" .-> IOS
+    AGENT --> MODELS["External / hosted inference services<br/>see deployment diagram"]
+```
 
-The iOS scanner exports room.usdz, room.json, and metadata.json. Developers currently pass these files as local CLI inputs. The parser uses RoomPlan UUIDs to correlate JSON furniture with USD prims and applies category/attribute model selection from backend/assets/catalog.json. OpenUSD edits a working copy, references backend models, and packages the result with dependencies localized inside a standalone USDZ. A versioned JSON report records each furniture decision and validation diagnostics.
+The dashed links are not implemented or specified. The existing FastAPI `/scans` endpoint is only a JSON validation stub (`accepted-stub`); it accepts no scan files, stores no scan, starts no job and returns no reconstruction.
 
-The processor preserves unmatched placeholders and architectural geometry. RoomPlan dimensions use metres and Y-up coordinates in the current scan contract. Catalog models must declare units, up axis, pivot and scaling policy; the current assets are metre, Y-up .usdc models. See the [asset extension guide](../../backend/docs/adding-assets.md).
+## Development workflow
 
-## Planned transport
+All new work starts from the latest `main`, uses an individual feature branch and a pull request targeting `main`. The merged issue #18 PoC branch is historical; it is not the base for future development.
 
-Swift-to-FastAPI upload and result download are not implemented. The current POST /scans endpoint accepts only a JSON envelope and responds accepted-stub; it does not accept the USDZ/JSON bundle, store files, trigger the processor or return an enhanced scene. Authentication, persistence, jobs and the transport contract remain future work.
+## Related work
 
-The scanner and offline backend work independently, so a Mac or iPhone is not required to run backend processing against the approved fixture. Building and running the Swift app does require macOS/Xcode and compatible hardware.
+- [#18 — end-to-end LiteReality-Agent PoC and architecture decision](https://github.com/Jonas-Maihoefer/room-twin/issues/18)
+- [#27 — GroundingDINO/DINOv2 inference work](https://github.com/Jonas-Maihoefer/room-twin/issues/27)
+- [#28 — Deep Agents harness](https://github.com/Jonas-Maihoefer/room-twin/issues/28)
+- [#29 — LiteLLM model gateway](https://github.com/Jonas-Maihoefer/room-twin/issues/29)
+- [#30 — end-to-end verification and cost reporting](https://github.com/Jonas-Maihoefer/room-twin/issues/30)
+
+## Open architectural decisions
+
+These are intentionally unresolved:
+
+1. **Frontend/backend integration:** communication protocol and API contract.
+2. **Scan transfer:** whether and how the exported directory or ZIP is transferred and stored.
+3. **Job lifecycle:** job creation, progress/state reporting, cancellation, failure reporting and result retrieval.
+4. **Image generation:** final model and hosting provider. University hosting and a low-cost Pollinations service are candidates, not a decision.
+5. **GroundingDINO and DINOv2 hosting:** university hosting is a plan to evaluate, not a confirmed deployment. Issue #18 currently also names the upstream Modal L4 service; reconcile the deployment record before implementation.
+6. **Production model selection:** evaluate the PoC for quality, capability and cost before selecting production models.
+7. **Coding model/provider discrepancy:** the requested initial configuration names `deepseek-v4.1-flash-1017` through OpenRouter/LiteLLM. The latest text in [#18](https://github.com/Jonas-Maihoefer/room-twin/issues/18), [#28](https://github.com/Jonas-Maihoefer/room-twin/issues/28) and [#29](https://github.com/Jonas-Maihoefer/room-twin/issues/29) instead says owner-provided DeepSeek V4.1 API access and requires verifying its actual model identifier and endpoint. No checked-in `main` configuration verifies `deepseek-v4.1-flash-1017`; the model/provider plan needs reconciliation. No identifier or provider is silently substituted here.
