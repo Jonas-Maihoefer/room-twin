@@ -19,7 +19,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from install_upstream import PIN, _install_procedural_workspace, install
+from install_upstream import (
+    PIN,
+    _install_procedural_validation_fail_closed,
+    _install_procedural_workspace,
+    install,
+)
 
 
 def test_procedural_workspace_patch_is_idempotent_and_job_scoped(tmp_path):
@@ -56,6 +61,35 @@ def test_procedural_workspace_patch_rejects_unknown_layout(tmp_path):
     generator.write_text("providers.SessionSpec(prompt=prompt, cwd=somewhere_else)", encoding="utf-8")
     with pytest.raises(RuntimeError, match="incompatible upstream layout"):
         _install_procedural_workspace(package)
+
+
+def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    generator.write_text(
+        'PROBE_SCRIPT = AGENT_PKG / ".claude" / "probe_glb.py"\n'
+        '        return json.loads(proc.stdout)\n'
+        '    except Exception as e:  # noqa: BLE001\n'
+        '        return {"pass": True, "violations": [], "probe_error": f"{type(e).__name__}: {e}"}\n'
+        '    if not job.image or not Path(job.image).is_file() or not renders:\n'
+        '        return {"pass": True, "missing": [], "notes": "no reference or renders"}\n'
+        '        return json.loads(proc.stdout)\n'
+        '    except Exception as e:  # noqa: BLE001\n'
+        '        return {"pass": True, "missing": [], "notes": f"completeness error: {type(e).__name__}"}\n'
+        'report.get("pass", True)\nreport.get("pass", True)\n',
+        encoding="utf-8",
+    )
+
+    _install_procedural_validation_fail_closed(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_validation_fail_closed(package)
+
+    assert generator.read_text(encoding="utf-8") == patched
+    assert '"pass": False' in patched
+    assert 'report.get("pass", False)' in patched
+    assert "probe exited" in patched and "completeness check exited" in patched
+    assert "reference image or rendered previews unavailable" in patched
 
 
 class _Settings:

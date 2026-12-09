@@ -422,6 +422,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     install_image_provider.install(checkout)
     _install_cli_provider_choices(package)
     _install_procedural_workspace(package)
+    _install_procedural_validation_fail_closed(package)
 
 
     settings = package / "settings.py"
@@ -526,10 +527,75 @@ def _install_procedural_workspace(package: Path) -> None:
             "    spec = providers.SessionSpec(\n        prompt=prompt,",
             "    " + texture_note + "\n"
             '    prompt += ("\\n\\nFor PBR textures, call mcp__cap__fetch_material. "\n'
+            '                "The tool stages diffuse, roughness and normal maps in textures/ and returns container paths. "\n'
             '                "Command execution has no network access; do not use curl or direct downloads.")\n'
             "    spec = providers.SessionSpec(\n        prompt=prompt,",
         )
     path.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_validation_fail_closed(package: Path) -> None:
+    """Keep procedural verification from treating missing checks or exceptions as success."""
+    path = package / "models" / "object_generation" / "generate.py"
+    text = path.read_text(encoding="utf-8")
+    marker = "# room-twin: procedural validation fails closed"
+    if marker not in text:
+        text = text.replace(
+            '"""Run the semantic QC probe on a built GLB → its report dict. Never hard-gate on our own\n'
+            '    tooling breaking: if the probe itself errors, return a pass-through report with a note."""',
+            '"""Run the semantic QC probe on a built GLB; probe failures fail validation."""',
+        )
+        text = text.replace(
+            '"""VLM check: does the render capture every salient feature of the reference? (probe_glb is\n'
+            '    geometry-only and blind to missing hooks/handles/trim.) Never hard-fails on VLM errors."""',
+            '"""Check reference completeness; unavailable or failed checks do not pass validation."""',
+        )
+        text = _replace_once(
+            text,
+            path.name,
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": True, "violations": [], "probe_error": f"{type(e).__name__}: {e}"}',
+            '        if proc.returncode != 0:\n'
+            '            raise RuntimeError(f"probe exited {proc.returncode}: {proc.stderr[-1000:]}")\n'
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": False, "violations": [{"severity": "hard", '
+            '"check": "probe-execution", "part": glb.name, "detail": f"{type(e).__name__}: {e}"}], '
+            '"probe_error": f"{type(e).__name__}: {e}"}',
+        )
+        text = _replace_once(
+            text,
+            path.name,
+            '    if not job.image or not Path(job.image).is_file() or not renders:\n'
+            '        return {"pass": True, "missing": [], "notes": "no reference or renders"}',
+            '    if not job.image or not Path(job.image).is_file() or not renders:\n'
+            '        return {"pass": False, "missing": ["reference image or rendered previews unavailable"]}',
+        )
+        text = _replace_once(
+            text,
+            path.name,
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": True, "missing": [], "notes": f"completeness error: {type(e).__name__}"}',
+            '        if proc.returncode != 0:\n'
+            '            raise RuntimeError(f"completeness check exited {proc.returncode}: {proc.stderr[-1000:]}")\n'
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": False, "missing": ["completeness check failed"], '
+            '"notes": f"completeness error: {type(e).__name__}: {e}"}',
+        )
+        if text.count('report.get("pass", True)') != 2:
+            raise RuntimeError("Expected two procedural validation pass defaults in pinned generator")
+        text = text.replace('report.get("pass", True)', 'report.get("pass", False)')
+        text = text.replace(
+            'PROBE_SCRIPT = AGENT_PKG / ".claude"',
+            marker + '\nPROBE_SCRIPT = AGENT_PKG / ".claude"',
+            1,
+        )
+        path.write_text(text, encoding="utf-8")
+    elif 'report.get("pass", False)' not in text or '"probe-execution"' not in text:
+        raise RuntimeError("Procedural validation patch marker found with incompatible source layout")
 
 
 def _install_cli_provider_choices(package: Path) -> None:

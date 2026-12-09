@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -61,12 +62,19 @@ class DockerExecution:
         raise ExecutionError(f"Path is not mounted in the execution container: {path}")
 
     def rewrite_prompt(self, prompt: str) -> str:
-        # Replace exact host roots, longest first, so Windows drive paths become container paths.
+        # Match either Windows separator at every level, including paths quoted by another tool.
         roots = [(self.policy.cwd, "/workspace")]
         roots.extend((r, target) for r, target, _mode in self._mounts()[1:])
         for root, target in sorted(roots, key=lambda x: len(str(x[0])), reverse=True):
-            prompt = prompt.replace(str(root), target).replace(str(root).replace("\\", "/"), target)
-            prompt = prompt.replace(target + "\\", target + "/")
+            parts = str(root).replace("\\", "/").split("/")
+            pattern = r"[\\/]".join(re.escape(part) for part in parts if part)
+            prompt = re.sub(pattern, target, prompt, flags=re.IGNORECASE if os.name == "nt" else 0)
+        # Normalize nested suffixes only after an authorized mount prefix was translated.
+        prompt = re.sub(
+            r"(?P<mount>/workspace|/inputs/\d+)[\\/]+(?P<suffix>[^\r\n\"'<>|]*)",
+            lambda match: match.group("mount") + "/" + match.group("suffix").replace("\\", "/"),
+            prompt,
+        )
         return prompt
 
     def command_argv(self, name: str, container_cwd: str, command: str) -> list[str]:

@@ -49,6 +49,40 @@ def test_prompt_paths_are_translated_to_container_mounts(tmp_path):
     assert "/inputs/0/ref.png" in translated
 
 
+def test_nested_windows_paths_with_spaces_are_normalized(tmp_path):
+    workspace = tmp_path / "job files" / "door"
+    helpers = tmp_path / "upstream package" / "skill scripts"
+    workspace.mkdir(parents=True)
+    helpers.mkdir(parents=True)
+    execution = DockerExecution(PathPolicy(workspace, (helpers,)), (helpers,))
+    host_path = str(helpers / "validate object.py")
+    mixed_path = host_path.replace("\\", "/", 1).replace("/", "\\", 2)
+
+    translated = execution.rewrite_prompt(f"Run '{mixed_path}' from {workspace / 'build.py'}")
+
+    assert "/inputs/0/validate object.py" in translated
+    assert "/workspace/build.py" in translated
+    assert "\\" not in translated
+
+
+def test_file_policy_accepts_host_and_container_paths_but_denies_other_roots(tmp_path):
+    workspace = tmp_path / "job files" / "door"
+    inputs = tmp_path / "shared helpers" / "scripts"
+    outside = tmp_path / "private"
+    workspace.mkdir(parents=True)
+    inputs.mkdir(parents=True)
+    outside.mkdir()
+    policy = PathPolicy(workspace, (inputs,))
+    execution = DockerExecution(policy, (inputs,))
+    policy.path_aliases = execution.path_aliases
+
+    assert policy.readable(str(inputs / "validate.py")) == (inputs / "validate.py").resolve()
+    assert policy.readable("/inputs/0/validate.py") == (inputs / "validate.py").resolve()
+    assert policy.writable("/workspace/build.py") == (workspace / "build.py").resolve()
+    with pytest.raises(PathDenied):
+        policy.readable(str(outside / "secret.txt"))
+
+
 @pytest.mark.asyncio
 async def test_read_only_sessions_cannot_execute(tmp_path):
     execution = DockerExecution(PathPolicy(tmp_path, read_only=True))

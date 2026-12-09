@@ -28,7 +28,7 @@ def make_file_tools(policy: PathPolicy) -> list:
             if pfad.suffix.lower() in BILD_ENDUNGEN:
                 # The coding model is text-only. Route authorized image paths through the
                 # explicit Qwen tool instead of placing image blocks in its chat history.
-                return f"Image not sent to the coding model. Use analyze_images with this path: {pfad}"
+                return f"Image not sent to the coding model. Use analyze_images with this path: {policy.agent_path(pfad)}"
             zeilen = pfad.read_text(encoding="utf-8", errors="replace").splitlines()
             start = max(offset, 1) - 1
             ausschnitt = zeilen[start:start + limit]
@@ -46,7 +46,7 @@ def make_file_tools(policy: PathPolicy) -> list:
             pfad = policy.writable(file_path)
             pfad.parent.mkdir(parents=True, exist_ok=True)
             pfad.write_text(content, encoding="utf-8")
-            return f"OK: {len(content)} Zeichen nach {file_path} geschrieben"
+            return f"OK: {len(content)} Zeichen nach {policy.agent_path(pfad)} geschrieben"
         except PathDenied as fehler:
             return f"Error: {fehler}"
         except OSError as fehler:
@@ -68,7 +68,7 @@ def make_file_tools(policy: PathPolicy) -> list:
                 return f"Error: old_string kommt {anzahl}-mal vor; mehr Kontext angeben oder replace_all=true"
             neu = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
             pfad.write_text(neu, encoding="utf-8")
-            return f"OK: {anzahl if replace_all else 1} Ersetzung(en) in {file_path}"
+            return f"OK: {anzahl if replace_all else 1} Ersetzung(en) in {policy.agent_path(pfad)}"
         except PathDenied as fehler:
             return f"Error: {fehler}"
         except OSError as fehler:
@@ -83,7 +83,7 @@ def make_file_tools(policy: PathPolicy) -> list:
             treffer = []
             for p in sorted(start.glob(pattern)):
                 try:
-                    treffer.append(str(policy.readable(p)))
+                    treffer.append(policy.agent_path(p))
                 except PathDenied:
                     continue
             return "\n".join(treffer[:MAX_ERGEBNISSE]) or "(keine Treffer)"
@@ -106,7 +106,7 @@ def make_file_tools(policy: PathPolicy) -> list:
                     echt = policy.readable(datei)
                     for nr, zeile in enumerate(echt.read_text(encoding="utf-8").splitlines(), 1):
                         if regex.search(zeile):
-                            treffer.append(f"{echt}:{nr}:{zeile}")
+                            treffer.append(f"{policy.agent_path(echt)}:{nr}:{zeile}")
                 except (PathDenied, UnicodeDecodeError, OSError):
                     continue
                 if len(treffer) >= MAX_ERGEBNISSE:

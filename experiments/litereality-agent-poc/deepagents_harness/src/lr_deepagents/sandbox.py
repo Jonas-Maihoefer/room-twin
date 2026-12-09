@@ -45,6 +45,15 @@ class PathPolicy:
             p = self.cwd / p
         return echter_pfad(p)
 
+    def agent_path(self, pfad) -> str:
+        """Return a container alias for authorized host paths in tool responses."""
+        echt = self.readable(pfad)
+        for alias, root in self.path_aliases:
+            if liegt_in(echt, root):
+                suffix = echt.relative_to(root).as_posix()
+                return alias if suffix == "." else f"{alias}/{suffix}"
+        return str(echt)
+
     # Gibt den echten Pfad zurück, wenn Lesen erlaubt ist, sonst PathDenied.
     def readable(self, pfad) -> Path:
         echt = self._aufloesen(pfad)

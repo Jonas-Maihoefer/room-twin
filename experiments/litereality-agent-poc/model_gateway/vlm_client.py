@@ -243,13 +243,13 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
             raise VLMError(reason)
         choice = choices[0]
         message = choice.get("message")
-        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-            reason = "malformed gateway response: choices[0].message.content must be text"
+        text = _response_text(message.get("content")) if isinstance(message, dict) else None
+        if text is None:
+            reason = "malformed gateway response: choices[0].message.content must contain text"
             _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status,
                  data.get("usage"), data.get("provider"), reason, headers, attempt=attempt,
                  response_id=data.get("id"))
             raise VLMError(reason)
-        text = message["content"]
         usage = data.get("usage") or {}
         finish = choice.get("finish_reason")
         if finish == "length" or not text.strip():
@@ -261,6 +261,18 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
              data.get("provider"), None, headers, attempt=attempt, response_id=data.get("id"))
         return text
     raise AssertionError("unreachable retry loop")
+
+
+def _response_text(content: object) -> str | None:
+    """Normalize text-only or structured text completions from vision models."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        return _response_text(content.get("text"))
+    if not isinstance(content, list):
+        return None
+    parts = [part for item in content if (part := _response_text(item))]
+    return "\n".join(parts) if parts else None
 
 
 def _log(log, ctx, request_id, role, alias, model, started, t0, status, http_status, usage, provider, error, headers,

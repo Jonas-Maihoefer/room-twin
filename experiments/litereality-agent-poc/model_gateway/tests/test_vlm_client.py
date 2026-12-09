@@ -270,6 +270,39 @@ def test_malformed_success_response_fails_explicitly(env):
     assert log.read()[0]["status"] == "error"
 
 
+def test_text_blocks_in_vision_model_response_are_joined(env):
+    img, log, ctx = env
+    response = (200, {}, {"model": "vision", "choices": [{"message": {
+        "content": [{"type": "text", "text": "The reference shows a cabinet."},
+                    {"type": "provider_text_block", "text": "The preview is consistent."}],
+    }, "finish_reason": "stop"}], "usage": {}})
+
+    result = vc.ask("vision", [img], ctx=ctx, log=log, transport=Fake(response))
+
+    assert result == "The reference shows a cabinet.\nThe preview is consistent."
+    assert log.read()[0]["status"] == "ok"
+
+
+def test_nested_provider_text_response_is_normalized(env):
+    img, log, ctx = env
+    response = (200, {}, {"choices": [{"message": {"content": {
+        "type": "provider_text", "text": "A text object was returned."
+    }}, "finish_reason": "stop"}]})
+
+    assert vc.ask("vision", [img], ctx=ctx, log=log, transport=Fake(response)) == "A text object was returned."
+
+
+def test_non_text_content_blocks_remain_malformed(env):
+    img, log, ctx = env
+    response = (200, {}, {"choices": [{"message": {"content": [
+        {"type": "image", "image_url": "..."},
+    ]}, "finish_reason": "stop"}]})
+
+    with pytest.raises(vc.VLMError, match="must contain text"):
+        vc.ask("vision", [img], ctx=ctx, log=log, transport=Fake(response))
+    assert log.read()[0]["status"] == "error"
+
+
 def test_missing_virtual_key_raises(tmp_path, monkeypatch):
     monkeypatch.delenv("LITELLM_VIRTUAL_KEY", raising=False)
     monkeypatch.setattr(vc, "HERE", tmp_path)  # no .env.client there

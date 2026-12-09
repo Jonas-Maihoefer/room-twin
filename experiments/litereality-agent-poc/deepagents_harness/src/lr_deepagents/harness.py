@@ -87,7 +87,9 @@ class DeepAgentsHarness:
         if execution:
             tools.append(make_execution_tool(execution))
         if spec.capability_tools:
-            tools += make_capability_tools(self._registry_factory(), spec.capability_tools, spec.scene())
+            tools += make_capability_tools(
+                self._registry_factory(), spec.capability_tools, spec.scene(), execution=execution
+            )
         async with AsyncExitStack() as stack:
             tools += await make_mcp_tools(stack, spec.extra_mcp)
             async for nachricht in self._lauf(spec, tools, execution):
@@ -113,7 +115,9 @@ class DeepAgentsHarness:
                     execution.rewrite_prompt(spec.prompt) +
                     "\n\nExecution runs in an isolated Docker container. The writable job directory is /workspace; "
                     "authorized read-only roots are mounted under /inputs/. Use `blender` and `python3`; "
-                    "network access is disabled."
+                    "network access is disabled. Use analyze_images with the reference and rendered previews "
+                    "as separate image_paths in one call; Qwen returns textual findings, and image content "
+                    "is never added to this coding conversation."
                     if execution else spec.prompt
                 )}]},
                 config=config, stream_mode="updates"
