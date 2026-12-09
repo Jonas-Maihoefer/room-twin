@@ -66,6 +66,11 @@ def patched(tmp_path_factory):
     dst = tmp_path_factory.mktemp("upstream") / "checkout"
     subprocess.run(["git", "clone", "-q", CHECKOUT, str(dst)], check=True)
     subprocess.run(["git", "-C", str(dst), "checkout", "-q", "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"], check=True)
+    # Other integration fixtures may have imported a different checkout into this pytest process.
+    # Ensure this module exercises the isolated clone it just patched.
+    for name in tuple(sys.modules):
+        if name == "litereality_agent" or name.startswith("litereality_agent."):
+            del sys.modules[name]
     sys.path.insert(0, str(GATEWAY_DIR))
     import install_vlm_patches
     install_vlm_patches.install(dst, GATEWAY_DIR)
@@ -96,7 +101,10 @@ def _records(tmp_path) -> list[dict]:
 
 
 # ---------------------------------------------------------------- classify
-def test_classify_defaults_to_gateway_and_keeps_upstream_parsing(patched, gw, tmp_path):
+def test_classify_defaults_to_gateway_and_keeps_upstream_parsing(patched, gw, tmp_path, monkeypatch):
+    # The test loads the upstream settings module, which otherwise reads the developer's PoC .env.
+    for role in ("AGENT", "AUTHOR", "MATERIALS", "QUALITY", "REFINE", "PROCEDURAL"):
+        monkeypatch.setenv(f"LR_{role}_PROVIDER", "claude")
     cls = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.classify.classification")
     cc = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.classify.classify_complexity")
     assert cls.provider() == "gateway"

@@ -120,7 +120,10 @@ JUDGE_AVAILABLE = f'''def available() -> bool:
     """
     from litereality_agent.models.gateway_vlm import vlm
 
-    vlm.settings()
+    try:
+        vlm.settings()
+    except vlm.VLMError:
+        return False
     return True
 
 
