@@ -21,7 +21,7 @@ def _replace_function(source: str, filename: str, start: str, end: str, new: str
     return source[:begin] + new + source[finish:]
 
 
-GENERATE_REFERENCE = '''def resolve_provider(model: str | None = None) -> str:
+PROVIDER_HELPERS = '''def resolve_provider(model: str | None = None) -> str:
     """The PoC uses OpenRouter exclusively for reference images."""
     if model and model != FLUX_MODEL:
         raise ValueError(f"image model is pinned to {FLUX_MODEL}; got {model}")
@@ -35,8 +35,21 @@ def image_workers(n_items: int) -> int:
     return max(1, min(n_items, MAX_IMAGE_WORKERS))
 
 
-def generate_reference(sheet_path, prompt, out_path, *, model=None, api_key=None, timeout=180,
-                       retries=3, force=False, response_dir=None):
+'''
+
+
+GENERATE_REFERENCE = '''def generate_reference(
+    sheet_path,
+    prompt,
+    out_path,
+    *,
+    model=None,
+    api_key=None,
+    timeout=180,
+    retries=3,
+    force=False,
+    response_dir=None,
+):
     """Call the shared FLUX client; failures always abort this reference."""
     import hashlib
     import sys
@@ -147,7 +160,10 @@ def install(checkout: Path) -> list[Path]:
     source = source.replace("DEFAULT_IMAGE_MODEL = \"gpt-image-1\"", f"DEFAULT_IMAGE_MODEL = \"black-forest-labs/flux-3-image-klein\"\nFLUX_MODEL = DEFAULT_IMAGE_MODEL\nGATEWAY_DIR = {str(HERE)!r}\n_IMAGE_CLIENT = None\n{MARKER}")
     if "FLUX_MODEL = DEFAULT_IMAGE_MODEL" not in source:
         raise RuntimeError("Pinned image-generation model declaration changed")
-    source = _replace_function(source, source_path.name, "def resolve_provider(", "def _retry_after_seconds(", GENERATE_REFERENCE)
+    source = _replace_function(source, source_path.name, "def resolve_provider(",
+                               "def _retry_after_seconds(", PROVIDER_HELPERS)
+    source = _replace_function(source, source_path.name, "def generate_reference(",
+                               "def normalize_reference(", GENERATE_REFERENCE)
 
     # Keep upstream outputs and normalization. Remove success-shaped fallback records for failed
     # requests so ingest/reconstruction cannot proceed with a placeholder reference.

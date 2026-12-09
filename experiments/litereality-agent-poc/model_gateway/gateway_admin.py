@@ -90,12 +90,15 @@ def call(method: str, path: str, key: str, body: dict | None = None, secrets: li
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["init-secrets", "health", "models", "create-key", "spend"])
+    ap.add_argument("command", choices=["init-secrets", "health", "models", "create-key", "update-limits", "spend"])
     ap.add_argument("--env", default=str(HERE.parent / ".env"), help="experiment secrets file")
     ap.add_argument("--client-env", default=str(HERE / ".env.client"), help="where the virtual key is stored")
     ap.add_argument("--max-budget", type=float, default=2.0,
                     help="USD hard cap of the scoped virtual key")
-    ap.add_argument("--rpm", type=int, default=60, help="requests per minute for the scoped key")
+    ap.add_argument("--rpm", type=int, default=30, help="requests per minute for the scoped key")
+    ap.add_argument("--tpm", type=int, default=50000, help="tokens per minute for the scoped key")
+    ap.add_argument("--max-parallel-requests", type=int, default=4,
+                    help="maximum concurrent requests for the scoped key")
     args = ap.parse_args()
 
     env = read_env(Path(args.env))
@@ -122,6 +125,7 @@ def main() -> int:
         if not master:
             print("LITELLM_MASTER_KEY missing in", args.env); return 2
         body = {"models": ROLE_ALIASES, "max_budget": args.max_budget, "rpm_limit": args.rpm,
+                "tpm_limit": args.tpm, "max_parallel_requests": args.max_parallel_requests,
                 "key_alias": "litereality-poc-local-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "metadata": {"issue": "29"}}
         status, payload = call("POST", "/key/generate", master, body, secrets=[master])
         if status != 200 or not isinstance(payload, dict) or "key" not in payload:
@@ -131,7 +135,22 @@ def main() -> int:
             "# Scoped virtual key for the pipeline (issue #29). Ignored by Git.\n"
             f"LITELLM_BASE_URL={BASE}\nLITELLM_VIRTUAL_KEY={key}\n", encoding="utf-8")
         print(f"scoped virtual key written to {args.client_env}")
-        print(f"models={ROLE_ALIASES} max_budget={args.max_budget} USD rpm={args.rpm}")
+        print(f"models={ROLE_ALIASES} max_budget={args.max_budget} USD rpm={args.rpm} "
+              f"tpm={args.tpm} max_parallel_requests={args.max_parallel_requests}")
+        return 0
+
+    if args.command == "update-limits":
+        if not master:
+            print("LITELLM_MASTER_KEY missing in", args.env); return 2
+        if not virtual:
+            print("no LITELLM_VIRTUAL_KEY in", args.client_env, "- run create-key first"); return 2
+        body = {"key": virtual, "rpm_limit": args.rpm, "tpm_limit": args.tpm,
+                "max_parallel_requests": args.max_parallel_requests}
+        status, payload = call("POST", "/key/update", master, body, secrets=secrets)
+        if status != 200:
+            print("update-limits failed:", status, payload); return 1
+        print(f"updated scoped key limits rpm={args.rpm} tpm={args.tpm} "
+              f"max_parallel_requests={args.max_parallel_requests}")
         return 0
 
     if not virtual:
@@ -146,7 +165,9 @@ def main() -> int:
     if args.command == "spend":
         status, payload = call("GET", "/key/info", virtual, secrets=secrets)
         info = payload.get("info", {}) if isinstance(payload, dict) else {}
-        print("key/info:", status, {k: info.get(k) for k in ("key_alias", "spend", "max_budget", "rpm_limit", "models")})
+        print("key/info:", status, {k: info.get(k) for k in (
+            "key_alias", "spend", "max_budget", "rpm_limit", "tpm_limit",
+            "max_parallel_requests", "models")})
         return 0 if status == 200 else 1
     return 0
 

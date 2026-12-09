@@ -41,8 +41,10 @@ def _usage_recorder(role: str):
 
         def on_llm_end(self, response, *, run_id, **kwargs):
             start, tick = self.started.pop(str(run_id), (utc_now(), time.monotonic()))
-            generation = (response.generations or [[]])[0]
-            message = generation.message if generation else None
+            generations = response.generations or []
+            candidates = generations[0] if generations else []
+            generation = candidates[0] if candidates else None
+            message = getattr(generation, "message", None)
             usage = getattr(message, "usage_metadata", None) or {}
             metadata = getattr(message, "response_metadata", None) or {}
             self._write(start, tick, "ok", None, usage, metadata)
@@ -53,6 +55,8 @@ def _usage_recorder(role: str):
 
         def _write(self, start, tick, status, error, usage, metadata):
             model = metadata.get("model_name") or metadata.get("model") or CODING_MODEL
+            if str(model).lower() in {"coding", "author", "materials", "critic", "refine", "procedural"}:
+                model = CODING_MODEL
             self.log.append(RequestRecord(
                 schema=SCHEMA, run_id=os.environ.get("LR_RUN_ID", "unknown"),
                 session_id=os.environ.get("LR_SESSION_ID"), stage=os.environ.get("LR_STAGE", "agent"),

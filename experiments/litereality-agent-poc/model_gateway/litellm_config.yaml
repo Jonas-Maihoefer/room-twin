@@ -43,7 +43,6 @@ router_settings:
   allowed_fails: 3
   cooldown_time: 30
   routing_strategy: simple-shuffle
-  num_workers: 4
 
 litellm_settings:
   turn_off_message_logging: true

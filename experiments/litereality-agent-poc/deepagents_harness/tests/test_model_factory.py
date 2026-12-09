@@ -41,3 +41,28 @@ def test_text_model_input_strips_multimodal_payloads():
     clean = text_only(content)
     assert "AAAA" not in clean
     assert "image payload omitted" in clean
+
+
+def test_usage_callback_records_grouped_chat_generations(tmp_path, monkeypatch):
+    import json
+    from uuid import uuid4
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, LLMResult
+
+    from lr_deepagents.model_factory import _usage_recorder
+
+    records_path = tmp_path / "usage.jsonl"
+    monkeypatch.setenv("LR_REQUEST_RECORDS", str(records_path))
+    message = AIMessage(
+        content="ok",
+        usage_metadata={"input_tokens": 11, "output_tokens": 7, "total_tokens": 18},
+        response_metadata={"model_name": "coding"},
+    )
+    result = LLMResult(generations=[[ChatGeneration(message=message)]])
+    _usage_recorder("author").on_llm_end(result, run_id=uuid4())
+
+    record = json.loads(records_path.read_text(encoding="utf-8"))
+    assert record["model"] == "gwdg/deepseek-v4-flash-0731"
+    assert record["input_tokens"] == 11 and record["output_tokens"] == 7
+    assert record["cost_status"] == "unknown" and record["cost_usd"] is None

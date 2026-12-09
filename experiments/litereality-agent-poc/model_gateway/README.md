@@ -16,8 +16,10 @@ image client from the existing experiment `.env` and is never sent to LiteLLM.
 
 Agent sessions use the coding model and call the explicit `analyze_images` tool for Qwen findings.
 Image bytes never enter the coding model history. The `Read` tool returns guidance for image paths;
-the visual tool applies the same `PathPolicy` roots and returns only text to DeepSeek. No provider
-or model fallbacks are configured.
+the visual tool applies the same `PathPolicy` roots and returns only text to DeepSeek. When a VLM
+request contains multiple images, the client preserves their labels and order in one contact sheet;
+the live TUDA endpoint rejected multiple image attachments in one request. No provider or model
+fallbacks are configured.
 
 ## Setup
 
@@ -33,12 +35,17 @@ py -3.12 ..\model_gateway\gateway_admin.py init-secrets --env ..\.env
 docker compose --env-file ..\.env up -d
 py -3.12 ..\model_gateway\gateway_admin.py health --env ..\.env
 py -3.12 ..\model_gateway\gateway_admin.py create-key --env ..\.env
+py -3.12 ..\model_gateway\gateway_admin.py update-limits --env ..\.env
 py -3.12 ..\model_gateway\gateway_admin.py models --env ..\.env
 ```
 
-`create-key` stores a scoped virtual key in the ignored `model_gateway/.env.client`. Its default cap
-is $2 and 60 requests per minute. Adjust with `--max-budget` and `--rpm` if the intended PoC run
-needs a different hard limit. Model requests use bounded gateway retries; the LangChain client has
+`create-key` stores a scoped virtual key in the ignored `model_gateway/.env.client`. Defaults are a
+$2 budget, 30 requests per minute, 50,000 tokens per minute and four concurrent requests. Use
+`update-limits` to apply the request/token/concurrency limits to an existing scoped key. The live
+TUDA responses included token usage but no price, and LiteLLM recorded `$0.00`; that spend value is
+unknown cost, so the dollar budget is not an effective TUDA cost cap. The request, token and
+concurrency limits provide the enforced usage bounds. OpenRouter image generation retains its
+separate $2 estimate budget. Model requests use bounded gateway retries; the LangChain client has
 retries disabled to avoid multiplying attempts.
 
 Install the pinned upstream and project integrations from the repository root:

@@ -156,8 +156,9 @@ def test_chair_judge_sends_prompt_and_montages_and_parses_groups(patched, gw, tm
     content = gw.requests[0]["body"]["messages"][-1]["content"]
     assert gw.requests[0]["body"]["model"] == "chair-judge"
     assert content[0]["text"].startswith("You are grading a 3D-reconstruction pipeline.")
-    assert [c.get("text") for c in content[1::2]] == ["Montage Chair0.jpg:", "Montage Chair1.jpg:"]
-    assert all(c["type"] == "image_url" for c in content[2::2])
+    text_parts = [c["text"] for c in content if c["type"] == "text"]
+    assert text_parts[1:3] == ["Montage Chair0.jpg:", "Montage Chair1.jpg:"]
+    assert sum(c["type"] == "image_url" for c in content) == 1
 
 
 def test_chair_judge_failure_raises_so_caller_falls_back(patched, gw, tmp_path):
@@ -194,9 +195,11 @@ def test_completeness_script_uses_gateway_and_keeps_report_shape(patched, gw, tm
     assert report == {"pass": False, "missing": ["coat hooks"], "notes": "hooks absent"}
     content = gw.requests[0]["body"]["messages"][-1]["content"]
     assert gw.requests[0]["body"]["model"] == "completeness"
-    assert [c.get("text") for c in content[0::2][:3]] == ["IMAGE 1 (REFERENCE):", "IMAGE 2 (preview_front.png):",
-                                                          "IMAGE 3 (preview_open.png):"]
-    assert content[-1]["text"].startswith("IMAGE 1 is the REFERENCE of a single object.")
+    text_parts = [c["text"] for c in content if c["type"] == "text"]
+    assert text_parts[:3] == ["IMAGE 1 (REFERENCE):", "IMAGE 2 (preview_front.png):",
+                              "IMAGE 3 (preview_open.png):"]
+    assert text_parts[-1].startswith("IMAGE 1 is the REFERENCE of a single object.")
+    assert sum(c["type"] == "image_url" for c in content) == 1
 
 
 def test_completeness_never_hard_fails_on_gateway_error(patched, gw, tmp_path):

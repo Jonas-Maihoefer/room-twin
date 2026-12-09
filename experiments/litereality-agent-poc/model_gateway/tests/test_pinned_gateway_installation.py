@@ -33,3 +33,11 @@ def test_combined_installation_contains_gateway_patches(monkeypatch):
         assert marker in text.lower()
     assert 'LR_AGENT_PROVIDER:-deepagents' in (checkout / "models.env").read_text(encoding="utf-8")
     assert 'LR_IMAGE_PROVIDER:-openrouter' in (checkout / "models.env").read_text(encoding="utf-8")
+
+    image_generation = (package / "pipeline" / "scene_init" / "ingest" / "references" / "image_gen.py")
+    image_source = image_generation.read_text(encoding="utf-8")
+    assert image_source.count("def generate_reference(") == 1
+    active_generator = image_source.split("def generate_reference(", 1)[1].split("def normalize_reference(", 1)[0]
+    assert "client.ImageClient(" in active_generator
+    assert "OPENAI_API_KEY" not in active_generator
+    assert "OPENROUTER_API_KEY" not in (checkout / "models.env").read_text(encoding="utf-8")

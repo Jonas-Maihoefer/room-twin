@@ -59,6 +59,32 @@ def test_message_order_alias_and_key(env):
     assert content[1]["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(img.read_bytes()).decode()
 
 
+def test_multiple_images_keep_text_labels_in_one_ordered_contact_sheet(tmp_path):
+    from io import BytesIO
+    from PIL import Image
+
+    reference = tmp_path / "reference.png"
+    rendered = tmp_path / "rendered.png"
+    Image.new("RGB", (40, 30), (180, 40, 30)).save(reference)
+    Image.new("RGB", (30, 40), (30, 80, 180)).save(rendered)
+    content = vc.build_content([
+        "IMAGE 1 — reference",
+        reference,
+        "IMAGE 2 — rendered",
+        rendered,
+        "Compare the two labeled images.",
+    ])
+
+    assert [part.get("text") for part in content if part["type"] == "text"] == [
+        "IMAGE 1 — reference", "IMAGE 2 — rendered", "Compare the two labeled images."
+    ]
+    images = [part for part in content if part["type"] == "image_url"]
+    assert len(images) == 1
+    raw = base64.b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
+    with Image.open(BytesIO(raw)) as montage:
+        assert montage.format == "JPEG" and montage.size == (768, 302)
+
+
 def test_record_written_with_known_zero_cost(env):
     img, log, ctx = env
     vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=Fake(reply(cost=0)))
@@ -66,6 +92,7 @@ def test_record_written_with_known_zero_cost(env):
     assert r["stage"] == "vlm" and r["role"] == "classify" and r["object_name"] == "Chair0"
     assert r["status"] == "ok" and r["endpoint"] == "gateway:/v1/chat/completions"
     assert r["cost_status"] == "known" and r["cost_usd"] == 0 and r["input_tokens"] == 2754
+    assert r["model"] == "hessian.ai/Qwen3.8-27B"
 
 
 def test_missing_cost_is_unknown_not_zero(env):

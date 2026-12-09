@@ -19,8 +19,11 @@ the call keeps working unchanged. The text returned is the model's reply, nothin
 from __future__ import annotations
 
 import base64
+import io
 import json
+import math
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -31,6 +34,18 @@ from records import RecordLog, RequestRecord, RunContext, SCHEMA, new_id, redact
 
 HERE = Path(__file__).resolve().parent
 ENDPOINT = "/v1/chat/completions"
+MODEL_BY_ROLE = {
+    "coding": "gwdg/deepseek-v4-flash-0731",
+    "author": "gwdg/deepseek-v4-flash-0731",
+    "materials": "gwdg/deepseek-v4-flash-0731",
+    "refine": "gwdg/deepseek-v4-flash-0731",
+    "procedural": "gwdg/deepseek-v4-flash-0731",
+    "vision": "hessian.ai/Qwen3.8-27B",
+    "critic": "hessian.ai/Qwen3.8-27B",
+    "classify": "hessian.ai/Qwen3.8-27B",
+    "chair-judge": "hessian.ai/Qwen3.8-27B",
+    "completeness": "hessian.ai/Qwen3.8-27B",
+}
 _MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 _PROCESS_RUN_ID = new_id("run")
 
@@ -79,8 +94,56 @@ def image_part(path: Path) -> dict:
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"}}
 
 
+def _image_label(parts: list[str | Path], index: int, path: Path, image_number: int) -> str:
+    prior = next((str(value) for value in reversed(parts[:index]) if isinstance(value, str)), "")
+    match = re.search(r"IMAGE\s+\d+\s*[—:-]\s*([^\n]+)", prior, re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    match = re.search(r"Montage\s+([^:\n]+):?", prior, re.IGNORECASE)
+    return match.group(1).strip() if match else f"Image {image_number}: {path.name}"
+
+
+def _labeled_contact_sheet(parts: list[str | Path], indexed_paths: list[tuple[int, Path]]) -> bytes:
+    """Pack ordered labeled images into one provider-compatible image attachment."""
+    from PIL import Image, ImageDraw
+
+    if len(indexed_paths) > 16:
+        raise ValueError("Qwen accepts one image attachment; at most 16 labeled images fit one contact sheet")
+    columns = min(3, math.ceil(math.sqrt(len(indexed_paths))))
+    rows = math.ceil(len(indexed_paths) / columns)
+    tile_width, image_height, label_height = 384, 264, 38
+    tile_height = image_height + label_height
+    canvas = Image.new("RGB", (columns * tile_width, rows * tile_height), (35, 38, 42))
+    draw = ImageDraw.Draw(canvas)
+    for number, (part_index, path) in enumerate(indexed_paths, 1):
+        x = ((number - 1) % columns) * tile_width
+        y = ((number - 1) // columns) * tile_height
+        label = _image_label(parts, part_index, path, number)
+        safe_label = label.encode("ascii", "replace").decode("ascii")[:54]
+        draw.rectangle((x, y, x + tile_width - 1, y + label_height - 1), fill=(235, 238, 242))
+        draw.text((x + 8, y + 11), safe_label, fill=(20, 24, 28))
+        with Image.open(path) as opened:
+            image = opened.convert("RGB")
+            image.thumbnail((tile_width - 16, image_height - 16), Image.Resampling.LANCZOS)
+            canvas.paste(image, (x + (tile_width - image.width) // 2,
+                                 y + label_height + (image_height - image.height) // 2))
+    output = io.BytesIO()
+    canvas.save(output, format="JPEG", quality=90)
+    return output.getvalue()
+
+
 def build_content(parts: Iterable[str | Path]) -> list[dict]:
     """Text and images in the given order, as OpenAI chat content blocks."""
+    parts = list(parts)
+    indexed_paths = [(index, Path(value)) for index, value in enumerate(parts) if isinstance(value, Path)]
+    if len(indexed_paths) > 1:
+        # TUDA's Qwen endpoint rejects more than one image attachment per prompt. Keep every
+        # explicit text label and visually preserve order in one contact sheet.
+        content = [{"type": "text", "text": str(value)} for value in parts if not isinstance(value, Path)]
+        montage = _labeled_contact_sheet(parts, indexed_paths)
+        content.append({"type": "image_url", "image_url": {
+            "url": "data:image/jpeg;base64," + base64.b64encode(montage).decode()}})
+        return content
     content: list[dict] = []
     for p in parts:
         if isinstance(p, Path):
@@ -155,6 +218,10 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
 
 def _log(log, ctx, request_id, role, model, started, t0, status, http_status, usage, provider, error, headers,
          response_id=None):
+    # LiteLLM may report the configured alias as `model`; resolve that fixed, no-fallback alias
+    # to the selected provider model for request-level identity reporting.
+    if model is None or model.lower() in MODEL_BY_ROLE:
+        model = MODEL_BY_ROLE.get((model or role).lower(), model or role)
     cost = usage.get("cost") if isinstance(usage, dict) else None
     if isinstance(cost, (int, float)):
         cost_status, cost_kind = "known", "billed"
