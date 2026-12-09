@@ -8,7 +8,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from lr_deepagents.model_factory import CODING_MODEL, effective_model, make_model
+from lr_deepagents.model_factory import (
+    CODING_MODEL, _last_successful_tool, effective_model, make_model, mark_successful_tool,
+)
 from lr_deepagents.text_safety import text_only
 
 
@@ -61,6 +63,16 @@ def test_deepseek_reasoning_effort_is_configurable_from_observed_procedural_defa
     monkeypatch.setenv("LR_DEEPSEEK_REASONING_EFFORT", "unsupported")
     with pytest.raises(ValueError, match="LR_DEEPSEEK_REASONING_EFFORT"):
         make_model(SimpleNamespace(timeout_seconds=10), role="procedural")
+
+
+def test_last_successful_tool_progress_is_session_scoped_and_bounded():
+    mark_successful_tool("diagnostic-session-a", "Bash")
+    mark_successful_tool("diagnostic-session-b", "Write")
+    mark_successful_tool("diagnostic-session-a", "R" * 100)
+
+    assert _last_successful_tool("diagnostic-session-a") == "R" * 80
+    assert _last_successful_tool("diagnostic-session-b") == "Write"
+    assert _last_successful_tool("unknown-session") is None
 
 
 def test_unknown_role_fails_instead_of_using_session_model():

@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack
 
 from deepagents import create_deep_agent
 from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
 from .capability_tools import make_capability_tools
-from .events import AgentMessage, TextBlock, uebersetze_update
+from .events import AgentMessage, TextBlock, ist_fehler, uebersetze_update
 from .execution import DockerExecution, make_execution_tool
 from .file_tools import make_file_tools
 from .guard import ToolAllowlist
 from .mcp_tools import make_mcp_tools
+from .model_factory import mark_successful_tool
 from .sandbox import PathPolicy
 from .text_safety import text_only
 from .validation_tools import make_validation_tools
@@ -167,6 +169,12 @@ class DeepAgentsHarness:
                         ergebnis.stopped = f"wall time budget {spec.timeout_seconds:g}s reached"
                         break
                     for nachricht in uebersetze_update(update):
+                        if (isinstance(nachricht.raw, ToolMessage)
+                                and not ist_fehler(nachricht.raw)):
+                            mark_successful_tool(
+                                os.environ.get("LR_SESSION_ID"),
+                                nachricht.raw.name or "tool",
+                            )
                         if isinstance(nachricht.raw, AIMessage):
                             turns += 1
                             raw = nachricht.raw

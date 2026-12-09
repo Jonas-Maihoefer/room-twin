@@ -110,6 +110,7 @@ class RequestRecord:
     finish_reason: str | None = None
     valid_tool_calls: int | None = None
     invalid_tool_calls: int | None = None
+    last_successful_tool: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)

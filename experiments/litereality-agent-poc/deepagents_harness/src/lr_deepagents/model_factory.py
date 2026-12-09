@@ -8,10 +8,30 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 CODING_MODEL = "gwdg/deepseek-v4-flash-0731"
+_TOOL_PROGRESS_LOCK = threading.Lock()
+_LAST_SUCCESSFUL_TOOL: dict[str, str] = {}
+
+
+def mark_successful_tool(session_id: str | None, tool_name: str) -> None:
+    """Remember only the most recent successful tool name for request diagnostics."""
+    if not session_id or not tool_name:
+        return
+    with _TOOL_PROGRESS_LOCK:
+        if session_id not in _LAST_SUCCESSFUL_TOOL and len(_LAST_SUCCESSFUL_TOOL) >= 512:
+            _LAST_SUCCESSFUL_TOOL.pop(next(iter(_LAST_SUCCESSFUL_TOOL)))
+        _LAST_SUCCESSFUL_TOOL[session_id] = tool_name[:80]
+
+
+def _last_successful_tool(session_id: str | None) -> str | None:
+    if not session_id:
+        return None
+    with _TOOL_PROGRESS_LOCK:
+        return _LAST_SUCCESSFUL_TOOL.get(session_id)
 ROLE_TO_ALIAS = {
     "author": "coding",
     "materials": "coding",
@@ -63,6 +83,8 @@ def _usage_recorder(role: str):
                 "reasoning_tokens": output_details.get("reasoning") or usage.get("reasoning_tokens"),
                 "cached_tokens": input_details.get("cache_read") or input_details.get("cached_tokens"),
                 "valid_tool_calls": len(tool_calls), "invalid_tool_calls": len(invalid_tool_calls),
+                "tool_names": [str(call.get("name", ""))[:80] for call in tool_calls[:20]],
+                "last_successful_tool": _last_successful_tool(os.environ.get("LR_SESSION_ID")),
                 "has_text": bool(getattr(message, "content", None)),
             }
             self._write(start, tick, "ok", None, usage, metadata, diagnostics)
@@ -116,6 +138,7 @@ def _usage_recorder(role: str):
                 finish_reason=(diagnostics or {}).get("finish_reason"),
                 valid_tool_calls=(diagnostics or {}).get("valid_tool_calls"),
                 invalid_tool_calls=(diagnostics or {}).get("invalid_tool_calls"),
+                last_successful_tool=(diagnostics or {}).get("last_successful_tool"),
             ))
 
     return UsageRecorder()
