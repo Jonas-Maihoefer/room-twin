@@ -19,7 +19,43 @@ from types import SimpleNamespace
 
 import pytest
 
-from install_upstream import PIN, install
+from install_upstream import PIN, _install_procedural_workspace, install
+
+
+def test_procedural_workspace_patch_is_idempotent_and_job_scoped(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    generator.write_text(
+        "    spec = providers.SessionSpec(\n"
+        "        prompt=prompt,\n"
+        "        cwd=AGENT_PKG,\n"
+        "        read_roots=(job.image.parent, job.glb.parent),\n"
+        "        file_tools=(\"Bash\",),\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+
+    _install_procedural_workspace(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_workspace(package)
+
+    assert generator.read_text(encoding="utf-8") == patched
+    assert "cwd=job.glb.parent" in patched
+    assert "read_roots=(job.image.parent, AGENT_PKG)" in patched
+    assert 'capability_tools=("fetch_material",)' in patched
+    assert "capability_scene=job.glb.parent" in patched
+    assert "controlled PBR texture retrieval" in patched
+    assert "call mcp__cap__fetch_material" in patched
+
+
+def test_procedural_workspace_patch_rejects_unknown_layout(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    generator.write_text("providers.SessionSpec(prompt=prompt, cwd=somewhere_else)", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="incompatible upstream layout"):
+        _install_procedural_workspace(package)
 
 
 class _Settings:

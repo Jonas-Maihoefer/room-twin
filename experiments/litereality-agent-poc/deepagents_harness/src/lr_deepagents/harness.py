@@ -14,6 +14,7 @@ from langgraph.errors import GraphRecursionError
 
 from .capability_tools import make_capability_tools
 from .events import AgentMessage, TextBlock, uebersetze_update
+from .execution import DockerExecution, make_execution_tool
 from .file_tools import make_file_tools
 from .guard import ToolAllowlist
 from .mcp_tools import make_mcp_tools
@@ -77,17 +78,23 @@ class DeepAgentsHarness:
 
         policy = PathPolicy(spec.cwd, spec.read_roots, spec.read_only)
         erlaubt = set(spec.file_tools) | set(spec.extra_allowed) | IMMER_ERLAUBT
+        execution = None
+        if "Bash" in erlaubt:
+            execution = DockerExecution(policy, spec.read_roots)
+            policy.path_aliases = execution.path_aliases
         tools = [t for t in make_file_tools(policy)
                  if t.name in erlaubt or (t.name == "analyze_images" and "Read" in erlaubt)]
+        if execution:
+            tools.append(make_execution_tool(execution))
         if spec.capability_tools:
             tools += make_capability_tools(self._registry_factory(), spec.capability_tools, spec.scene())
         async with AsyncExitStack() as stack:
             tools += await make_mcp_tools(stack, spec.extra_mcp)
-            async for nachricht in self._lauf(spec, tools):
+            async for nachricht in self._lauf(spec, tools, execution):
                 yield nachricht
 
     # Der eigentliche Lauf (Agent bauen, streamen, Ergebnis); die MCP-Verbindungen bleiben dafür offen.
-    async def _lauf(self, spec, tools):
+    async def _lauf(self, spec, tools, execution=None):
 
         ergebnis = SessionResult()
         turns = 0
@@ -102,7 +109,13 @@ class DeepAgentsHarness:
             )
             config = {"recursion_limit": spec.max_turns * SCHRITTE_PRO_RUNDE + RESERVE_SCHRITTE}
             stream = agent.astream(
-                {"messages": [{"role": "user", "content": text_only(spec.prompt)}]},
+                {"messages": [{"role": "user", "content": text_only(
+                    execution.rewrite_prompt(spec.prompt) +
+                    "\n\nExecution runs in an isolated Docker container. The writable job directory is /workspace; "
+                    "authorized read-only roots are mounted under /inputs/. Use `blender` and `python3`; "
+                    "network access is disabled."
+                    if execution else spec.prompt
+                )}]},
                 config=config, stream_mode="updates"
             )
             loop = asyncio.get_running_loop()

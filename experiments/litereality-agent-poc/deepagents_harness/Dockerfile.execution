@@ -1,0 +1,19 @@
+FROM python:3.11-slim-bookworm
+
+ARG BLENDER_VERSION=4.2.3
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils libgl1 libxrender1 libxfixes3 libxi6 libxkbcommon0 \
+      libsm6 libxext6 libegl1 libglib2.0-0 libgomp1 libx11-6 libxxf86vm1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL "https://download.blender.org/release/Blender4.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz" -o /tmp/blender.tar.xz \
+    && tar -xJf /tmp/blender.tar.xz -C /opt \
+    && ln -s "/opt/blender-${BLENDER_VERSION}-linux-x64/blender" /usr/local/bin/blender \
+    && rm /tmp/blender.tar.xz
+
+RUN python -m pip install --no-cache-dir --disable-pip-version-check \
+      numpy pillow requests trimesh pygltflib
+
+RUN useradd --uid 1000 --create-home --shell /bin/bash agent
+USER 1000:1000
+WORKDIR /workspace

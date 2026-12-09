@@ -421,6 +421,8 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     install_vlm_patches.install(checkout, gateway)
     install_image_provider.install(checkout)
     _install_cli_provider_choices(package)
+    _install_procedural_workspace(package)
+
 
     settings = package / "settings.py"
     models_env = checkout / "models.env"
@@ -487,6 +489,47 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
                  + 'from lr_deepagents.register import install as _room_twin_install\n'
                  + '_room_twin_install(_room_twin_model_factory)\n')
         providers_init.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_workspace(package: Path) -> None:
+    """Give each procedural job its own writable directory and keep the skill read-only."""
+    path = package / "models" / "object_generation" / "generate.py"
+    if not path.is_file():
+        raise RuntimeError(f"Pinned upstream procedural generator is missing: {path}")
+    text = path.read_text(encoding="utf-8")
+    fixed = (
+        "cwd=job.glb.parent,\n"
+        "        read_roots=(job.image.parent, AGENT_PKG),\n"
+        "        capability_tools=(\"fetch_material\",),\n"
+        "        capability_scene=job.glb.parent,"
+    )
+    old = "cwd=AGENT_PKG,\n        read_roots=(job.image.parent, job.glb.parent),\n"
+    if old in text:
+        text = text.replace(
+            old,
+            "cwd=job.glb.parent,\n"
+            "        read_roots=(job.image.parent, AGENT_PKG),\n"
+            "        capability_tools=(\"fetch_material\",),\n"
+            "        capability_scene=job.glb.parent,\n",
+            1,
+        )
+    elif fixed not in text:
+        raise RuntimeError(
+            "Expected one pinned procedural SessionSpec workspace block; refusing to patch "
+            "an incompatible upstream layout."
+        )
+    texture_note = "# room-twin: controlled PBR texture retrieval"
+    if texture_note not in text:
+        text = _replace_once(
+            text,
+            path.name,
+            "    spec = providers.SessionSpec(\n        prompt=prompt,",
+            "    " + texture_note + "\n"
+            '    prompt += ("\\n\\nFor PBR textures, call mcp__cap__fetch_material. "\n'
+            '                "Command execution has no network access; do not use curl or direct downloads.")\n'
+            "    spec = providers.SessionSpec(\n        prompt=prompt,",
+        )
+    path.write_text(text, encoding="utf-8")
 
 
 def _install_cli_provider_choices(package: Path) -> None:

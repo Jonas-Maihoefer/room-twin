@@ -25,13 +25,21 @@ def liegt_in(kind: Path, eltern: Path) -> bool:
 class PathPolicy:
     """Lesen: cwd + read_roots. Schreiben: nur cwd und nicht bei read_only."""
 
-    def __init__(self, cwd, read_roots=(), read_only=False):
+    def __init__(self, cwd, read_roots=(), read_only=False, path_aliases=()):
         self.cwd = echter_pfad(cwd)
         self.read_roots = [echter_pfad(r) for r in read_roots]
         self.read_only = read_only
+        self.path_aliases = [(alias.rstrip("/"), echter_pfad(root)) for alias, root in path_aliases]
 
     # Relativer Pfad -> an cwd hängen, dann echten Pfad bestimmen.
     def _aufloesen(self, pfad) -> Path:
+        raw = str(pfad).replace("\\", "/")
+        for alias, root in self.path_aliases:
+            if raw == alias:
+                return root
+            if raw.startswith(alias + "/"):
+                suffix = raw[len(alias):].lstrip("/")
+                return echter_pfad(root / Path(suffix))
         p = Path(pfad)
         if not p.is_absolute():
             p = self.cwd / p

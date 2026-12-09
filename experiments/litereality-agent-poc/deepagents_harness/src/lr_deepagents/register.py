@@ -20,8 +20,8 @@ def install(model_factory) -> None:
         base.PROVIDERS = (*base.PROVIDERS, NAME)
         providers.PROVIDERS = base.PROVIDERS
     klasse = getattr(einstellungen, "LiteRealitySettings", None)
-    if klasse is not None and NAME not in klasse.AGENT_PROVIDERS:
-        klasse.AGENT_PROVIDERS = (*klasse.AGENT_PROVIDERS, NAME)
+    if klasse is not None and NAME not in getattr(klasse, "AGENT_PROVIDERS", ()):
+        klasse.AGENT_PROVIDERS = (*getattr(klasse, "AGENT_PROVIDERS", ()), NAME)
 
     if getattr(providers.resolve, "_lr_deepagents", False):
         return
