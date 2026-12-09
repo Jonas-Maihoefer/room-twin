@@ -6,6 +6,8 @@ import json
 
 from langchain_core.tools import StructuredTool
 
+from .text_safety import safe_value
+
 PREFIX = "mcp__cap__"  # wie bei Claude, damit Prompts und Wind-down-Regeln passen
 
 
@@ -32,7 +34,7 @@ def _make_tool(registry, name: str, scene_path) -> StructuredTool:
             ergebnis = await auftrag.execute()
         except Exception as fehler:  # noqa: BLE001
             return f"Error: {type(fehler).__name__}: {fehler}"
-        text = json.dumps(ergebnis.to_dict(), default=str)
+        text = json.dumps(safe_value(ergebnis.to_dict()), ensure_ascii=False, default=str)
         return text if ergebnis.is_success() else f"Error: {text}"
 
     return StructuredTool.from_function(

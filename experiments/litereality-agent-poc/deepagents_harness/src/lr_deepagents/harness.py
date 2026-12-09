@@ -18,6 +18,7 @@ from .file_tools import make_file_tools
 from .guard import ToolAllowlist
 from .mcp_tools import make_mcp_tools
 from .sandbox import PathPolicy
+from .text_safety import text_only
 
 try:
     from litereality_agent.agent.providers.base import SessionResult, SessionSpec
@@ -63,9 +64,10 @@ class DeepAgentsHarness:
         self._model_factory = model_factory
         self._registry_factory = registry_factory or _upstream_registry
 
-    # Modell fürs Log: spec.model oder der Hinweis auf die Modell-Fabrik.
+    # Never report legacy Claude/Codex labels stored in spec.model as the effective model.
     def effective_model(self, spec: SessionSpec) -> str:
-        return spec.model or "(model factory default)"
+        reporter = getattr(self._model_factory, "effective_model", None)
+        return reporter(spec) if reporter else "gateway/coding (DeepSeek)"
 
     # Führt die Sitzung aus: Ereignisse streamen, am Ende genau ein SessionResult.
     # Zeitlimit -> stopped; max_turns -> selbst gezählt (Fehler); andere Fehler -> is_error.
@@ -75,7 +77,8 @@ class DeepAgentsHarness:
 
         policy = PathPolicy(spec.cwd, spec.read_roots, spec.read_only)
         erlaubt = set(spec.file_tools) | set(spec.extra_allowed) | IMMER_ERLAUBT
-        tools = [t for t in make_file_tools(policy) if t.name in erlaubt]
+        tools = [t for t in make_file_tools(policy)
+                 if t.name in erlaubt or (t.name == "analyze_images" and "Read" in erlaubt)]
         if spec.capability_tools:
             tools += make_capability_tools(self._registry_factory(), spec.capability_tools, spec.scene())
         async with AsyncExitStack() as stack:
@@ -99,7 +102,8 @@ class DeepAgentsHarness:
             )
             config = {"recursion_limit": spec.max_turns * SCHRITTE_PRO_RUNDE + RESERVE_SCHRITTE}
             stream = agent.astream(
-                {"messages": [{"role": "user", "content": spec.prompt}]}, config=config, stream_mode="updates"
+                {"messages": [{"role": "user", "content": text_only(spec.prompt)}]},
+                config=config, stream_mode="updates"
             )
             loop = asyncio.get_running_loop()
             deadline = loop.time() + spec.timeout_seconds if spec.timeout_seconds > 0 else None

@@ -30,7 +30,17 @@ def install(model_factory) -> None:
     # Gibt unsere Harness zurück, wenn sie gewählt ist; sonst wie bisher.
     def resolve(role: str = "", override: str | None = None):
         if base.provider_name(role, override) == NAME:
-            return DeepAgentsHarness(model_factory)
+            # role comes from LiteReality's resolver, while SessionSpec.model contains a legacy
+            # Claude/Codex model label. Bind the real role here and never route from spec.model.
+            factory = lambda spec: model_factory(spec, role=role)
+            factory.effective_model = lambda _spec: {
+                "author": "gwdg/deepseek-v4-flash-0731",
+                "materials": "gwdg/deepseek-v4-flash-0731",
+                "quality": "gwdg/deepseek-v4-flash-0731",
+                "refine": "gwdg/deepseek-v4-flash-0731",
+                "procedural": "gwdg/deepseek-v4-flash-0731",
+            }.get(role, "gwdg/deepseek-v4-flash-0731")
+            return DeepAgentsHarness(factory)
         return original(role, override)
 
     resolve._lr_deepagents = True

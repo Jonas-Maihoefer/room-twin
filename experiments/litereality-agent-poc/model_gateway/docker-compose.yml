@@ -1,5 +1,5 @@
 # Local LiteLLM gateway for issue #29 (PoC D).
-# Start:  docker compose --env-file .env up -d
+# Start from this directory: docker compose --env-file ../.env up -d
 # Both images are pinned by tag AND digest, so a re-pull cannot change them silently.
 # The gateway listens on 127.0.0.1 only; nothing is reachable from the network.
 
@@ -31,7 +31,7 @@ services:
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
       # Provider key: only the gateway sees it. The pipeline gets a scoped virtual key.
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY in .env}
+      TUDAGPT2_API_KEY: ${TUDAGPT2_API_KEY:?set TUDAGPT2_API_KEY in ../.env}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@db:5432/litellm
       STORE_MODEL_IN_DB: "False" # models come only from litellm_config.yaml

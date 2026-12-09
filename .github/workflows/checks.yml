@@ -22,14 +22,22 @@ jobs:
           git -C "$RUNNER_TEMP/litereality-agent" checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
       - name: Install pinned upstream runtime and Modal client
         run: python -m pip install -e "$RUNNER_TEMP/litereality-agent[modal]"
+      - name: Install Deep Agents harness and model client
+        run: python -m pip install -e "experiments/litereality-agent-poc/deepagents_harness[test]"
       - name: Apply PoC integration
         run: python experiments/litereality-agent-poc/install_upstream.py "$RUNNER_TEMP/litereality-agent"
       - run: python -m compileall -q experiments/litereality-agent-poc
-      - name: Run PoC and pinned-upstream behavioral tests
+      - name: Run PoC, gateway and pinned-upstream tests
         env:
           LITEREALITY_UPSTREAM_CHECKOUT: ${{ runner.temp }}/litereality-agent
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
-        run: python -m pytest experiments/litereality-agent-poc/tests -q
+        run: >-
+          python -m pytest experiments/litereality-agent-poc/tests
+          experiments/litereality-agent-poc/model_gateway/tests -q
+      - name: Run Deep Agents compatibility tests
+        env:
+          LITEREALITY_UPSTREAM_CHECKOUT: ${{ runner.temp }}/litereality-agent
+        run: python -m pytest experiments/litereality-agent-poc/deepagents_harness/tests -q
 
   backend:
     runs-on: ubuntu-latest

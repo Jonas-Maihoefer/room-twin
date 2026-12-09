@@ -9,6 +9,7 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 PIN = "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"
@@ -92,10 +93,12 @@ def install(checkout: Path) -> None:
         cli_text = _patch_cli_defaults(cli_text, cli.name)
         cli.write_text(cli_text, encoding="utf-8")
         _install_cpu_backend(package)
+        _install_model_integrations(package, checkout)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
     if integration_installed and cli_defaults_patched:
         _install_cpu_backend(package)
+        _install_model_integrations(package, checkout)
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
 
@@ -398,8 +401,87 @@ def install(checkout: Path) -> None:
     cli.write_text(cli_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
     _install_cpu_backend(package)
+    _install_model_integrations(package, checkout)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
+
+
+def _install_model_integrations(package: Path, checkout: Path) -> None:
+    """Apply gateway, Qwen vision, FLUX and Deep Agents routing to this pinned checkout."""
+    gateway = HERE / "model_gateway"
+    if str(gateway) not in sys.path:
+        sys.path.insert(0, str(gateway))
+    import install_image_provider
+    import install_vlm_patches
+
+    install_vlm_patches.install(checkout, gateway)
+    install_image_provider.install(checkout)
+
+    settings = package / "settings.py"
+    models_env = checkout / "models.env"
+    if not models_env.is_file():
+        raise RuntimeError(f"Pinned upstream settings file is missing: {models_env}")
+    text = models_env.read_text(encoding="utf-8")
+    env_marker = "# room-twin: explicit gateway and provider defaults"
+    if env_marker not in text:
+        replacements = (
+            ('LR_AGENT_PROVIDER:-claude', 'LR_AGENT_PROVIDER:-deepagents'),
+            ('LR_AUTHOR_PROVIDER:-codex', 'LR_AUTHOR_PROVIDER:-deepagents'),
+            ('LR_MATERIALS_PROVIDER:-codex', 'LR_MATERIALS_PROVIDER:-deepagents'),
+            ('LR_QUALITY_PROVIDER:-codex', 'LR_QUALITY_PROVIDER:-deepagents'),
+            ('LR_REFINE_PROVIDER:-codex', 'LR_REFINE_PROVIDER:-deepagents'),
+            ('LR_PROCEDURAL_PROVIDER:-}', 'LR_PROCEDURAL_PROVIDER:-deepagents}'),
+            ('LR_OPENAI_IMAGE_MODEL:-gpt-image-2',
+             'LR_OPENAI_IMAGE_MODEL:-black-forest-labs/flux-3-image-klein'),
+            ('LR_IMAGE_PROVIDER:-openai', 'LR_IMAGE_PROVIDER:-openrouter'),
+        )
+        for old, new in replacements:
+            if new not in text:
+                text = _replace_once(text, models_env.name, old, new)
+        text = text.replace('# VLM critic.', 'export LR_CLASSIFY_PROVIDER="${LR_CLASSIFY_PROVIDER:-gateway}"  # ' + env_marker + '\n# VLM critic.', 1)
+        models_env.write_text(text, encoding="utf-8")
+
+    text = settings.read_text(encoding="utf-8")
+    marker = "# room-twin: explicit gateway and provider defaults"
+    if marker not in text:
+        edits = (
+            ('agent_provider: str = Field(default="claude",', 'agent_provider: str = Field(default="deepagents",'),
+            ('author_provider: str | None = Field(default="codex",', 'author_provider: str | None = Field(default="deepagents",'),
+            ('materials_provider: str | None = Field(default="codex",', 'materials_provider: str | None = Field(default="deepagents",'),
+            ('quality_provider: str | None = Field(default="codex",', 'quality_provider: str | None = Field(default="deepagents",'),
+            ('refine_provider: str | None = Field(default="codex",', 'refine_provider: str | None = Field(default="deepagents",'),
+            ('default=None, validation_alias="LR_PROCEDURAL_PROVIDER"', 'default="deepagents", validation_alias="LR_PROCEDURAL_PROVIDER"'),
+            ('image_model: str = Field(default="gpt-image-2", validation_alias="LR_OPENAI_IMAGE_MODEL")',
+             'image_model: str = Field(default="black-forest-labs/flux-3-image-klein", '
+             'validation_alias=AliasChoices("LR_IMAGE_MODEL", "LR_OPENAI_IMAGE_MODEL"))'),
+            ('image_provider: str | None = Field(default=None, validation_alias="LR_IMAGE_PROVIDER")',
+             'image_provider: str | None = Field(default="openrouter", validation_alias="LR_IMAGE_PROVIDER")'),
+            ('AGENT_PROVIDERS: ClassVar[tuple[str, ...]] = ("claude", "codex")',
+             'AGENT_PROVIDERS: ClassVar[tuple[str, ...]] = ("claude", "codex", "deepagents")'),
+        )
+        for old, new in edits:
+            if new not in text:
+                text = _replace_once(text, settings.name, old, new)
+        text = _replace_once(text, settings.name, '    procedural_provider: str | None = Field(',
+                             '    # ' + marker + '\n    classify_provider: str = Field(default="gateway", validation_alias="LR_CLASSIFY_PROVIDER")\n'
+                             '    procedural_provider: str | None = Field(')
+        text = _replace_once(text, settings.name, '            "LR_PROCEDURAL_PROVIDER": self.procedural_provider,',
+                             '            "LR_PROCEDURAL_PROVIDER": self.procedural_provider,\n'
+                             '            "LR_CLASSIFY_PROVIDER": self.classify_provider,')
+        text = _replace_once(text, settings.name, '            "LR_OPENAI_IMAGE_MODEL": self.image_model,',
+                             '            "LR_OPENAI_IMAGE_MODEL": self.image_model,\n'
+                             '            "LR_IMAGE_MODEL": self.image_model,')
+        settings.write_text(text, encoding="utf-8")
+
+    providers_init = package / "agent" / "providers" / "__init__.py"
+    text = providers_init.read_text(encoding="utf-8")
+    registration = "# room-twin: activate the explicitly configured Deep Agents provider\n"
+    if registration not in text:
+        text += ('\n' + registration
+                 + 'from lr_deepagents.model_factory import make_model as _room_twin_model_factory\n'
+                 + 'from lr_deepagents.register import install as _room_twin_install\n'
+                 + '_room_twin_install(_room_twin_model_factory)\n')
+        providers_init.write_text(text, encoding="utf-8")
 
 
 def _install_cpu_backend(package: Path) -> None:

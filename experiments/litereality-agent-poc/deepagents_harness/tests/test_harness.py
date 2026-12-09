@@ -63,7 +63,9 @@ async def test_normal_run_streams_events_and_ends_with_one_result(tmp_path):
 async def test_model_only_sees_allowed_tools(tmp_path):
     h, modell = harness_mit(AIMessage(content="ok"))
     await sammle(h, Spec(cwd=tmp_path))
-    assert set(modell.gesehen[0]) == {"Read", "Edit", "Write", "Glob", "ls", "write_todos"}
+    assert set(modell.gesehen[0]) == {
+        "Read", "Edit", "Write", "Glob", "ls", "write_todos", "analyze_images",
+    }
 
 
 async def test_escape_attempt_is_blocked_and_reported_as_error_result_block(tmp_path):

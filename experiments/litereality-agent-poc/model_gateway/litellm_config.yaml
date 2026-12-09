@@ -1,111 +1,52 @@
-# LiteLLM gateway config for issue #29 (PoC D).
-#
-# Two layers:
-#   1. CANDIDATES  one entry per concrete OpenRouter model (name "or/<model>").
-#   2. ROLE ALIASES  the eight stable names the pipeline uses. Each alias points at its
-#      provisional default; `router_settings.fallbacks` lists the next candidates in order.
-#
-# STATUS: PROVISIONAL, NOT YET BENCHMARKED. Defaults were picked on 2026-12-01 from
-# GET https://openrouter.ai/api/v1/models: only `:free` models (price 0 per the list),
-# vision roles need image input, agentic roles need tool calling. Capabilities are what the
-# list claims; the benchmark (step 7) has to confirm them. Budget policy: 0 EUR, free only.
-#
-# Per-role limits: timeout (s), max_retries and a default max_tokens live on each alias.
+# Single-provider TUDA GPT gateway for the LiteReality PoC.
+# No model fallbacks: failed requests surface to the pipeline.
 
 model_list:
-  # ---------------------------------------------------------------- candidates
-  - model_name: or/gemma-4-31b
-    litellm_params:
-      model: openrouter/google/gemma-4-31b-it:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: or/gemma-4-26b-a4b
-    litellm_params:
-      model: openrouter/google/gemma-4-26b-a4b-it:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: or/nemotron-3.5-super-vl
-    litellm_params:
-      model: openrouter/nvidia/nemotron-3.5-super-vl:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: or/particle-1
-    litellm_params:
-      model: openrouter/particle-ai/particle-1:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-
-  # ------------------------------------------------------------- role aliases
-  # Direct VLM roles: image in, JSON out, no tools.
-  # Smoke test 2026-12-01: gemma-4-31b:free returned 429 "temporarily rate-limited upstream"
-  # (shared free capacity), so Nemotron is the default and Gemma a fallback. Nemotron is a
-  # reasoning model: with reasoning on it spent all 600 output tokens thinking and returned no
-  # answer; with reasoning disabled it answered in 1.8 s with 56 tokens. The direct VLM roles
-  # only classify/compare, so reasoning stays off here.
-  - model_name: classify
-    litellm_params: &vision_default
-      model: openrouter/nvidia/nemotron-3.5-super-vl:free
-      api_key: os.environ/OPENROUTER_API_KEY
-      reasoning: {enabled: false}
-      timeout: 60
-      max_retries: 1
-      max_tokens: 1024
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: chair-judge
-    litellm_params:
-      <<: *vision_default
-      timeout: 120
-      max_tokens: 2048
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: completeness
-    litellm_params:
-      <<: *vision_default
-      timeout: 90
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: critic # upstream role "quality"
-    litellm_params:
-      <<: *vision_default
-      timeout: 120
-      max_tokens: 2048
-    model_info: {supports_vision: true, supports_function_calling: true}
-
-  # Agentic roles (driven by C's Deep Agents harness): tool calling + vision, long context.
-  - model_name: author
-    litellm_params: &agent_default
-      model: openrouter/nvidia/nemotron-3.5-super-vl:free
-      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: coding
+    litellm_params: &coding
+      model: openai/gwdg/deepseek-v4-flash-0731
+      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
+      api_key: os.environ/TUDAGPT2_API_KEY
       timeout: 180
-      max_retries: 1
+      max_retries: 0
       max_tokens: 8192
-    model_info: {supports_vision: true, supports_function_calling: true}
+  - model_name: vision
+    litellm_params: &vision
+      model: openai/hessian.ai/Qwen3.8-27B
+      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
+      api_key: os.environ/TUDAGPT2_API_KEY
+      timeout: 180
+      max_retries: 0
+      max_tokens: 4096
+
+  # Stable upstream role aliases. Agent sessions use coding; direct visual calls use vision.
+  - model_name: author
+    litellm_params: *coding
   - model_name: materials
-    litellm_params: *agent_default
-    model_info: {supports_vision: true, supports_function_calling: true}
+    litellm_params: *coding
   - model_name: refine
-    litellm_params: *agent_default
-    model_info: {supports_vision: true, supports_function_calling: true}
+    litellm_params: *coding
   - model_name: procedural
-    litellm_params: *agent_default
-    model_info: {supports_vision: true, supports_function_calling: true}
+    litellm_params: *coding
+  - model_name: critic
+    litellm_params: *vision
+  - model_name: classify
+    litellm_params: *vision
+  - model_name: chair-judge
+    litellm_params: *vision
+  - model_name: completeness
+    litellm_params: *vision
 
 router_settings:
-  # Tried in order after the alias's own model fails (after its retries). Bounded on purpose:
-  # each request makes at most 1 + max_retries attempts per model and at most 2 fallbacks.
-  fallbacks:
-    - classify: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - chair-judge: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - completeness: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - critic: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - author: [or/gemma-4-31b, or/particle-1]
-    - materials: [or/gemma-4-31b, or/particle-1]
-    - refine: [or/gemma-4-31b, or/particle-1]
-    - procedural: [or/gemma-4-31b, or/particle-1]
-  max_fallbacks: 2
+  num_retries: 2
+  retry_after: true
+  allowed_fails: 3
+  cooldown_time: 30
+  routing_strategy: simple-shuffle
+  num_workers: 4
 
 litellm_settings:
-  # Do not keep prompt/response text (scan images, room descriptions) in spend logs.
   turn_off_message_logging: true
-  # Fail loudly instead of silently dropping parameters a model does not support (e.g. tools).
   drop_params: false
 
 general_settings:

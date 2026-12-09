@@ -5,6 +5,8 @@ from __future__ import annotations
 from langchain_core.tools import StructuredTool
 from mcp.client import Client
 
+from .text_safety import text_only
+
 
 # Verbindet sich im Speicher mit jedem SDK-Server aus extra_mcp und baut "mcp__<server>__<werkzeug>".
 # Die Verbindungen hängen am stack und enden mit der Sitzung.
@@ -26,7 +28,11 @@ def _make_tool(client, server: str, t) -> StructuredTool:
             ergebnis = await client.call_tool(t.name, args)
         except Exception as fehler:  # noqa: BLE001
             return f"Error: {type(fehler).__name__}: {fehler}"
-        text = "\n".join(getattr(c, "text", None) or str(c) for c in ergebnis.content)
+        text = "\n".join(text_only(getattr(c, "text", None) or {
+            "type": getattr(c, "type", "unknown"),
+            "data": getattr(c, "data", None),
+            "mimeType": getattr(c, "mimeType", None),
+        }) for c in ergebnis.content)
         return f"Error: {text}" if ergebnis.is_error else text
 
     return StructuredTool.from_function(

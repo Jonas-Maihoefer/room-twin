@@ -3,8 +3,7 @@
 Jedes Werkzeug fragt zuerst die PathPolicy; Fehler gehen als Text "Error: ..." ans Modell zurück.
 """
 
-import base64
-import mimetypes
+import asyncio
 import re
 
 from langchain_core.tools import tool
@@ -27,9 +26,9 @@ def make_file_tools(policy: PathPolicy) -> list:
             if not pfad.is_file():
                 return f"Error: Datei nicht gefunden: {file_path}"
             if pfad.suffix.lower() in BILD_ENDUNGEN:
-                mime = mimetypes.guess_type(pfad.name)[0] or "image/png"
-                daten = base64.b64encode(pfad.read_bytes()).decode("ascii")
-                return [{"type": "image", "base64": daten, "mime_type": mime}]
+                # The coding model is text-only. Route authorized image paths through the
+                # explicit Qwen tool instead of placing image blocks in its chat history.
+                return f"Image not sent to the coding model. Use analyze_images with this path: {pfad}"
             zeilen = pfad.read_text(encoding="utf-8", errors="replace").splitlines()
             start = max(offset, 1) - 1
             ausschnitt = zeilen[start:start + limit]
@@ -133,4 +132,27 @@ def make_file_tools(policy: PathPolicy) -> list:
         except OSError as fehler:
             return f"Error: {fehler}"
 
-    return [read, write, edit, glob, grep, ls]
+    @tool("analyze_images")
+    async def analyze_images(image_paths: list[str], question: str, labels: list[str] | None = None,
+                             json_mode: bool = False) -> str:
+        """Ask Qwen to inspect authorized images. The coding model receives only textual findings."""
+        try:
+            if not image_paths:
+                return "Error: provide at least one image path"
+            paths = [policy.readable(p) for p in image_paths]
+            if any(not p.is_file() or p.suffix.lower() not in BILD_ENDUNGEN for p in paths):
+                return "Error: every path must be an existing image file"
+            if labels is not None and len(labels) != len(paths):
+                return "Error: labels must match image_paths length"
+            from litereality_agent.models.gateway_vlm import vlm
+
+            parts: list = []
+            for index, path in enumerate(paths):
+                label = labels[index] if labels else path.name
+                parts.extend([f"IMAGE {index + 1} — {label}", path])
+            parts.append(question)
+            return await asyncio.to_thread(vlm.ask, "vision", parts, json_object=json_mode, timeout=180)
+        except Exception as error:  # noqa: BLE001 - visual failure must reach the agent explicitly
+            return f"Error: visual analysis failed: {type(error).__name__}: {error}"
+
+    return [read, write, edit, glob, grep, ls, analyze_images]

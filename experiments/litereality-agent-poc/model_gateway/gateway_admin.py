@@ -6,7 +6,7 @@
     python gateway_admin.py spend           # spend of the virtual key from the gateway DB
 
 The master key is read from `.env` and never printed. The virtual key is written to
-`.env.client` (ignored by Git) and printed only as a short prefix.
+`.env.client` (ignored by Git); key material is never printed.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import secrets
 import sys
 import urllib.error
 import urllib.request
@@ -22,13 +23,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = "http://127.0.0.1:4000"
 
-# The eight stable role aliases (issue #29).
-ROLE_ALIASES = ["author", "materials", "critic", "refine", "procedural", "classify", "chair-judge", "completeness"]
-# Fallback targets from litellm_config.yaml. The key must be allowed to call them too: LiteLLM
-# checks fallbacks against the key's model list and otherwise SKIPS them ("caller is not
-# authorized"), found in the dry run on 2026-12-01. All of them are free models.
-FALLBACK_MODELS = ["or/gemma-4-31b", "or/gemma-4-26b-a4b", "or/nemotron-3.5-super-vl", "or/particle-1"]
-KEY_MODELS = ROLE_ALIASES + FALLBACK_MODELS
+# Scoped aliases only; the virtual key cannot request arbitrary provider model identifiers.
+ROLE_ALIASES = ["coding", "vision", "author", "materials", "critic", "refine",
+                "procedural", "classify", "chair-judge", "completeness"]
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -49,6 +46,22 @@ def redact(text: str, secrets: list[str]) -> str:
         if s and len(s) >= 8:
             text = text.replace(s, s[:6] + "...redacted")
     return text
+
+
+def ensure_local_secrets(path: Path) -> list[str]:
+    """Append only missing local gateway secrets, preserving every existing .env value."""
+    values = read_env(path)
+    additions = []
+    if not values.get("LITELLM_MASTER_KEY"):
+        additions.append("LITELLM_MASTER_KEY=sk-" + secrets.token_hex(32))
+    if not values.get("POSTGRES_PASSWORD"):
+        additions.append("POSTGRES_PASSWORD=" + secrets.token_urlsafe(32))
+    if additions:
+        prefix = "" if not path.exists() or path.read_bytes().endswith(b"\n") else "\n"
+        with path.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(prefix + "\n# Local-only secrets for the LiteLLM gateway.\n")
+            stream.write("\n".join(additions) + "\n")
+    return [line.split("=", 1)[0] for line in additions]
 
 
 def call(method: str, path: str, key: str, body: dict | None = None, secrets: list[str] | None = None) -> tuple[int, object]:
@@ -77,15 +90,20 @@ def call(method: str, path: str, key: str, body: dict | None = None, secrets: li
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["health", "models", "create-key", "spend"])
-    ap.add_argument("--env", default=str(HERE / ".env"), help="gateway secrets file (default: .env)")
+    ap.add_argument("command", choices=["init-secrets", "health", "models", "create-key", "spend"])
+    ap.add_argument("--env", default=str(HERE.parent / ".env"), help="experiment secrets file")
     ap.add_argument("--client-env", default=str(HERE / ".env.client"), help="where the virtual key is stored")
-    ap.add_argument("--max-budget", type=float, default=0.01,
-                    help="USD hard cap of the virtual key (free models cost 0; the cap stops paid surprises)")
-    ap.add_argument("--rpm", type=int, default=15, help="requests per minute (OpenRouter free tier allows 20)")
+    ap.add_argument("--max-budget", type=float, default=2.0,
+                    help="USD hard cap of the scoped virtual key")
+    ap.add_argument("--rpm", type=int, default=60, help="requests per minute for the scoped key")
     args = ap.parse_args()
 
     env = read_env(Path(args.env))
+    if args.command == "init-secrets":
+        names = ensure_local_secrets(Path(args.env))
+        print("initialized missing local gateway settings:" if names else "local gateway settings already exist",
+              ", ".join(names))
+        return 0
     master = env.get("LITELLM_MASTER_KEY", "")
     client = read_env(Path(args.client_env))
     virtual = client.get("LITELLM_VIRTUAL_KEY", "")
@@ -103,7 +121,7 @@ def main() -> int:
     if args.command == "create-key":
         if not master:
             print("LITELLM_MASTER_KEY missing in", args.env); return 2
-        body = {"models": KEY_MODELS, "max_budget": args.max_budget, "rpm_limit": args.rpm,
+        body = {"models": ROLE_ALIASES, "max_budget": args.max_budget, "rpm_limit": args.rpm,
                 "key_alias": "litereality-poc-local-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "metadata": {"issue": "29"}}
         status, payload = call("POST", "/key/generate", master, body, secrets=[master])
         if status != 200 or not isinstance(payload, dict) or "key" not in payload:
@@ -112,8 +130,8 @@ def main() -> int:
         Path(args.client_env).write_text(
             "# Scoped virtual key for the pipeline (issue #29). Ignored by Git.\n"
             f"LITELLM_BASE_URL={BASE}\nLITELLM_VIRTUAL_KEY={key}\n", encoding="utf-8")
-        print(f"virtual key {key[:6]}... written to {args.client_env}")
-        print(f"models={KEY_MODELS} max_budget={args.max_budget} USD rpm={args.rpm}")
+        print(f"scoped virtual key written to {args.client_env}")
+        print(f"models={ROLE_ALIASES} max_budget={args.max_budget} USD rpm={args.rpm}")
         return 0
 
     if not virtual:

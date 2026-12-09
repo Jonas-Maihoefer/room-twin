@@ -1206,6 +1206,14 @@ def test_public_cli_runs_pinned_cpu_detection_embedding_and_propagates_worker_fa
     monkeypatch.setattr(ingest_flow.opening_references, "generate_for_scan", lambda *_a, **_kw: {"openings": []})
     monkeypatch.setattr(ingest_flow, "_reconstruction_phase", lambda *_args: None)
 
+    def fake_flux_reference(_sheet, _prompt, output, **_kwargs):
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (32, 32), (40, 45, 50)).save(output, format="PNG")
+        return {"status": "ok", "model": "black-forest-labs/flux-3-image-klein"}
+
+    monkeypatch.setattr(ingest_flow.chair_clusters.image_model, "generate_reference", fake_flux_reference)
+
     full = tmp_path / "full-frame.jpg"
     Image.effect_noise((64, 64), 100).convert("RGB").save(full)
 

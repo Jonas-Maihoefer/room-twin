@@ -1,13 +1,13 @@
 """Reference-image client for the separate image stage (issue #29). Standard library only.
 
-Calls OpenRouter's Images API (`POST /api/v1/images`) with an image-stage key that has its own
-credit limit on OpenRouter (`OPENROUTER_IMAGE_API_KEY`, never the main key). Every attempt is
+Calls OpenRouter's Images API (`POST /api/v1/images`) with the existing OpenRouter key
+(`OPENROUTER_API_KEY`). Every attempt is
 written as a request record (`records.py`).
 
 Bounded behaviour:
   * retries: at most `max_retries` per model, only for 429/5xx/timeouts, with backoff that honours
     `Retry-After`; 4xx errors other than 429 are not retried
-  * fallbacks: the next model in `models` after the previous one is exhausted
+  * model selection: only the configured FLUX model is accepted; no model fallbacks are allowed
   * budget: before each attempt, `spent + estimate > budget_usd` refuses the attempt
     (status "skipped_budget"); a success without a provider cost is returned, but the client then
     refuses every further request (`blocked`), because the budget can no longer be enforced
@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from io import BytesIO
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -33,14 +34,13 @@ from records import RecordLog, RequestRecord, RunContext, SCHEMA, new_id, redact
 
 IMAGES_URL = "https://openrouter.ai/api/v1/images"
 PRICING_SOURCE = "OpenRouter usage.cost in the Images API response"
-KEY_ENV = "OPENROUTER_IMAGE_API_KEY"
+KEY_ENV = "OPENROUTER_API_KEY"
 
 # Upper estimate per request (USD) for the pre-attempt budget check, measured 2026-12-01.
 EST_USD = {
     "black-forest-labs/flux-3-image-klein": 0.009,
-    "meta/muse-image": 0.010,
-    "tencent/hy-image-v3.5-preview": 0.024,
 }
+FLUX_MODEL = "black-forest-labs/flux-3-image-klein"
 DEFAULT_EST_USD = 0.05
 RETRY_STATUSES = {429, 500, 502, 503, 504, 524, 529}
 
@@ -81,16 +81,28 @@ def urllib_transport(url: str, body: dict, key: str, timeout: float) -> tuple[in
 
 
 def load_key(env_file: str | Path | None = None) -> str:
-    """Image-stage key from the environment or the gateway `.env`. Raises if missing."""
+    """Read the existing experiment key without requiring a second key or env file."""
     key = os.environ.get(KEY_ENV, "").strip()
+    if env_file is None:
+        env_file = Path(__file__).resolve().parents[1] / ".env"
     if not key and env_file and Path(env_file).is_file():
         for line in Path(env_file).read_text(encoding="utf-8").splitlines():
             if line.startswith(KEY_ENV + "="):
                 key = line.split("=", 1)[1].strip()
     if not key:
-        raise MissingCredentials(f"{KEY_ENV} is not set (environment or {env_file}); "
-                                 "create a separate OpenRouter key with a credit limit for the image stage")
+        raise MissingCredentials(f"{KEY_ENV} is not set (environment or {env_file})")
     return key
+
+
+def as_png(image_bytes: bytes) -> bytes:
+    """Decode an evidence image and return actual PNG bytes for the Images API contract."""
+    from PIL import Image
+
+    with Image.open(BytesIO(image_bytes)) as image:
+        image.load()
+        out = BytesIO()
+        image.convert("RGBA" if "A" in image.getbands() else "RGB").save(out, format="PNG")
+        return out.getvalue()
 
 
 @dataclass
@@ -116,15 +128,25 @@ class ImageClient:
     backoff_s: float = 2.0
     sleep: Callable[[float], None] = time.sleep
     spent_usd: float = 0.0
+    _reserved_usd: float = 0.0
     blocked: str | None = None  # set once a cost is unknown; every later request is refused
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _requests: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(2), repr=False)
 
     def generate(self, ctx: RunContext, prompt: str, reference_png: bytes, models: list[str], *,
                  role: str = "reference-image", resolution: str = "1K", aspect_ratio: str = "1:1",
                  cancel: threading.Event | None = None) -> ImageResult:
         """One logical request: try each model (with bounded retries) until one returns an image."""
+        with self._requests:
+            return self._generate(ctx, prompt, reference_png, models, role=role, resolution=resolution,
+                                  aspect_ratio=aspect_ratio, cancel=cancel)
+
+    def _generate(self, ctx: RunContext, prompt: str, reference_png: bytes, models: list[str], *,
+                  role: str, resolution: str, aspect_ratio: str, cancel: threading.Event | None):
         if not models:
             raise ValueError("models must not be empty")
+        if models != [FLUX_MODEL]:
+            raise ValueError(f"reference generation is pinned to {FLUX_MODEL}; alternatives are disabled")
         request_id = new_id("req")
         body_base = {"prompt": prompt, "n": 1, "resolution": resolution, "aspect_ratio": aspect_ratio,
                      "response_format": "b64_json", "session_id": ctx.session_id or ctx.run_id,
@@ -143,20 +165,29 @@ class ImageClient:
                     self._skip(ctx, result, request_id, attempt + 1, m_index > 0, role, model, "skipped_budget", self.blocked)
                     raise BudgetExceeded(f"{request_id}: {self.blocked}")
                 with self._lock:
-                    over = self.spent_usd + estimate > self.budget_usd
+                    over = self.spent_usd + self._reserved_usd + estimate > self.budget_usd
+                    if not over:
+                        self._reserved_usd += estimate
                 if over:
                     self._skip(ctx, result, request_id, attempt + 1, m_index > 0, role, model, "skipped_budget",
-                               f"spent {self.spent_usd:.4f} + estimate {estimate} > budget {self.budget_usd}")
+                               "shared image budget exhausted or reserved by an in-flight request")
                     raise BudgetExceeded(f"{request_id}: budget {self.budget_usd} USD would be exceeded")
                 attempt += 1
-                rec, png, media, retry_after, retryable = self._attempt(ctx, request_id, attempt, m_index > 0,
-                                                                         role, model, {**body_base, "model": model})
+                try:
+                    rec, png, media, retry_after, retryable = self._attempt(
+                        ctx, request_id, attempt, m_index > 0, role, model, {**body_base, "model": model})
+                except BaseException:
+                    with self._lock:
+                        self._reserved_usd -= estimate
+                    raise
+                with self._lock:
+                    self._reserved_usd -= estimate
+                    if rec.cost_status == "known":
+                        self.spent_usd += rec.cost_usd or 0.0
                 result.records.append(rec)
                 result.attempts = attempt
                 self.log.append(rec)
                 if rec.cost_status == "known":
-                    with self._lock:
-                        self.spent_usd += rec.cost_usd or 0.0
                     result.cost_usd = (result.cost_usd or 0.0) + (rec.cost_usd or 0.0)
                 if rec.status == "ok":
                     result.png, result.model, result.media_type = png, model, media
@@ -207,7 +238,22 @@ class ImageClient:
             return rec, None, None, None, False
         rec = self._record(ctx, request_id, attempt, is_fallback, role, model, started, t0, "ok", status,
                            usage, data.get("provider"), len(items), None)
-        return rec, base64.b64decode(b64), first.get("media_type"), None, False
+        try:
+            raw = base64.b64decode(b64, validate=True)
+            from io import BytesIO
+            from PIL import Image
+            with Image.open(BytesIO(raw)) as image:
+                image.verify()
+            with Image.open(BytesIO(raw)) as image:
+                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+                out = BytesIO()
+                image.save(out, format="PNG")
+                png = out.getvalue()
+        except Exception as e:  # noqa: BLE001 - malformed/unsupported image data is an API error
+            rec = self._record(ctx, request_id, attempt, is_fallback, role, model, started, t0, "error", status,
+                               usage, data.get("provider"), 0, f"invalid generated image: {type(e).__name__}")
+            return rec, None, None, None, False
+        return rec, png, "image/png", None, False
 
     def _record(self, ctx, request_id, attempt, is_fallback, role, model, started, t0, status, http_status,
                 usage, provider, images, error) -> RequestRecord:

@@ -56,11 +56,47 @@ Written by experiments/litereality-agent-poc/model_gateway/install_vlm_patches.p
 import sys
 from pathlib import Path
 
+# {MARKER}
+
 GATEWAY_DIR = Path(__GATEWAY_DIR__)
 if str(GATEWAY_DIR) not in sys.path:
     sys.path.insert(0, str(GATEWAY_DIR))
 
 import vlm_client as vlm  # noqa: E402,F401
+'''
+
+GATEWAY_VISION = '''"""Explicit visual-analysis delegation to Qwen through the Room Twin gateway."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+
+
+async def vision(images: list[str], prompt: str, *, json_mode: bool = False,
+                 labels: list[str] | None = None):
+    from litereality_agent.models.gateway_vlm import vlm
+
+    parts: list = []
+    for index, value in enumerate(images):
+        path = Path(value).resolve()
+        if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            raise FileNotFoundError(f"visual analysis image is missing or unsupported: {path}")
+        label = labels[index] if labels and index < len(labels) else path.name
+        parts.extend([f"IMAGE {index + 1} — {label}", path])
+    parts.append(prompt + ("\\n\\nReply with only JSON." if json_mode else ""))
+    output = await asyncio.to_thread(vlm.ask, "vision", parts, json_object=json_mode, timeout=240)
+    if not json_mode:
+        return output
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError:
+        match = re.search(r"\\{.*\\}|\\[.*\\]", output, re.S)
+        if not match:
+            raise ValueError("visual review did not return valid JSON")
+        return json.loads(match.group(0))
 '''
 
 CLASSIFY_ASK = f'''async def _ask(image_path: Path, prompt: str) -> str:
@@ -78,17 +114,14 @@ CLASSIFY_ASK = f'''async def _ask(image_path: Path, prompt: str) -> str:
 '''
 
 JUDGE_AVAILABLE = f'''def available() -> bool:
-    """True if the LiteLLM gateway is configured (grouping can be delegated to the judge model).
+    """Validate the LiteLLM gateway before a required visual judge call.
 
     {MARKER}: replaces the claude_agent_sdk import check.
     """
-    try:
-        from litereality_agent.models.gateway_vlm import vlm
+    from litereality_agent.models.gateway_vlm import vlm
 
-        vlm.settings()
-        return True
-    except Exception:
-        return False
+    vlm.settings()
+    return True
 
 
 '''
@@ -150,11 +183,29 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
         "completeness": pkg / "models" / "object_generation" / "articulated-glb-agent" / ".claude" / "skills"
         / "image-to-articulated-glb" / "scripts" / "completeness_check.py",
     }
+    vision_path = pkg / "agent" / "tools" / "_vlm.py"
+    complexity_path = classify_dir / "classify_complexity.py"
+    chairs_path = pkg / "pipeline" / "scene_init" / "ingest" / "references" / "chair_clusters.py"
+    shim_path = pkg / "models" / "gateway_vlm.py"
+    gateway_classifier = classify_dir / "classify_gateway.py"
+    source_paths = [files["classification"], files["judge"], files["completeness"],
+                    gateway_classifier, vision_path, complexity_path, chairs_path]
+    paths = [*source_paths, shim_path]
+    existing = [path.is_file() and MARKER in path.read_text(encoding="utf-8") for path in paths]
+    if all(existing):
+        return paths
+    if any(existing):
+        raise RuntimeError("Gateway VLM installation is partial; restore a clean pinned checkout.")
     for path in files.values():
         if not path.is_file():
             raise RuntimeError(f"Pinned upstream file is missing: {path}")
-        if MARKER in path.read_text(encoding="utf-8"):
-            raise RuntimeError(f"{path.name} is already patched; use a fresh pinned checkout.")
+    for path in (vision_path, complexity_path, chairs_path):
+        if not path.is_file():
+            raise RuntimeError(f"Pinned upstream file is missing: {path}")
+    if not vision_path.is_file():
+        raise RuntimeError(f"Pinned upstream file is missing: {vision_path}")
+    if MARKER in vision_path.read_text(encoding="utf-8"):
+        raise RuntimeError(f"{vision_path.name} is already patched; use a fresh pinned checkout.")
     gw = str(gateway_dir.resolve())
 
     # Build everything first, write only when all replacements matched (no partial installs).
@@ -196,6 +247,39 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
     comp = _replace_function(comp, "completeness_check.py", "async def _ask(", "def _parse(",
                              COMPLETENESS_ASK.replace("__GATEWAY_DIR__", repr(gw)))
     out[files["completeness"]] = comp
+    out[vision_path] = GATEWAY_VISION + "\n# " + MARKER + "\n"
+
+    complexity = complexity_path.read_text(encoding="utf-8")
+    complexity = _replace_once(
+        complexity, complexity_path.name,
+        '''        except Exception as exc:  # noqa: BLE001
+            decision = {
+                "route": "trellis",
+                "complexity": "unknown",
+                "is_organic": True,
+                "reason": f"classify error, default trellis: {exc}",
+            }''',
+        '''        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Qwen complexity classification failed for {name}: {exc}") from exc
+            # ''' + MARKER,
+    )
+    out[complexity_path] = complexity
+
+    chairs = chairs_path.read_text(encoding="utf-8")
+    chairs = _replace_once(
+        chairs, chairs_path.name,
+        '''        except Exception as exc:  # noqa: BLE001 — never fail init on the judge; fall back
+            print(f"  [chair-judge] failed ({exc}); falling back to embedding clustering", flush=True)''',
+        '''        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Qwen chair judge failed: {exc}") from exc
+            # ''' + MARKER,
+    )
+    old_unavailable = 'elif USE_JUDGE:\n        print("  [chair-judge] claude_agent_sdk unavailable; using embedding clustering", flush=True)'
+    if chairs.count(old_unavailable) != 1:
+        raise RuntimeError("Pinned chair judge unavailable fallback changed")
+    chairs = chairs.replace(old_unavailable,
+                            'elif USE_JUDGE:\n        raise RuntimeError("Qwen chair judge is unavailable")  # ' + MARKER)
+    out[chairs_path] = chairs
 
     for path, text in out.items():
         path.write_text(text, encoding="utf-8", newline="\n")
