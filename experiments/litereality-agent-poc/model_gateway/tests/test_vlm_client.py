@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -39,7 +42,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LITELLM_BASE_URL", "http://127.0.0.1:4999")
     monkeypatch.setenv("LITELLM_VIRTUAL_KEY", KEY)
     img = tmp_path / "ref.jpg"
-    img.write_bytes(b"\xff\xd8\xffjpeg")
+    from PIL import Image
+    Image.new("RGB", (40, 30), (180, 40, 30)).save(img, format="JPEG")
     log = RecordLog(tmp_path / "rec.jsonl")
     ctx = RunContext(run_id="run_x", session_id="s1", stage="vlm", scan_id="scan_a", object_name="Chair0")
     return img, log, ctx
@@ -53,14 +57,13 @@ def test_message_order_alias_and_key(env):
     call = fake.calls[0]
     assert call["url"] == "http://127.0.0.1:4999/v1/chat/completions" and call["key"] == KEY
     body = call["body"]
-    assert body["model"] == "classify" and body["metadata"]["run_id"] == "run_x"
+    assert body["model"] == "vision" and body["metadata"]["run_id"] == "run_x"
     content = body["messages"][-1]["content"]
     assert [c["type"] for c in content] == ["text", "image_url", "text"]
     assert content[1]["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(img.read_bytes()).decode()
 
 
-def test_multiple_images_keep_text_labels_in_one_ordered_contact_sheet(tmp_path):
-    from io import BytesIO
+def test_multiple_images_are_individual_ordered_attachments_with_labels(tmp_path):
     from PIL import Image
 
     reference = tmp_path / "reference.png"
@@ -79,10 +82,42 @@ def test_multiple_images_keep_text_labels_in_one_ordered_contact_sheet(tmp_path)
         "IMAGE 1 — reference", "IMAGE 2 — rendered", "Compare the two labeled images."
     ]
     images = [part for part in content if part["type"] == "image_url"]
-    assert len(images) == 1
-    raw = base64.b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
-    with Image.open(BytesIO(raw)) as montage:
-        assert montage.format == "JPEG" and montage.size == (768, 302)
+    assert len(images) == 2
+    assert [part["image_url"]["url"].split(",", 1)[0] for part in images] == [
+        "data:image/png;base64", "data:image/png;base64"]
+    decoded = [base64.b64decode(part["image_url"]["url"].split(",", 1)[1]) for part in images]
+    assert [Image.open(__import__("io").BytesIO(data)).size for data in decoded] == [(40, 30), (30, 40)]
+
+
+@pytest.mark.parametrize("count,expected", [(0, "coding"), (1, "vision"), (2, "vision-multi"), (25, "vision-multi")])
+def test_deterministic_image_count_routing(count, expected):
+    assert vc.route_alias("critic", count) == expected
+
+
+def test_multi_image_request_routes_alias_and_preserves_role(env, tmp_path):
+    img, _, ctx = env
+    from PIL import Image
+    image2 = tmp_path / "other.webp"
+    Image.new("RGB", (80, 60), (30, 80, 180)).save(image2)
+    log = RecordLog(tmp_path / "multi.jsonl")
+    fake = Fake(reply(model="vision-multi"))
+    vc.ask("completeness", ["IMAGE 1 — reference", img, "IMAGE 2 — preview", image2],
+           ctx=ctx, log=log, transport=fake)
+    body = fake.calls[0]["body"]
+    assert body["model"] == "vision-multi"
+    content = body["messages"][-1]["content"]
+    assert [p["text"] for p in content if p["type"] == "text"] == ["IMAGE 1 — reference", "IMAGE 2 — preview"]
+    assert [p["image_url"]["url"].split(",", 1)[0] for p in content if p["type"] == "image_url"] == [
+        "data:image/jpeg;base64", "data:image/webp;base64"]
+    record = log.read()[0]
+    assert record["role"] == "completeness" and record["alias"] == "vision-multi"
+    assert record["model"] == "gwdg/qwen3.5-397b-a17b"
+
+
+def test_single_image_record_keeps_effective_alias(env):
+    img, log, ctx = env
+    vc.ask("classify", ["look", img], ctx=ctx, log=log, transport=Fake(reply(model="vision")))
+    assert log.read()[0]["alias"] == "vision"
 
 
 def test_record_written_with_known_zero_cost(env):
@@ -92,34 +127,86 @@ def test_record_written_with_known_zero_cost(env):
     assert r["stage"] == "vlm" and r["role"] == "classify" and r["object_name"] == "Chair0"
     assert r["status"] == "ok" and r["endpoint"] == "gateway:/v1/chat/completions"
     assert r["cost_status"] == "known" and r["cost_usd"] == 0 and r["input_tokens"] == 2754
-    assert r["model"] == "hessian.ai/Qwen3.8-27B"
+    assert r["cost_kind"] == "none"
+    assert r["model"] == "gwdg/qwen3.5-397b-a17b"
 
 
-def test_missing_cost_is_unknown_not_zero(env):
+def test_missing_cost_uses_configured_free_tuda_policy(env):
     img, log, ctx = env
     status, h, data = reply()
     del data["usage"]["cost"]
     vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=Fake((status, h, data)))
     r = log.read()[0]
-    assert r["cost_status"] == "unknown" and r["cost_usd"] is None
+    assert r["cost_status"] == "known" and r["cost_usd"] == 0
+    assert r["pricing_source"] == "TUDA GPT student-access policy (user-configured)"
 
 
 @pytest.mark.parametrize("response, fragment", [
     ((429, {}, {"error": {"message": "rate-limited upstream"}}), "HTTP 429"),
-    ((200, {}, {"choices": [{"message": {"content": ""}, "finish_reason": "length"}], "usage": {}}), "finish_reason=length"),
+    ((200, {}, {"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}], "usage": {}}), "finish_reason=length"),
 ])
 def test_errors_raise_vlmerror_and_are_recorded(env, response, fragment):
     img, log, ctx = env
     with pytest.raises(vc.VLMError) as e:
-        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=Fake(response))
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=Fake(response), max_retries=0)
     assert fragment in str(e.value)
     assert log.read()[0]["status"] == "error"
+
+
+def test_invalid_image_is_rejected_before_provider_request(env):
+    img, log, ctx = env
+    img.write_bytes(b"not an image")
+    fake = Fake(reply())
+    with pytest.raises(ValueError, match="invalid image input"):
+        vc.ask("vision", [img], ctx=ctx, log=log, transport=fake)
+    assert fake.calls == [] and log.read() == []
+
+
+def test_text_only_visual_role_routes_to_deepseek(env):
+    _, log, ctx = env
+    fake = Fake(reply(model="coding"))
+    vc.ask("critic", ["summarize the decision schema"], ctx=ctx, log=log, transport=fake)
+    assert fake.calls[0]["body"]["model"] == "coding"
+    assert log.read()[0]["role"] == "critic" and log.read()[0]["alias"] == "coding"
+
+
+def test_request_concurrency_is_bounded(env, monkeypatch):
+    img, log, ctx = env
+    active = 0
+    maximum = 0
+    lock = threading.Lock()
+    def transport(*args):
+        nonlocal active, maximum
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        time.sleep(0.03)
+        with lock:
+            active -= 1
+        return reply()
+    workers = [threading.Thread(target=vc.ask, args=("classify", [img]),
+                                kwargs={"ctx": ctx, "log": log, "transport": transport,
+                                        "min_request_interval_s": 0}) for _ in range(8)]
+    for worker in workers: worker.start()
+    for worker in workers: worker.join()
+    assert maximum <= 3
+
+
+def test_request_starts_are_paced(env):
+    img, log, ctx = env
+    sleeps = []
+    fake = Fake(reply(), reply())
+    for _ in range(2):
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake,
+               sleep=sleeps.append, min_request_interval_s=2.1)
+    assert sleeps and 0 < sleeps[0] <= 2.1
 
 
 def test_transport_exception_is_redacted(env):
     img, log, ctx = env
     with pytest.raises(vc.VLMError) as e:
-        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=Fake(OSError(f"refused with Bearer {KEY}")))
+        vc.ask("classify", ["q", img], ctx=ctx, log=log,
+               transport=Fake(OSError(f"refused with Bearer {KEY}")), max_retries=0)
     assert KEY not in str(e.value) and KEY not in log.path.read_text(encoding="utf-8")
 
 
@@ -131,6 +218,56 @@ def test_gateway_fallback_is_flagged(env):
     r = log.read()[0]
     assert r["is_fallback"] is True and "attempted_fallbacks=1" in r["error"]
     assert r["model"] == "nvidia/nemotron-3.5-super-vl:free"
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_transient_provider_responses_retry_and_honor_retry_after(env, status):
+    img, log, ctx = env
+    sleeps = []
+    fake = Fake((status, {"retry-after": "0.75"}, {"error": {"message": "try later"}}), reply())
+    vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake, sleep=sleeps.append,
+           min_request_interval_s=0)
+    assert len(fake.calls) == 2 and sleeps == [0.75]
+    assert [(r["attempt"], r["http_status"], r["status"]) for r in log.read()] == [
+        (1, status, "error"), (2, 200, "ok")]
+    assert log.read()[0]["request_id"] == log.read()[1]["request_id"]
+
+
+def test_retry_delay_from_provider_error_message(env):
+    img, log, ctx = env
+    sleeps = []
+    fake = Fake((429, {}, {"error": {"message": "rate limit exceeded. Retry after 1 seconds."}}), reply())
+    vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake, sleep=sleeps.append,
+           min_request_interval_s=0)
+    assert sleeps == [1.0] and len(fake.calls) == 2
+
+
+def test_transient_retry_exhaustion_is_bounded_and_recorded(env):
+    img, log, ctx = env
+    retry = (429, {}, {"error": {"message": "rate limit"}})
+    fake = Fake(retry, retry, retry, retry)
+    with pytest.raises(vc.VLMError, match="HTTP 429"):
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake, sleep=lambda _delay: None,
+               min_request_interval_s=0)
+    assert len(fake.calls) == 3
+    assert [r["attempt"] for r in log.read()] == [1, 2, 3]
+
+
+def test_network_timeout_retries_then_exhausts(env):
+    img, log, ctx = env
+    fake = Fake(TimeoutError("read timed out"), TimeoutError("read timed out"), TimeoutError("read timed out"))
+    with pytest.raises(vc.VLMError, match="after 3 attempt"):
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake, sleep=lambda _delay: None,
+               min_request_interval_s=0)
+    assert len(fake.calls) == 3 and [r["attempt"] for r in log.read()] == [1, 2, 3]
+
+
+def test_malformed_success_response_fails_explicitly(env):
+    img, log, ctx = env
+    fake = Fake((200, {}, {"choices": []}))
+    with pytest.raises(vc.VLMError, match="malformed gateway response"):
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake)
+    assert log.read()[0]["status"] == "error"
 
 
 def test_missing_virtual_key_raises(tmp_path, monkeypatch):

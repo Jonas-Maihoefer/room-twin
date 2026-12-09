@@ -25,11 +25,15 @@ def _replace_once(source: str, filename: str, old: str, new: str) -> str:
 
 def install(checkout: Path) -> None:
     checkout = checkout.resolve()
+    # Desktop environments may inject incomplete GIT_CONFIG_* overrides. They can make Git
+    # reject an otherwise valid pinned checkout when invoked from Python.
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
     head = subprocess.run(
         ["git", "-C", str(checkout), "rev-parse", "HEAD"],
         check=True,
         capture_output=True,
         text=True,
+        env=git_env,
     ).stdout.strip()
     if head != PIN:
         raise RuntimeError(f"LiteReality-Agent checkout must be pinned at {PIN}; found {head}.")
@@ -416,6 +420,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
 
     install_vlm_patches.install(checkout, gateway)
     install_image_provider.install(checkout)
+    _install_cli_provider_choices(package)
 
     settings = package / "settings.py"
     models_env = checkout / "models.env"
@@ -482,6 +487,28 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
                  + 'from lr_deepagents.register import install as _room_twin_install\n'
                  + '_room_twin_install(_room_twin_model_factory)\n')
         providers_init.write_text(text, encoding="utf-8")
+
+
+def _install_cli_provider_choices(package: Path) -> None:
+    """Allow the configured Deep Agents provider at every reachable authoring CLI boundary."""
+    files = (
+        package / "cli.py",
+        package / "models" / "object_generation" / "generate.py",
+        package / "pipeline" / "realism_authoring" / "author" / "entrypoint.py",
+        package / "pipeline" / "realism_authoring" / "author" / "quality.py",
+        package / "pipeline" / "realism_authoring" / "author" / "materials.py",
+    )
+    old = 'choices=["claude", "codex"]'
+    new = 'choices=["claude", "codex", "deepagents"]'
+    for path in files:
+        if not path.is_file():
+            raise RuntimeError(f"Pinned upstream provider CLI is missing: {path}")
+        text = path.read_text(encoding="utf-8")
+        if new not in text:
+            count = text.count(old)
+            if count != 1:
+                raise RuntimeError(f"Expected one provider choice in {path.name}, found {count}")
+            path.write_text(text.replace(old, new), encoding="utf-8")
 
 
 def _install_cpu_backend(package: Path) -> None:

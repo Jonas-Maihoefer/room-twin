@@ -65,4 +65,5 @@ def test_usage_callback_records_grouped_chat_generations(tmp_path, monkeypatch):
     record = json.loads(records_path.read_text(encoding="utf-8"))
     assert record["model"] == "gwdg/deepseek-v4-flash-0731"
     assert record["input_tokens"] == 11 and record["output_tokens"] == 7
-    assert record["cost_status"] == "unknown" and record["cost_usd"] is None
+    assert record["cost_status"] == "known" and record["cost_usd"] == 0
+    assert record["pricing_source"] == "TUDA GPT student-access policy (user-configured)"

@@ -80,6 +80,15 @@ def upstream():
     cli_source = (checkout / "src/litereality_agent/cli.py").read_text(encoding="utf-8")
     assert 'getattr(args, "chair_qc", False)' in cli_source
     assert '"--chair-qc", dest="chair_qc", action="store_true", default=False,' in cli_source
+    provider_clis = (
+        checkout / "src/litereality_agent/cli.py",
+        checkout / "src/litereality_agent/models/object_generation/generate.py",
+        checkout / "src/litereality_agent/pipeline/realism_authoring/author/entrypoint.py",
+        checkout / "src/litereality_agent/pipeline/realism_authoring/author/quality.py",
+        checkout / "src/litereality_agent/pipeline/realism_authoring/author/materials.py",
+    )
+    assert all('choices=["claude", "codex", "deepagents"]' in path.read_text(encoding="utf-8")
+               for path in provider_clis)
     installed_files = (
         checkout / "src/litereality_agent/pipeline/runner.py",
         checkout / "src/litereality_agent/pipeline/scene_init/ingest/references/fingerprint.py",

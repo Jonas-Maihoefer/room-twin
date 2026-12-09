@@ -66,8 +66,9 @@ def _usage_recorder(role: str):
                 endpoint="gateway:/v1/chat/completions", started_utc=start, finished_utc=utc_now(),
                 duration_s=round(time.monotonic() - tick, 3), status=status, http_status=None,
                 input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"),
-                cached_tokens=None, image_tokens=None, images_generated=0, cost_usd=None,
-                cost_kind="none", cost_status="unknown", pricing_source=None, pricing_date=None,
+                cached_tokens=None, image_tokens=None, images_generated=0, cost_usd=0.0,
+                cost_kind="none", cost_status="known",
+                pricing_source="TUDA GPT student-access policy (user-configured)", pricing_date=utc_now()[:10],
                 error=redact(error),
             ))
 

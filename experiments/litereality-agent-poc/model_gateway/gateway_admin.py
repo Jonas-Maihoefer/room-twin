@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 BASE = "http://127.0.0.1:4000"
 
 # Scoped aliases only; the virtual key cannot request arbitrary provider model identifiers.
-ROLE_ALIASES = ["coding", "vision", "author", "materials", "critic", "refine",
+ROLE_ALIASES = ["coding", "vision", "vision-multi", "author", "materials", "critic", "refine",
                 "procedural", "classify", "chair-judge", "completeness"]
 
 
@@ -93,8 +93,6 @@ def main() -> int:
     ap.add_argument("command", choices=["init-secrets", "health", "models", "create-key", "update-limits", "spend"])
     ap.add_argument("--env", default=str(HERE.parent / ".env"), help="experiment secrets file")
     ap.add_argument("--client-env", default=str(HERE / ".env.client"), help="where the virtual key is stored")
-    ap.add_argument("--max-budget", type=float, default=2.0,
-                    help="USD hard cap of the scoped virtual key")
     ap.add_argument("--rpm", type=int, default=30, help="requests per minute for the scoped key")
     ap.add_argument("--tpm", type=int, default=50000, help="tokens per minute for the scoped key")
     ap.add_argument("--max-parallel-requests", type=int, default=4,
@@ -124,7 +122,7 @@ def main() -> int:
     if args.command == "create-key":
         if not master:
             print("LITELLM_MASTER_KEY missing in", args.env); return 2
-        body = {"models": ROLE_ALIASES, "max_budget": args.max_budget, "rpm_limit": args.rpm,
+        body = {"models": ROLE_ALIASES, "rpm_limit": args.rpm,
                 "tpm_limit": args.tpm, "max_parallel_requests": args.max_parallel_requests,
                 "key_alias": "litereality-poc-local-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "metadata": {"issue": "29"}}
         status, payload = call("POST", "/key/generate", master, body, secrets=[master])
@@ -135,7 +133,7 @@ def main() -> int:
             "# Scoped virtual key for the pipeline (issue #29). Ignored by Git.\n"
             f"LITELLM_BASE_URL={BASE}\nLITELLM_VIRTUAL_KEY={key}\n", encoding="utf-8")
         print(f"scoped virtual key written to {args.client_env}")
-        print(f"models={ROLE_ALIASES} max_budget={args.max_budget} USD rpm={args.rpm} "
+        print(f"models={ROLE_ALIASES} max_budget=unlimited rpm={args.rpm} "
               f"tpm={args.tpm} max_parallel_requests={args.max_parallel_requests}")
         return 0
 
@@ -144,7 +142,8 @@ def main() -> int:
             print("LITELLM_MASTER_KEY missing in", args.env); return 2
         if not virtual:
             print("no LITELLM_VIRTUAL_KEY in", args.client_env, "- run create-key first"); return 2
-        body = {"key": virtual, "rpm_limit": args.rpm, "tpm_limit": args.tpm,
+        body = {"key": virtual, "models": ROLE_ALIASES, "max_budget": None,
+                "rpm_limit": args.rpm, "tpm_limit": args.tpm,
                 "max_parallel_requests": args.max_parallel_requests}
         status, payload = call("POST", "/key/update", master, body, secrets=secrets)
         if status != 200:

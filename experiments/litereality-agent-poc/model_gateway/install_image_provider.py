@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 from pathlib import Path
 
@@ -53,6 +54,7 @@ GENERATE_REFERENCE = '''def generate_reference(
     """Call the shared FLUX client; failures always abort this reference."""
     import hashlib
     import sys
+    import threading
     from pathlib import Path
     from litereality_agent import telemetry
 
@@ -85,14 +87,15 @@ GENERATE_REFERENCE = '''def generate_reference(
             pass
 
     global _IMAGE_CLIENT
-    if _IMAGE_CLIENT is None:
-        key = client.load_key(Path(GATEWAY_DIR).parent / ".env")
-        records = RecordLog(os.environ.get("LR_REQUEST_RECORDS", str(Path.home() / "litereality-out" / "request_records.jsonl")))
-        _IMAGE_CLIENT = client.ImageClient(
-            key=key, log=records,
-            budget_usd=float(os.environ.get("LR_IMAGE_BUDGET_USD", "2.0")),
-            max_retries=1, timeout_s=float(timeout),
-        )
+    with _IMAGE_CLIENT_LOCK:
+        if _IMAGE_CLIENT is None:
+            key = client.load_key(Path(GATEWAY_DIR).parent / ".env")
+            records = RecordLog(os.environ.get("LR_REQUEST_RECORDS", str(Path.home() / "litereality-out" / "request_records.jsonl")))
+            _IMAGE_CLIENT = client.ImageClient(
+                key=key, log=records,
+                budget_usd=float(os.environ.get("LR_IMAGE_BUDGET_USD", "2.0")),
+                max_retries=1, timeout_s=float(timeout),
+            )
     context = RunContext(
         run_id=os.environ.get("LR_RUN_ID", "run-image-stage"),
         session_id=os.environ.get("LR_SESSION_ID"), stage="reference_image",
@@ -137,8 +140,9 @@ GENERATE_REFERENCE = '''def generate_reference(
 
 def install(checkout: Path) -> list[Path]:
     checkout = checkout.resolve()
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
     head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, env=git_env).stdout.strip()
     if head != PIN:
         raise RuntimeError(f"LiteReality-Agent checkout must be pinned at {PIN}; found {head}")
     root = checkout / "src" / "litereality_agent"
@@ -155,9 +159,41 @@ def install(checkout: Path) -> list[Path]:
         opening_text = (root / "pipeline" / "scene_init" / "ingest" / "references" / "opening_references.py").read_text(encoding="utf-8")
         chair_text = (root / "pipeline" / "scene_init" / "ingest" / "references" / "chair_clusters.py").read_text(encoding="utf-8")
         if all(MARKER in text for text in (object_text, opening_text, chair_text)):
+            if "with _IMAGE_CLIENT_LOCK:" not in source:
+                module_header = source.split("def generate_reference(", 1)[0]
+                if "import threading\n" not in module_header:
+                    source = source.replace("import time\n", "import time\nimport threading\n", 1)
+                if "_IMAGE_CLIENT_LOCK = threading.Lock()" not in source:
+                    source = source.replace("_IMAGE_CLIENT = None", "_IMAGE_CLIENT = None\n_IMAGE_CLIENT_LOCK = threading.Lock()", 1)
+                # An earlier patch could leave the pinned OpenAI/Gemini generator after our FLUX
+                # function, where Python would redefine it at import time. Remove that stale
+                # definition before rewriting the sole active generator with the locked client.
+                starts = []
+                offset = 0
+                while True:
+                    found = source.find("def generate_reference(", offset)
+                    if found < 0:
+                        break
+                    starts.append(found)
+                    offset = found + 1
+                if len(starts) > 1:
+                    normalize = source.find("def normalize_reference(", starts[-1])
+                    if normalize < 0:
+                        raise RuntimeError(f"{source_path.name}: legacy generator has no normalization boundary")
+                    source = source[:starts[-1]] + source[normalize:]
+                if source.count("def generate_reference(") != 1:
+                    raise RuntimeError(f"{source_path.name}: could not isolate the FLUX generator for migration")
+                begin = source.find("def generate_reference(")
+                retry_helper = source.find("def _retry_after_seconds(", begin)
+                normalize = source.find("def normalize_reference(", begin)
+                end = "def _retry_after_seconds(" if 0 <= retry_helper < normalize else "def normalize_reference("
+                source = _replace_function(source, source_path.name, "def generate_reference(", end,
+                                           GENERATE_REFERENCE)
+                source_path.write_text(source, encoding="utf-8", newline="\n")
             return [source_path]
         raise RuntimeError("FLUX installation is partial; restore a clean pinned checkout.")
-    source = source.replace("DEFAULT_IMAGE_MODEL = \"gpt-image-1\"", f"DEFAULT_IMAGE_MODEL = \"black-forest-labs/flux-3-image-klein\"\nFLUX_MODEL = DEFAULT_IMAGE_MODEL\nGATEWAY_DIR = {str(HERE)!r}\n_IMAGE_CLIENT = None\n{MARKER}")
+    source = source.replace("import time\n", "import time\nimport threading\n", 1)
+    source = source.replace("DEFAULT_IMAGE_MODEL = \"gpt-image-1\"", f"DEFAULT_IMAGE_MODEL = \"black-forest-labs/flux-3-image-klein\"\nFLUX_MODEL = DEFAULT_IMAGE_MODEL\nGATEWAY_DIR = {str(HERE)!r}\n_IMAGE_CLIENT = None\n_IMAGE_CLIENT_LOCK = threading.Lock()\n{MARKER}")
     if "FLUX_MODEL = DEFAULT_IMAGE_MODEL" not in source:
         raise RuntimeError("Pinned image-generation model declaration changed")
     source = _replace_function(source, source_path.name, "def resolve_provider(",

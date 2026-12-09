@@ -64,8 +64,9 @@ class FakeGateway:
 @pytest.fixture(scope="module")
 def patched(tmp_path_factory):
     dst = tmp_path_factory.mktemp("upstream") / "checkout"
-    subprocess.run(["git", "clone", "-q", CHECKOUT, str(dst)], check=True)
-    subprocess.run(["git", "-C", str(dst), "checkout", "-q", "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"], check=True)
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+    subprocess.run(["git", "clone", "-q", CHECKOUT, str(dst)], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(dst), "checkout", "-q", "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"], check=True, env=git_env)
     # Other integration fixtures may have imported a different checkout into this pytest process.
     # Ensure this module exercises the isolated clone it just patched.
     for name in tuple(sys.modules):
@@ -114,7 +115,7 @@ def test_classify_defaults_to_gateway_and_keeps_upstream_parsing(patched, gw, tm
     # upstream behaviour: JSON extracted from prose, missing required keys filled with None
     assert data["route"] == "procedural" and data["is_organic"] is None and data["primitive_buildable"] is None
     req = gw.requests[0]
-    assert req["path"] == "/v1/chat/completions" and req["body"]["model"] == "classify"
+    assert req["path"] == "/v1/chat/completions" and req["body"]["model"] == "vision"
     content = req["body"]["messages"][-1]["content"]
     assert content[0]["text"].startswith("First Read (view) this image, then answer.")
     assert "Reply with ONLY a JSON object containing exactly these keys: route, complexity" in content[0]["text"]
@@ -123,14 +124,26 @@ def test_classify_defaults_to_gateway_and_keeps_upstream_parsing(patched, gw, tm
     assert r["role"] == "classify" and r["status"] == "ok" and r["run_id"] == "run_patch_test"
 
 
-def test_classify_retries_like_upstream_then_raises(patched, gw, tmp_path, monkeypatch):
+def test_classify_does_not_multiply_client_retries(patched, gw, tmp_path, monkeypatch):
     cls = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.classify.classification")
     ref = _png(tmp_path / "Chair0.png")
-    gw.fail(); gw.reply("no json here"); gw.fail(502, "bad gateway")
-    with pytest.raises(RuntimeError, match="Gateway classify failed after 3 tries"):
+    gw.fail(429); gw.reply('{"route": "procedural"}')
+    data = cls.classify_image(ref, "prompt", {"properties": {"route": {}}, "required": ["route"]})
+    assert data["route"] == "procedural"
+    assert len(gw.requests) == 2  # one bounded client retry; classifier does not add another layer
+    assert [r["status"] for r in _records(tmp_path)] == ["error", "ok"]
+    assert [r["attempt"] for r in _records(tmp_path)] == [1, 2]
+
+
+def test_classify_retry_exhaustion_is_bounded_to_client_policy(patched, gw, tmp_path):
+    cls = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.classify.classification")
+    ref = _png(tmp_path / "Chair0.png")
+    for _ in range(3):
+        gw.fail(429)
+    with pytest.raises(Exception):
         cls.classify_image(ref, "prompt", {"properties": {"route": {}}, "required": ["route"]})
-    assert len(gw.requests) == 3  # upstream's retries=3, no extra client retries
-    assert [r["status"] for r in _records(tmp_path)] == ["error", "ok", "error"]
+    assert len(gw.requests) == 3
+    assert [r["attempt"] for r in _records(tmp_path)] == [1, 2, 3]
 
 
 def test_classify_old_providers_still_selectable(patched, monkeypatch):
@@ -154,11 +167,11 @@ def test_chair_judge_sends_prompt_and_montages_and_parses_groups(patched, gw, tm
     assert [g["members"] for g in groups] == [["Chair0"], ["Chair1"]]
     assert groups[1]["confidence"] == "low"
     content = gw.requests[0]["body"]["messages"][-1]["content"]
-    assert gw.requests[0]["body"]["model"] == "chair-judge"
+    assert gw.requests[0]["body"]["model"] == "vision-multi"
     assert content[0]["text"].startswith("You are grading a 3D-reconstruction pipeline.")
     text_parts = [c["text"] for c in content if c["type"] == "text"]
     assert text_parts[1:3] == ["Montage Chair0.jpg:", "Montage Chair1.jpg:"]
-    assert sum(c["type"] == "image_url" for c in content) == 1
+    assert sum(c["type"] == "image_url" for c in content) == 2
 
 
 def test_chair_judge_failure_raises_so_caller_falls_back(patched, gw, tmp_path):
@@ -194,17 +207,17 @@ def test_completeness_script_uses_gateway_and_keeps_report_shape(patched, gw, tm
     report = json.loads(proc.stdout)
     assert report == {"pass": False, "missing": ["coat hooks"], "notes": "hooks absent"}
     content = gw.requests[0]["body"]["messages"][-1]["content"]
-    assert gw.requests[0]["body"]["model"] == "completeness"
+    assert gw.requests[0]["body"]["model"] == "vision-multi"
     text_parts = [c["text"] for c in content if c["type"] == "text"]
     assert text_parts[:3] == ["IMAGE 1 (REFERENCE):", "IMAGE 2 (preview_front.png):",
                               "IMAGE 3 (preview_open.png):"]
     assert text_parts[-1].startswith("IMAGE 1 is the REFERENCE of a single object.")
-    assert sum(c["type"] == "image_url" for c in content) == 1
+    assert sum(c["type"] == "image_url" for c in content) == 3
 
 
-def test_completeness_never_hard_fails_on_gateway_error(patched, gw, tmp_path):
+def test_completeness_fails_clearly_on_gateway_error(patched, gw, tmp_path):
     ref, r1 = _png(tmp_path / "ref.png"), _png(tmp_path / "preview_front.png")
     gw.fail(503, "unavailable")
     proc = _completeness(patched, ref, [r1], {})
-    report = json.loads(proc.stdout)
-    assert report["pass"] is True and report["notes"] == "vlm error: VLMError"  # upstream fallback unchanged
+    assert proc.returncode != 0
+    assert "completeness visual analysis failed: VLMError" in proc.stderr

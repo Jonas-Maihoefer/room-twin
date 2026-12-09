@@ -19,11 +19,12 @@ the call keeps working unchanged. The text returned is the model's reply, nothin
 from __future__ import annotations
 
 import base64
-import io
+import datetime as dt
+import email.utils
 import json
-import math
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -40,13 +41,17 @@ MODEL_BY_ROLE = {
     "materials": "gwdg/deepseek-v4-flash-0731",
     "refine": "gwdg/deepseek-v4-flash-0731",
     "procedural": "gwdg/deepseek-v4-flash-0731",
-    "vision": "hessian.ai/Qwen3.8-27B",
-    "critic": "hessian.ai/Qwen3.8-27B",
-    "classify": "hessian.ai/Qwen3.8-27B",
-    "chair-judge": "hessian.ai/Qwen3.8-27B",
-    "completeness": "hessian.ai/Qwen3.8-27B",
+    "critic": "gwdg/qwen3.5-397b-a17b",
+    "classify": "gwdg/qwen3.5-397b-a17b",
+    "chair-judge": "gwdg/qwen3.5-397b-a17b",
+    "completeness": "gwdg/qwen3.5-397b-a17b",
+    "vision": "gwdg/qwen3.5-397b-a17b",
+    "vision-multi": "gwdg/qwen3.5-397b-a17b",
 }
-_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+_TEXT_ROLES = {"critic", "classify", "chair-judge", "completeness", "vision"}
+_REQUEST_SLOTS = threading.BoundedSemaphore(3)
+_PACE_LOCK = threading.Lock()
+_LAST_REQUEST_STARTED = 0.0
 _PROCESS_RUN_ID = new_id("run")
 
 # transport(url, body, key, timeout) -> (http_status, headers_lowercase, json_or_text)
@@ -90,60 +95,21 @@ def default_context(stage: str = "vlm", object_name: str | None = None) -> RunCo
 
 def image_part(path: Path) -> dict:
     path = Path(path)
-    mime = _MIME.get(path.suffix.lower(), "image/png")
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            mime = Image.MIME.get(image.format)
+            image.verify()
+    except Exception as exc:
+        raise ValueError(f"invalid image input {path.name}: {type(exc).__name__}") from None
+    if mime not in {"image/png", "image/jpeg", "image/webp"}:
+        raise ValueError(f"unsupported image format for {path.name}: {mime or 'unknown'}")
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"}}
-
-
-def _image_label(parts: list[str | Path], index: int, path: Path, image_number: int) -> str:
-    prior = next((str(value) for value in reversed(parts[:index]) if isinstance(value, str)), "")
-    match = re.search(r"IMAGE\s+\d+\s*[—:-]\s*([^\n]+)", prior, re.IGNORECASE)
-    if match:
-        return match.group(1).strip()
-    match = re.search(r"Montage\s+([^:\n]+):?", prior, re.IGNORECASE)
-    return match.group(1).strip() if match else f"Image {image_number}: {path.name}"
-
-
-def _labeled_contact_sheet(parts: list[str | Path], indexed_paths: list[tuple[int, Path]]) -> bytes:
-    """Pack ordered labeled images into one provider-compatible image attachment."""
-    from PIL import Image, ImageDraw
-
-    if len(indexed_paths) > 16:
-        raise ValueError("Qwen accepts one image attachment; at most 16 labeled images fit one contact sheet")
-    columns = min(3, math.ceil(math.sqrt(len(indexed_paths))))
-    rows = math.ceil(len(indexed_paths) / columns)
-    tile_width, image_height, label_height = 384, 264, 38
-    tile_height = image_height + label_height
-    canvas = Image.new("RGB", (columns * tile_width, rows * tile_height), (35, 38, 42))
-    draw = ImageDraw.Draw(canvas)
-    for number, (part_index, path) in enumerate(indexed_paths, 1):
-        x = ((number - 1) % columns) * tile_width
-        y = ((number - 1) // columns) * tile_height
-        label = _image_label(parts, part_index, path, number)
-        safe_label = label.encode("ascii", "replace").decode("ascii")[:54]
-        draw.rectangle((x, y, x + tile_width - 1, y + label_height - 1), fill=(235, 238, 242))
-        draw.text((x + 8, y + 11), safe_label, fill=(20, 24, 28))
-        with Image.open(path) as opened:
-            image = opened.convert("RGB")
-            image.thumbnail((tile_width - 16, image_height - 16), Image.Resampling.LANCZOS)
-            canvas.paste(image, (x + (tile_width - image.width) // 2,
-                                 y + label_height + (image_height - image.height) // 2))
-    output = io.BytesIO()
-    canvas.save(output, format="JPEG", quality=90)
-    return output.getvalue()
 
 
 def build_content(parts: Iterable[str | Path]) -> list[dict]:
     """Text and images in the given order, as OpenAI chat content blocks."""
     parts = list(parts)
-    indexed_paths = [(index, Path(value)) for index, value in enumerate(parts) if isinstance(value, Path)]
-    if len(indexed_paths) > 1:
-        # TUDA's Qwen endpoint rejects more than one image attachment per prompt. Keep every
-        # explicit text label and visually preserve order in one contact sheet.
-        content = [{"type": "text", "text": str(value)} for value in parts if not isinstance(value, Path)]
-        montage = _labeled_contact_sheet(parts, indexed_paths)
-        content.append({"type": "image_url", "image_url": {
-            "url": "data:image/jpeg;base64," + base64.b64encode(montage).decode()}})
-        return content
     content: list[dict] = []
     for p in parts:
         if isinstance(p, Path):
@@ -151,6 +117,47 @@ def build_content(parts: Iterable[str | Path]) -> list[dict]:
         else:
             content.append({"type": "text", "text": str(p)})
     return content
+
+
+def route_alias(role: str, image_count: int) -> str:
+    if image_count == 0:
+        return "coding" if role in _TEXT_ROLES else role
+    return "vision" if image_count == 1 else "vision-multi"
+
+
+def _retry_delay(headers: dict, retry_index: int, message: object = None) -> float:
+    value = (headers or {}).get("retry-after")
+    if value:
+        try:
+            delay = max(0.0, float(value))
+        except (TypeError, ValueError):
+            try:
+                retry_at = email.utils.parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
+                delay = max(0.0, (retry_at - dt.datetime.now(dt.timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                delay = 0.5 * (2 ** retry_index)
+    else:
+        delay = 0.5 * (2 ** retry_index)
+    if not value and message is not None:
+        match = re.search(r"retry\s+after\s+(\d+(?:\.\d+)?)\s*(?:seconds?|s)\b", str(message), re.IGNORECASE)
+        if match:
+            delay = max(delay, float(match.group(1)))
+    return delay if delay <= 120 else -1.0
+
+
+def _send_paced(transport: Transport, url: str, body: dict, key: str, timeout: float,
+                interval_s: float, sleep: Callable[[float], None]) -> tuple[int, dict, object]:
+    global _LAST_REQUEST_STARTED
+    with _REQUEST_SLOTS:
+        with _PACE_LOCK:
+            now = time.monotonic()
+            delay = max(0.0, interval_s - (now - _LAST_REQUEST_STARTED))
+            if delay:
+                sleep(delay)
+            _LAST_REQUEST_STARTED = time.monotonic()
+        return transport(url, body, key, timeout)
 
 
 def urllib_transport(url: str, body: dict, key: str, timeout: float) -> tuple[int, dict, object]:
@@ -172,16 +179,19 @@ def urllib_transport(url: str, body: dict, key: str, timeout: float) -> tuple[in
 def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, timeout: float = 180.0,
         max_tokens: int | None = None, temperature: float | None = None, json_object: bool = False,
         ctx: RunContext | None = None, log: RecordLog | None = None,
-        transport: Transport = urllib_transport) -> str:
+        transport: Transport = urllib_transport, max_retries: int = 2,
+        sleep: Callable[[float], None] = time.sleep, min_request_interval_s: float = 2.1) -> str:
     """Send one multimodal message to the gateway alias `role`; return the reply text."""
     base, key = settings()
     ctx = ctx or default_context()
     log = log or default_log()
+    parts = list(parts)
+    alias = route_alias(role, sum(isinstance(value, Path) for value in parts))
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": build_content(parts)})
-    body: dict = {"model": role, "messages": messages,
+    body: dict = {"model": alias, "messages": messages,
                   "metadata": {"run_id": ctx.run_id, "session_id": ctx.session_id, "stage": ctx.stage}}
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
@@ -190,43 +200,87 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
     if json_object:
         body["response_format"] = {"type": "json_object"}
 
-    started, t0 = utc_now(), time.monotonic()
     request_id = new_id("req")
-    try:
-        status, headers, data = transport(base + ENDPOINT, body, key, timeout)
-    except Exception as e:  # noqa: BLE001 - recorded, then re-raised as VLMError
-        _log(log, ctx, request_id, role, None, started, t0, "error", None, {}, None, f"{type(e).__name__}: {e}", {})
-        raise VLMError(redact(f"gateway request failed: {type(e).__name__}: {e}")) from None
-    if status != 200 or not isinstance(data, dict):
-        err = data.get("error", data) if isinstance(data, dict) else data
-        msg = err.get("message", err) if isinstance(err, dict) else err
-        _log(log, ctx, request_id, role, None, started, t0, "error", status, {}, None, f"HTTP {status}: {msg}", headers)
-        raise VLMError(redact(f"gateway HTTP {status}: {msg}"))
-    choice = (data.get("choices") or [{}])[0]
-    text = ((choice.get("message") or {}).get("content")) or ""
-    usage = data.get("usage") or {}
-    finish = choice.get("finish_reason")
-    if finish == "length" or not text.strip():
-        reason = f"empty reply (finish_reason={finish})"
-        _log(log, ctx, request_id, role, data.get("model"), started, t0, "error", status, usage,
-             data.get("provider"), reason, headers, response_id=data.get("id"))
-        raise VLMError(reason)
-    _log(log, ctx, request_id, role, data.get("model"), started, t0, "ok", status, usage, data.get("provider"),
-         None, headers, response_id=data.get("id"))
-    return text
+    retryable_statuses = {429, 502, 503, 504}
+    for attempt in range(1, max_retries + 2):
+        started, t0 = utc_now(), time.monotonic()
+        headers: dict = {}
+        try:
+            status, headers, data = _send_paced(transport, base + ENDPOINT, body, key, timeout,
+                                                min_request_interval_s, sleep)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            _log(log, ctx, request_id, role, alias, None, started, t0, "error", None, {}, None,
+                 message, {}, attempt=attempt)
+            if attempt <= max_retries:
+                sleep(0.5 * (2 ** (attempt - 1)))
+                continue
+            raise VLMError(redact(f"gateway request failed after {attempt} attempt(s): {message}")) from None
+        except Exception as exc:  # noqa: BLE001 - malformed transport failures are explicit
+            message = f"{type(exc).__name__}: {exc}"
+            _log(log, ctx, request_id, role, alias, None, started, t0, "error", None, {}, None,
+                 message, {}, attempt=attempt)
+            raise VLMError(redact(f"gateway request failed: {message}")) from None
+
+        if status != 200 or not isinstance(data, dict):
+            err = data.get("error", data) if isinstance(data, dict) else data
+            msg = err.get("message", err) if isinstance(err, dict) else err
+            _log(log, ctx, request_id, role, alias, None, started, t0, "error", status, {}, None,
+                 f"HTTP {status}: {msg}", headers, attempt=attempt)
+            if status in retryable_statuses and attempt <= max_retries:
+                delay = _retry_delay(headers, attempt - 1, msg)
+                if delay >= 0:
+                    sleep(delay)
+                    continue
+            raise VLMError(redact(f"gateway HTTP {status}: {msg}"))
+
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            reason = "malformed gateway response: missing choices[0]"
+            _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status,
+                 data.get("usage"), data.get("provider"), reason, headers, attempt=attempt,
+                 response_id=data.get("id"))
+            raise VLMError(reason)
+        choice = choices[0]
+        message = choice.get("message")
+        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+            reason = "malformed gateway response: choices[0].message.content must be text"
+            _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status,
+                 data.get("usage"), data.get("provider"), reason, headers, attempt=attempt,
+                 response_id=data.get("id"))
+            raise VLMError(reason)
+        text = message["content"]
+        usage = data.get("usage") or {}
+        finish = choice.get("finish_reason")
+        if finish == "length" or not text.strip():
+            reason = f"empty or truncated reply (finish_reason={finish})"
+            _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status, usage,
+                 data.get("provider"), reason, headers, attempt=attempt, response_id=data.get("id"))
+            raise VLMError(reason)
+        _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "ok", status, usage,
+             data.get("provider"), None, headers, attempt=attempt, response_id=data.get("id"))
+        return text
+    raise AssertionError("unreachable retry loop")
 
 
-def _log(log, ctx, request_id, role, model, started, t0, status, http_status, usage, provider, error, headers,
-         response_id=None):
+def _log(log, ctx, request_id, role, alias, model, started, t0, status, http_status, usage, provider, error, headers,
+         response_id=None, attempt=1):
     # LiteLLM may report the configured alias as `model`; resolve that fixed, no-fallback alias
     # to the selected provider model for request-level identity reporting.
     if model is None or model.lower() in MODEL_BY_ROLE:
-        model = MODEL_BY_ROLE.get((model or role).lower(), model or role)
+        model = MODEL_BY_ROLE.get((model or alias).lower(), model or alias)
     cost = usage.get("cost") if isinstance(usage, dict) else None
-    if isinstance(cost, (int, float)):
+    is_tuda = (provider or "").lower() == "tudagpt2" or model in MODEL_BY_ROLE.values()
+    if is_tuda:
+        # TUDA GPT is free under the explicitly configured student-access policy for this PoC.
+        cost, cost_status, cost_kind = 0.0, "known", "none"
+        pricing_source = "TUDA GPT student-access policy (user-configured)"
+    elif isinstance(cost, (int, float)):
         cost_status, cost_kind = "known", "billed"
+        pricing_source = "OpenRouter usage.cost passed through the gateway"
     else:
         cost_status, cost_kind, cost = "unknown", "none", None
+        pricing_source = None
     usage = usage if isinstance(usage, dict) else {}
     details_in = usage.get("prompt_tokens_details") or {}
     details_out = usage.get("completion_tokens_details") or {}
@@ -240,14 +294,14 @@ def _log(log, ctx, request_id, role, model, started, t0, status, http_status, us
     log.append(RequestRecord(
         schema=SCHEMA, run_id=ctx.run_id, session_id=ctx.session_id, stage=ctx.stage, role=role,
         scan_id=ctx.scan_id, object_name=ctx.object_name, request_id=request_id, attempt_id=new_id("att"),
-        attempt=1, is_fallback=fallbacks not in (None, "0"), alias=role, provider=provider,
+        attempt=attempt, is_fallback=fallbacks not in (None, "0"), alias=alias, provider=provider,
         model=model or role, endpoint="gateway:" + ENDPOINT, started_utc=started, finished_utc=utc_now(),
         duration_s=round(time.monotonic() - t0, 3), status=status, http_status=http_status,
         input_tokens=usage.get("prompt_tokens") if isinstance(usage, dict) else None,
         output_tokens=usage.get("completion_tokens") if isinstance(usage, dict) else None,
-        cached_tokens=details_in.get("cached_tokens"), image_tokens=details_out.get("image_tokens"),
+        cached_tokens=details_in.get("cached_tokens"), image_tokens=details_in.get("image_tokens"),
         images_generated=0, cost_usd=cost, cost_kind=cost_kind, cost_status=cost_status,
-        pricing_source="OpenRouter usage.cost passed through the gateway" if cost_status == "known" else None,
+        pricing_source=pricing_source,
         pricing_date=utc_now()[:10] if cost_status == "known" else None,
         error=redact(" | ".join(x for x in (error, note) if x)) if (error or note) else None,
         # The provider's generation id (OpenRouter `gen-...`) is what the gateway spend log stores

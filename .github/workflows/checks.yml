@@ -30,7 +30,7 @@ jobs:
       - name: Run PoC, gateway and pinned-upstream tests
         env:
           LITEREALITY_UPSTREAM_CHECKOUT: ${{ runner.temp }}/litereality-agent
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          LR_UPSTREAM_CHECKOUT: ${{ runner.temp }}/litereality-agent
         run: >-
           python -m pytest experiments/litereality-agent-poc/tests
           experiments/litereality-agent-poc/model_gateway/tests -q

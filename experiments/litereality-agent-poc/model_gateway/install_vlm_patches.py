@@ -23,6 +23,7 @@ request record (vlm_client.py). Refuses a checkout at another commit or one alre
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 from pathlib import Path
 
@@ -82,7 +83,7 @@ async def vision(images: list[str], prompt: str, *, json_mode: bool = False,
     parts: list = []
     for index, value in enumerate(images):
         path = Path(value).resolve()
-        if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
             raise FileNotFoundError(f"visual analysis image is missing or unsupported: {path}")
         label = labels[index] if labels and index < len(labels) else path.name
         parts.extend([f"IMAGE {index + 1} — {label}", path])
@@ -173,8 +174,9 @@ COMPLETENESS_ASK = f'''async def _ask(images: list[Path]) -> str:
 
 def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
     checkout = checkout.resolve()
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
     head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, env=git_env).stdout.strip()
     if head != PIN:
         raise RuntimeError(f"LiteReality-Agent checkout must be pinned at {PIN}; found {head}.")
     pkg = checkout / "src" / "litereality_agent"
@@ -196,6 +198,17 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
     paths = [*source_paths, shim_path]
     existing = [path.is_file() and MARKER in path.read_text(encoding="utf-8") for path in paths]
     if all(existing):
+        classifier_source = gateway_classifier.read_text(encoding="utf-8")
+        if "retries: int = 1," not in classifier_source:
+            old_retries = next((value for value in ("retries: int = 3,", "retries: int = 0,")
+                                if value in classifier_source), "retries: int = 3,")
+            classifier_source = _replace_once(classifier_source, gateway_classifier.name,
+                                              old_retries, "retries: int = 1,")
+            gateway_classifier.write_text(classifier_source, encoding="utf-8")
+        chair_source = files["judge"].read_text(encoding="utf-8")
+        if "cost_usd~" not in chair_source and "cost_usd≈" in chair_source:
+            chair_source = _replace_once(chair_source, files["judge"].name, "cost_usd≈", "cost_usd~")
+            files["judge"].write_text(chair_source, encoding="utf-8")
         return paths
     if any(existing):
         raise RuntimeError("Gateway VLM installation is partial; restore a clean pinned checkout.")
@@ -221,6 +234,7 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
                             '"""Hosted vision classifier routed through the LiteLLM gateway (issue #29).\n\nDerived from classify_claude.py by install_vlm_patches.py; only `_ask` differs. Was: runs on the\nlogged-in Claude CLI via ``claude_agent_sdk`` (read-only, one-shot).')
     gateway = _replace_function(gateway, "classify_claude.py", "def _model() -> str:", "\nasync def _ask(", "")
     gateway = _replace_function(gateway, "classify_claude.py", "async def _ask(", "def _parse(", CLASSIFY_ASK)
+    gateway = _replace_once(gateway, "classify_gateway.py", "retries: int = 3,", "retries: int = 1,")
     gateway = _replace_once(gateway, "classify_claude.py", "model: str | None = None,  # accepted for signature parity; ignored (model via HARNESS_MODEL)",
                             "model: str | None = None,  # accepted for signature parity; ignored (gateway alias `classify`)")
     gateway = _replace_once(gateway, "classify_claude.py", "api_key: str | None = None,  # unused — Claude runs via the logged-in CLI",
@@ -249,6 +263,10 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
     comp = files["completeness"].read_text(encoding="utf-8")
     comp = _replace_function(comp, "completeness_check.py", "async def _ask(", "def _parse(",
                              COMPLETENESS_ASK.replace("__GATEWAY_DIR__", repr(gw)))
+    comp = _replace_once(
+        comp, "completeness_check.py",
+        '        return {"pass": True, "missing": [], "notes": f"vlm error: {type(e).__name__}", "error": str(e)}',
+        '        raise RuntimeError(f"completeness visual analysis failed: {type(e).__name__}: {e}") from e  # ' + MARKER)
     out[files["completeness"]] = comp
     out[vision_path] = GATEWAY_VISION + "\n# " + MARKER + "\n"
 
@@ -282,6 +300,8 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
         raise RuntimeError("Pinned chair judge unavailable fallback changed")
     chairs = chairs.replace(old_unavailable,
                             'elif USE_JUDGE:\n        raise RuntimeError("Qwen chair judge is unavailable")  # ' + MARKER)
+    judge = _replace_once(judge, files["judge"].name, "cost_usd≈", "cost_usd~")
+    out[files["judge"]] = judge
     out[chairs_path] = chairs
 
     for path, text in out.items():

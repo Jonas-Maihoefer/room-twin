@@ -11,15 +11,17 @@ image client from the existing experiment `.env` and is never sent to LiteLLM.
 | Alias / workload | Provider model |
 |---|---|
 | `coding`, `author`, `materials`, `refine`, `procedural` agent sessions | `gwdg/deepseek-v4-flash-0731` |
-| `vision`, `classify`, `chair-judge`, `completeness`, direct visual critic calls | `hessian.ai/Qwen3.8-27B` |
+| `vision`, `vision-multi`, `classify`, `chair-judge`, `completeness`, direct visual critic calls | `gwdg/qwen3.5-397b-a17b` |
 | `reference-image` | `black-forest-labs/flux-3-image-klein` via OpenRouter Images API |
 
 Agent sessions use the coding model and call the explicit `analyze_images` tool for Qwen findings.
 Image bytes never enter the coding model history. The `Read` tool returns guidance for image paths;
-the visual tool applies the same `PathPolicy` roots and returns only text to DeepSeek. When a VLM
-request contains multiple images, the client preserves their labels and order in one contact sheet;
-the live TUDA endpoint rejected multiple image attachments in one request. No provider or model
-fallbacks are configured.
+the visual tool applies the same `PathPolicy` roots and returns only text to DeepSeek. Image count
+selects the `vision` alias for one image and `vision-multi` for two or more images. Both aliases
+target Qwen3.5-397B. Each source image is attached individually, with its original ordering, label,
+MIME type, and resolution. A live test returned distinct descriptions for the supplied Room Twin
+scan and FLUX table reference. A 4,096-token output cap truncated that response; both vision aliases
+therefore allow 8,192 output tokens. No provider or model fallbacks are configured.
 
 ## Setup
 
@@ -39,14 +41,17 @@ py -3.12 ..\model_gateway\gateway_admin.py update-limits --env ..\.env
 py -3.12 ..\model_gateway\gateway_admin.py models --env ..\.env
 ```
 
-`create-key` stores a scoped virtual key in the ignored `model_gateway/.env.client`. Defaults are a
-$2 budget, 30 requests per minute, 50,000 tokens per minute and four concurrent requests. Use
-`update-limits` to apply the request/token/concurrency limits to an existing scoped key. The live
-TUDA responses included token usage but no price, and LiteLLM recorded `$0.00`; that spend value is
-unknown cost, so the dollar budget is not an effective TUDA cost cap. The request, token and
-concurrency limits provide the enforced usage bounds. OpenRouter image generation retains its
-separate $2 estimate budget. Model requests use bounded gateway retries; the LangChain client has
-retries disabled to avoid multiplying attempts.
+`create-key` stores a scoped virtual key in the ignored `model_gateway/.env.client`. Defaults are no
+monetary budget, 30 requests per minute, 50,000 tokens per minute and four concurrent requests.
+`update-limits` also migrates an existing key: it adds `vision-multi`, removes the obsolete TUDA
+dollar cap, and reapplies request/token/concurrency limits. The no-budget policy is specific to
+student access through TUDA GPT. OpenRouter image generation retains its separate $2 estimate
+budget. The gateway has retries disabled; transient response retries are bounded in the VLM client
+so retries are recorded and are not multiplied by LiteLLM or the upstream classifier. The client
+paces starts at 2.1 seconds to stay under the 30 RPM scoped-key limit and allows at most three in-flight requests. TUDA reported a 3,000
+requests/hour account cap during live checks; therefore a shared-account hourly 429 can still stop
+a run even when the local key's 30 RPM and four-concurrent limits are respected. The client honors
+`Retry-After` and the provider's retry-delay message, then fails clearly when bounded retries end.
 
 Install the pinned upstream and project integrations from the repository root:
 
@@ -87,5 +92,10 @@ git diff --check
 
 Live capability checks require the local gateway, the scoped virtual key, the existing provider
 keys, and an actual Room Twin scan image. Do not copy provider keys into `.env.client` or pass them
-on command lines. Request records are written to `~/litereality-out/request_records.jsonl`; model
-cost remains unknown when the gateway does not return a cost field.
+on command lines. Request records are written to `~/litereality-out/request_records.jsonl`; input
+and output token usage are recorded. TUDA requests are recorded at known $0 under the explicitly
+configured student-access policy, even if LiteLLM omits its cost field. OpenRouter generation costs
+come from gateway usage and continue to be checked against the existing local image budget. That
+estimate and reservation are process-local; for the controlled PoC, configure a provider-side
+OpenRouter spending cap as protection across processes and restarts. A provider-side cap was not
+verified as part of this integration work.
