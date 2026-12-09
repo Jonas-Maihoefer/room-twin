@@ -1,0 +1,147 @@
+{
+  "run_utc": "2026-12-09T14:04:48.330831+00:00",
+  "image": "backend\\testdata\\test_frames\\frame_0100.jpg",
+  "results": [
+    {
+      "case": "text",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-09T14:04:14.369367+00:00",
+      "seconds": 3.28,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "ad60cad607885d3fa1da4a68478570f2f598d121fd89df322daebfa408f1b086",
+      "gateway_call_id": "83d82081-899d-436c-a02e-dab5328695f6",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": null,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 70,
+        "prompt_tokens": 65,
+        "total_tokens": 135,
+        "completion_tokens_details": {
+          "reasoning_tokens": 33
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        }
+      },
+      "content": "\n\nA digital twin of a room is a virtual, data-connected replica that mirrors the room\u2019s layout, assets, conditions, and behavior for monitoring, simulation, and optimization.",
+      "tool_calls": [],
+      "pass": true
+    },
+    {
+      "case": "tool",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-09T14:04:21.655856+00:00",
+      "seconds": 4.28,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "ad60cad607885d3fa1da4a68478570f2f598d121fd89df322daebfa408f1b086",
+      "gateway_call_id": "d44bd239-a4a8-447e-ba51-9ac37c11883d",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": null,
+      "finish_reason": "tool_calls",
+      "usage": {
+        "completion_tokens": 128,
+        "prompt_tokens": 388,
+        "total_tokens": 516,
+        "completion_tokens_details": {
+          "reasoning_tokens": 54
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        }
+      },
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "set_object_dimensions",
+          "arguments": "{\"name\": \"desk\", \"width_m\": 1.4, \"depth_m\": 0.7, \"height_m\": 0.75}"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "case": "vision-classify",
+      "alias": "classify",
+      "status": 200,
+      "started_utc": "2026-12-09T14:04:29.938715+00:00",
+      "seconds": 6.84,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "7d7094d825e3407554e9626662cdfa4bf5d9c19bb70ac5b6b8f40fbbee7a9f35",
+      "gateway_call_id": "0b3a7db8-851c-4753-90ed-4d3f261b128f",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "classify",
+      "provider": null,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 272,
+        "prompt_tokens": 2788,
+        "total_tokens": 3060,
+        "completion_tokens_details": {
+          "reasoning_tokens": 249
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        }
+      },
+      "content": "\n\n{\"objects\": [{\"category\": \"cabinet\", \"confidence\": 0.82}]}",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "cabinet",
+            "confidence": 0.82
+          }
+        ]
+      },
+      "pass": true
+    },
+    {
+      "case": "vision-author",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-09T14:04:40.789488+00:00",
+      "seconds": 3.53,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "825183f56b18aa37251037b4045a272a860baa7b9b7091c6ecbf66df3e9fd1f1",
+      "gateway_call_id": "268c454c-dec5-477d-9cbe-39a67c9a228c",
+      "attempted_fallbacks": "1",
+      "attempted_retries": "0",
+      "model": "hessian.ai/Mistral-Medium-3.5-128B",
+      "provider": null,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 49,
+        "prompt_tokens": 2403,
+        "total_tokens": 2452
+      },
+      "content": "```json\n{\n  \"objects\": [\n    {\"category\": \"stove\", \"confidence\": 0.9},\n    {\"category\": \"cabinet\", \"confidence\": 0.8}\n  ]\n}\n```",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "stove",
+            "confidence": 0.9
+          },
+          {
+            "category": "cabinet",
+            "confidence": 0.8
+          }
+        ]
+      },
+      "pass": true
+    }
+  ]
+}

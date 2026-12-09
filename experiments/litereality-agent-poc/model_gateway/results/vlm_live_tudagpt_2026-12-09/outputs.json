@@ -1,0 +1,34 @@
+{
+  "classify_Table0": {
+    "route": "procedural",
+    "complexity": "low",
+    "is_organic": false,
+    "primitive_buildable": true,
+    "reason": "The table is composed entirely of flat, rectangular slabs and straight box legs with no curves or organic detail, making it ideal for primitive construction.",
+    "primitive_plan": "Build a top box (1.40 x 0.05 x 0.70 m), an apron frame from four thin boxes just below the top, and four rectangular box legs at the corners, all sharing a wood-grain PBR material."
+  },
+  "classify_Refrigerator0": {
+    "route": "procedural",
+    "complexity": "low",
+    "is_organic": false,
+    "primitive_buildable": true,
+    "reason": "The refrigerator is a simple, regular box-like appliance with a flat door, a vertical handle, and a base grille, all easily built from primitives.",
+    "primitive_plan": "Main body as a single box (0.60 x 1.45 x 0.65 m); front door as a thin box slab slightly proud of the body edge; vertical handle as a slim box or rounded bar on the right; base grille as a recessed thin box at the bottom; four small feet as tiny boxes/cylinders."
+  },
+  "chair_judge": [
+    {
+      "members": [
+        "Chair0",
+        "Chair1"
+      ],
+      "signature": {
+        "frame_material": "wood",
+        "armrests": "none",
+        "seat_color": "bare wood (no upholstery)",
+        "base": "four-leg"
+      },
+      "confidence": "medium",
+      "notes": "Both are bare-wood four-leg stools/benches with a lower stretcher and no arms; black object on Chair1 is a prop bag, not seat upholstery."
+    }
+  ]
+}

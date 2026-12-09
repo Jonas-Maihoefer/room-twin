@@ -1,0 +1,131 @@
+{
+  "run_utc": "2026-12-09T14:26:51.076808+00:00",
+  "image": "backend\\testdata\\test_frames\\frame_0100.jpg",
+  "results": [
+    {
+      "case": "text",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-09T14:26:30.355133+00:00",
+      "seconds": 0.69,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "43a83a36cb1cd4250ac2e2ffcbd94aacda30c835566e65e55a7eae38e0a885b7",
+      "gateway_call_id": "f526db83-187d-4677-902b-27411c174e00",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": null,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 36,
+        "prompt_tokens": 28,
+        "total_tokens": 64
+      },
+      "content": "A digital twin of a room is a virtual, real-time, dynamic replica that mirrors its physical counterpart's structure, systems, and behavior for simulation, analysis, and optimization.",
+      "tool_calls": [],
+      "pass": true
+    },
+    {
+      "case": "tool",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-09T14:26:35.049567+00:00",
+      "seconds": 0.56,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "43a83a36cb1cd4250ac2e2ffcbd94aacda30c835566e65e55a7eae38e0a885b7",
+      "gateway_call_id": "53554b93-baca-4b61-8464-53bfe6eb29e5",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": null,
+      "finish_reason": "tool_calls",
+      "usage": {
+        "completion_tokens": 42,
+        "prompt_tokens": 158,
+        "total_tokens": 200
+      },
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "set_object_dimensions",
+          "arguments": "{\"name\": \"desk\", \"width_m\": 1.4, \"depth_m\": 0.7, \"height_m\": 0.75}"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "case": "vision-classify",
+      "alias": "classify",
+      "status": 200,
+      "started_utc": "2026-12-09T14:26:39.612493+00:00",
+      "seconds": 2.94,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "5c998b22c11978530f7ac80dc664580c91e6b83591c0c5f1c15119707d4b28ff",
+      "gateway_call_id": "db702ff1-b670-43d8-bcc2-feefd1eb46d3",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "classify",
+      "provider": null,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 64,
+        "prompt_tokens": 2403,
+        "total_tokens": 2467
+      },
+      "content": "```json\n{\n  \"objects\": [\n    {\"category\": \"stove\", \"confidence\": 0.9},\n    {\"category\": \"oven\", \"confidence\": 0.9},\n    {\"category\": \"shelf\", \"confidence\": 0.8}\n  ]\n}\n```",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "stove",
+            "confidence": 0.9
+          },
+          {
+            "category": "oven",
+            "confidence": 0.9
+          },
+          {
+            "category": "shelf",
+            "confidence": 0.8
+          }
+        ]
+      },
+      "pass": true
+    },
+    {
+      "case": "vision-author",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-09T14:26:46.551038+00:00",
+      "seconds": 0.53,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "43a83a36cb1cd4250ac2e2ffcbd94aacda30c835566e65e55a7eae38e0a885b7",
+      "gateway_call_id": "ac3666b4-16b5-4966-b164-8737743ec2fe",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": null,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 49,
+        "prompt_tokens": 2403,
+        "total_tokens": 2452
+      },
+      "content": "```json\n{\n  \"objects\": [\n    {\"category\": \"stove\", \"confidence\": 0.9},\n    {\"category\": \"cabinet\", \"confidence\": 0.8}\n  ]\n}\n```",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "stove",
+            "confidence": 0.9
+          },
+          {
+            "category": "cabinet",
+            "confidence": 0.8
+          }
+        ]
+      },
+      "pass": true
+    }
+  ]
+}

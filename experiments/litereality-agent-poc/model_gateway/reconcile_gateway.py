@@ -88,7 +88,9 @@ def main() -> int:
     ap.add_argument("records", type=Path)
     ap.add_argument("--run", default=None, help="only records of this run_id")
     ap.add_argument("--out", type=Path, default=None)
-    ap.add_argument("--apply", action="store_true", help="write resolved_model back into the records file")
+    ap.add_argument("--apply", action="store_true",
+                    help="write resolved_model back into the records file; a record with unknown cost also gets "
+                         "the gateway spend as an estimate (providers like TUDaGPT send no cost)")
     args = ap.parse_args()
 
     records = [json.loads(x) for x in args.records.read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -124,11 +126,18 @@ def main() -> int:
         print(f"  {i['role']:12s} found={i['found']} model={i.get('resolved_model')} agree={i.get('agree')} "
               f"cost rec={i.get('record_cost_usd')} gw={i.get('gateway_spend_usd')}")
     if args.apply:
-        resolved = {i["request_id"]: i.get("resolved_model") for i in report["items"] if i.get("resolved_model")}
+        by_req = {i["request_id"]: i for i in report["items"] if i.get("found")}
         all_lines = [json.loads(x) for x in args.records.read_text(encoding="utf-8").splitlines() if x.strip()]
         for r in all_lines:
-            if r.get("request_id") in resolved:
-                r["resolved_model"] = resolved[r["request_id"]]
+            i = by_req.get(r.get("request_id"))
+            if not i:
+                continue
+            r["resolved_model"] = i.get("resolved_model")
+            if r.get("cost_status") == "unknown" and i.get("gateway_spend_usd") is not None:
+                # The provider sent no cost; the gateway priced the request from its own price table.
+                r.update(cost_usd=float(i["gateway_spend_usd"]), cost_status="known", cost_kind="estimated",
+                         pricing_source="gateway spend log (litellm_config.yaml price table)",
+                         pricing_date=report["generated_utc"][:10])
         args.records.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in all_lines), encoding="utf-8")
     return 0 if report["unmatched_records"] == 0 and report["all_matched_agree"] else 1
 

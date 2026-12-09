@@ -1,0 +1,122 @@
+{
+  "records": 4,
+  "matched": 4,
+  "unmatched_records": 0,
+  "all_matched_agree": true,
+  "record_cost_known_usd": 0.0,
+  "gateway_spend_usd": 0.0,
+  "items": [
+    {
+      "request_id": "req_eab0f836165c437d",
+      "role": "classify",
+      "call_id": "chatcmpl-9b214801e2a275fb",
+      "found": true,
+      "resolved_model": "openai/hessian.ai/Qwen3.8-27B",
+      "model_group": "classify",
+      "record_cost_usd": 0.0,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": true
+      },
+      "agree": true
+    },
+    {
+      "request_id": "req_acbb08d12eea40b2",
+      "role": "classify",
+      "call_id": "chatcmpl-b50ac05a65c52a17",
+      "found": true,
+      "resolved_model": "openai/hessian.ai/Qwen3.8-27B",
+      "model_group": "classify",
+      "record_cost_usd": 0.0,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": true
+      },
+      "agree": true
+    },
+    {
+      "request_id": "req_bf916f4c56c34bd9",
+      "role": "chair-judge",
+      "call_id": "chatcmpl-a4549a75d12ea6bc",
+      "found": true,
+      "resolved_model": "openai/hessian.ai/Qwen3.8-27B",
+      "model_group": "chair-judge",
+      "record_cost_usd": null,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": null
+      },
+      "agree": true
+    },
+    {
+      "request_id": "req_604edc305e4b4fc4",
+      "role": "completeness",
+      "call_id": "chatcmpl-9c2e029a29fd49ba",
+      "found": true,
+      "resolved_model": "openai/hessian.ai/Ministral-3-14B-Instruct-2512",
+      "model_group": "tu/ministral-3-14b",
+      "record_cost_usd": null,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": null
+      },
+      "agree": true
+    }
+  ],
+  "gateway_rows_not_in_records": [
+    {
+      "request_id": "chatcmpl-af253388721c29a2",
+      "model_group": "tu/qwen3.8-27b",
+      "model": "openai/hessian.ai/Qwen3.8-27B",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-09T14:05:08.392000Z"
+    },
+    {
+      "request_id": "chatcmpl-a1a4e3defc9595a1",
+      "model_group": "tu/mistral-medium-3.5",
+      "model": "openai/hessian.ai/Mistral-Medium-3.5-128B",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-09T14:04:41.128000Z"
+    },
+    {
+      "request_id": "chatcmpl-9c58130491ff2fc5",
+      "model_group": "classify",
+      "model": "openai/hessian.ai/Qwen3.8-27B",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-09T14:04:29.949000Z"
+    },
+    {
+      "request_id": "chatcmpl-af08541ad61a807d",
+      "model_group": "author",
+      "model": "openai/hessian.ai/Qwen3.8-27B",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-09T14:04:21.673000Z"
+    },
+    {
+      "request_id": "chatcmpl-a8b461a140fe937a",
+      "model_group": "author",
+      "model": "openai/hessian.ai/Qwen3.8-27B",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-09T14:04:14.542000Z"
+    }
+  ],
+  "generated_utc": "2026-12-09T14:06:52.096114+00:00",
+  "run_id": "issue29-vlm-tudagpt-20261209T140557Z"
+}

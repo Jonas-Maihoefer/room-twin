@@ -14,8 +14,10 @@ gateway. **Open:** routing the image stage through the gateway itself, and relia
 (the free alternatives were rate-limited upstream). Model choices are provisional; final
 selection belongs to #18.
 
-Budget policy for now: text/VLM roles **free OpenRouter models only, 0 EUR**; reference images on a
-separate OpenRouter key capped by OpenRouter (1 USD, weekly reset). Spent so far: 0.138 USD on images.
+Provider (since 2026-12-09): **TUDaGPT**, the TU Darmstadt AI service, for all eight roles; needs the
+TU network or the TU VPN (Cisco Secure Client) on the machine running the gateway. No charge to users.
+Reference images: separate stage (OpenRouter key with a 1 USD cap; Pollinations and a local model are
+being evaluated). The OpenRouter text setup of 2026-12-01 is in Git history.
 
 ## Files
 
@@ -321,3 +323,40 @@ likely rate-limited too. Cheapest paid vision+tool models as possible fallbacks 
 3000 input / 200 output tokens): `qwen/qwen3.7-flash` (0.03/0.13 USD per M tokens),
 `z-ai/glm-5.3-flash` (0.036/0.081), `deepseek/deepseek-v4.1-flash-1017` (0.02/0.20). Final
 selection belongs to #18.
+
+## Switch to TUDaGPT (2026-12-09)
+
+All role aliases now route to TUDaGPT (`https://tudagpt2.hrz.tu-darmstadt.de/api`, Open WebUI,
+OpenAI-compatible) with `TUDAGPT_API_KEY`. Default for all eight roles:
+**`hessian.ai/Mistral-Medium-3.5-128B`**, fallbacks `hessian.ai/Ministral-3-14B-Instruct-2512`, then
+`gwdg/glm-5.3-flash` (second operator). TUDaGPT sends token counts but no cost; the gateway prices
+these models at 0, and `reconcile_gateway.py --apply` writes that 0 into the records as
+`cost_kind: estimated` (source: gateway price table), never as a billed cost.
+
+Verified on 2026-12-09 (TU VPN connected; the gateway container reaches TUDaGPT through it):
+- Smoke test through the gateway, 4/4 pass with the final defaults (`results/smoke_tudagpt_2026-12-09_final.json`):
+  text, tool call with correct arguments, image JSON for `classify` and `author` (stove, cabinet).
+- Patched upstream paths live (`results/vlm_live_tudagpt_2026-12-09/`, run on the earlier Qwen default):
+  classify table/fridge -> procedural; chair-judge grouped two views of one stool; completeness
+  failed the fridge render that lacks the microwave (`missing: microwave on top`). Reconciliation
+  4/4 matched the spend log; one completeness call was answered by the Ministral fallback.
+- Offline tests: 34 passed.
+
+Findings:
+- `hessian.ai/Qwen3.8-27B` intermittently rejects images with HTTP 400 "At most 0 image(s) may be
+  provided in one prompt" (7 of 11 benchmark trials): some of the TU's Qwen backends have no image
+  input. Not used as a default.
+- `hessian.ai/Ministral-3-14B` answered every request but, on the real kitchen photo, listed objects
+  that are not there (lamp, TV, desk, office chair). Kept only as a fallback.
+- gwdg models hit a shared TU-wide hourly limit ("3000 of 3000") and were slow (glm-5.3-flash up to
+  95 s, gwdg Qwen up to 183 s).
+- The gateway spend log is written with a delay of some seconds: run the reconciliation a minute
+  after the calls, otherwise recent requests show as not found.
+- TUDaGPT seems to cache identical requests (repeat calls returned in 0.1 s with identical usage).
+
+**Not tested yet** (benchmark stopped at 50 of 55 trials, `results/role_bench_tudagpt_2026-12-09_partial/`):
+- answer **quality** of all five TU candidates on the fixed benchmark cases (only availability was recorded);
+- `tu/qwen3.8-27b-gwdg`: 5 of 11 cases not run;
+- the upstream paths and the reconciliation with the **final** Mistral-Medium default (they ran on Qwen);
+- `hessian.ai/gemma-4-31B-it` (no answer within 120 s in the probe) and the gwdg models that were
+  rate-limited in the probe (`qwen3.6-35b-a3b`, `qwen3.5-397b-a17b`, `qwen3-omni-30b`, `deepseek-v4.1-flash`).

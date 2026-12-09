@@ -17,6 +17,14 @@
 # So the defaults are on hessian.ai and a gwdg model is the last fallback (second operator).
 # gwdg/glm-5.3 has no image input (400 "not a multimodal model") and is not used here.
 #
+# Benchmark 2026-12-09 (results/role_bench_tudagpt_2026-12-09): hessian.ai/Qwen3.8-27B failed 7 of
+# 11 image requests with HTTP 400 "At most 0 image(s) may be provided in one prompt": some of the
+# TU's Qwen backends accept no images, so image support depends on which one answers. Ministral-3-14B
+# and Mistral-Medium-3.5 answered all 11 (HTTP 200; answer quality not scored, the run was stopped).
+# Smoke test afterwards: Ministral listed objects that are not in the photo (lamp, TV, desk), while
+# Mistral-Medium-3.5 named the visible ones (stove, cabinet). Default for all roles: Mistral-Medium-3.5;
+# Ministral and gwdg/glm-5.3-flash are fallbacks; Qwen stays a candidate only.
+#
 # Cost: TUDaGPT does not bill its users and publishes no price, and its responses carry no
 # cost. The prices below are 0 so the gateway spend log records 0; request records mark this as
 # "estimated" with the gateway price table as source, not as a billed provider cost.
@@ -56,7 +64,7 @@ model_list:
   - model_name: classify
     litellm_params: &vision_default
       <<: *tu
-      model: openai/hessian.ai/Qwen3.8-27B
+      model: openai/hessian.ai/Mistral-Medium-3.5-128B
       timeout: 60
       max_retries: 1
       max_tokens: 1024
@@ -83,7 +91,7 @@ model_list:
   - model_name: author
     litellm_params: &agent_default
       <<: *tu
-      model: openai/hessian.ai/Qwen3.8-27B
+      model: openai/hessian.ai/Mistral-Medium-3.5-128B
       timeout: 180
       max_retries: 1
       max_tokens: 8192
@@ -106,10 +114,10 @@ router_settings:
     - chair-judge: [tu/ministral-3-14b, tu/glm-5.3-flash]
     - completeness: [tu/ministral-3-14b, tu/glm-5.3-flash]
     - critic: [tu/ministral-3-14b, tu/glm-5.3-flash]
-    - author: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
-    - materials: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
-    - refine: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
-    - procedural: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
+    - author: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - materials: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - refine: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - procedural: [tu/ministral-3-14b, tu/glm-5.3-flash]
   max_fallbacks: 2
 
 litellm_settings:

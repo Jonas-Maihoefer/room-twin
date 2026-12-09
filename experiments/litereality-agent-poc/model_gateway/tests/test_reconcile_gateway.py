@@ -49,3 +49,19 @@ def test_missing_rows_and_extra_rows_are_listed():
 def test_non_gateway_records_are_ignored():
     r = reconcile([rec("r1", "gen-1", endpoint="openrouter:/api/v1/images")], [row("gen-1")])
     assert r["records"] == 0
+
+
+def test_apply_fills_unknown_cost_from_gateway_as_estimate(tmp_path, monkeypatch):
+    import json
+    import reconcile_gateway as rg
+    path = tmp_path / "r.jsonl"
+    recs = [{**rec("r1", "chatcmpl-1", cost=None), "cost_status": "unknown", "run_id": "x",
+             "started_utc": "2026-12-09T14:00:00+00:00", "finished_utc": "2026-12-09T14:00:05+00:00"}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    monkeypatch.setattr(rg, "read_env", lambda p: {"LITELLM_MASTER_KEY": "sk-master-test"})
+    monkeypatch.setattr(rg, "spend_logs", lambda *a, **k: [{**row("chatcmpl-1", spend=0.0), "startTime": "2026-12-09T14:00:01Z"}])
+    monkeypatch.setattr(sys, "argv", ["reconcile_gateway.py", str(path), "--apply"])
+    assert rg.main() == 0
+    out = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert out["cost_status"] == "known" and out["cost_kind"] == "estimated" and out["cost_usd"] == 0.0
+    assert out["resolved_model"] and "price table" in out["pricing_source"]
