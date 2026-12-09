@@ -1,0 +1,45 @@
+# Local LiteLLM gateway for issue #29 (PoC D).
+# Start from this directory: docker compose --env-file ../.env up -d
+# Both images are pinned by tag AND digest, so a re-pull cannot change them silently.
+# The gateway listens on 127.0.0.1 only; nothing is reachable from the network.
+
+name: litereality-model-gateway
+
+services:
+  db:
+    # postgres 17.7-alpine, digest checked 2026-12-01
+    image: postgres:17.7-alpine@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - gateway-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  litellm:
+    # LiteLLM proxy v1.108.21 (release 2026-11-28), image with Postgres support, digest checked 2026-12-01
+    image: ghcr.io/berriai/litellm-database:v1.108.21@sha256:416d3a6b9adfb69002e9a4f9fc5a4eb4c77fd8fba4809f38256ea589c85eaac7
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      # Provider key: only the gateway sees it. The pipeline gets a scoped virtual key.
+      TUDAGPT2_API_KEY: ${TUDAGPT2_API_KEY:?set TUDAGPT2_API_KEY in ../.env}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@db:5432/litellm
+      STORE_MODEL_IN_DB: "False" # models come only from litellm_config.yaml
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:4000:4000"
+    restart: unless-stopped
+
+volumes:
+  gateway-db:

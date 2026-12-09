@@ -1,0 +1,63 @@
+# Single-provider TUDA GPT gateway for the LiteReality PoC.
+# No model fallbacks: failed requests surface to the pipeline.
+
+model_list:
+  - model_name: coding
+    litellm_params: &coding
+      model: openai/gwdg/deepseek-v4-flash-0731
+      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
+      api_key: os.environ/TUDAGPT2_API_KEY
+      timeout: 180
+      max_retries: 0
+      max_tokens: 8192
+  - model_name: vision
+    litellm_params: &vision
+      model: openai/gwdg/qwen3.5-397b-a17b
+      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
+      api_key: os.environ/TUDAGPT2_API_KEY
+      timeout: 240
+      max_retries: 0
+      max_tokens: 8192
+  - model_name: vision-multi
+    litellm_params:
+      model: openai/gwdg/qwen3.5-397b-a17b
+      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
+      api_key: os.environ/TUDAGPT2_API_KEY
+      timeout: 240
+      max_retries: 0
+      max_tokens: 8192
+
+  # Stable upstream role aliases. Agent sessions use coding; direct visual calls use vision.
+  - model_name: author
+    litellm_params: *coding
+  - model_name: materials
+    litellm_params: *coding
+  - model_name: refine
+    litellm_params: *coding
+  - model_name: procedural
+    litellm_params: *coding
+  - model_name: critic
+    litellm_params: *vision
+  - model_name: classify
+    litellm_params: *vision
+  - model_name: chair-judge
+    litellm_params: *vision
+  - model_name: completeness
+    litellm_params: *vision
+
+router_settings:
+  # Retries live in one layer only. The client/upstream owns the bounded retry policy.
+  num_retries: 0
+  retry_after: true
+  allowed_fails: 3
+  cooldown_time: 30
+  routing_strategy: simple-shuffle
+
+litellm_settings:
+  turn_off_message_logging: true
+  drop_params: false
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  store_prompts_in_spend_logs: false

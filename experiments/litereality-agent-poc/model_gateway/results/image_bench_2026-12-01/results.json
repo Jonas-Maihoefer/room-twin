@@ -1,0 +1,286 @@
+{
+  "note": "Merged from three invocations on 2026-12-01. Prices: OpenRouter usage.cost per response. One earlier attempt via the gateway chat endpoint returned 404 (image-only model) and was not billed.",
+  "spent_usd": 0.129,
+  "budget_usd": 1.0,
+  "results": [
+    {
+      "model": "tencent/hy-image-v3.5-preview",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:25:34.441265+00:00",
+      "status": 200,
+      "seconds": 22.1,
+      "usage": {
+        "prompt_tokens": 862,
+        "completion_tokens": 15000,
+        "total_tokens": 15862,
+        "cost": 0.024,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 15000
+        }
+      },
+      "cost_usd": 0.024,
+      "image_count": 1,
+      "media_type": "image/png",
+      "object": "Table0",
+      "category": "table",
+      "output_file": "Table0_hy-image-v3.5-preview.png",
+      "output_size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "model": "tencent/hy-image-v3.5-preview",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:26:09.687258+00:00",
+      "status": 200,
+      "seconds": 16.9,
+      "usage": {
+        "prompt_tokens": 750,
+        "completion_tokens": 15000,
+        "total_tokens": 15750,
+        "cost": 0.024,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 15000
+        }
+      },
+      "cost_usd": 0.024,
+      "image_count": 1,
+      "media_type": "image/png",
+      "object": "Refrigerator0",
+      "category": "refrigerator",
+      "output_file": "Refrigerator0_hy-image-v3.5-preview.png",
+      "output_size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "model": "tencent/hy-image-v3.5-preview",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:26:29.664034+00:00",
+      "status": 200,
+      "seconds": 18.6,
+      "usage": {
+        "prompt_tokens": 794,
+        "completion_tokens": 15000,
+        "total_tokens": 15794,
+        "cost": 0.024,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 15000
+        }
+      },
+      "cost_usd": 0.024,
+      "image_count": 1,
+      "media_type": "image/png",
+      "object": "Stool0",
+      "category": "stool",
+      "output_file": "Stool0_hy-image-v3.5-preview.png",
+      "output_size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "model": "black-forest-labs/flux-3-image-klein",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:26:52.413336+00:00",
+      "status": 200,
+      "seconds": 9.7,
+      "usage": {
+        "prompt_tokens": 862,
+        "completion_tokens": 4175,
+        "total_tokens": 5037,
+        "cost": 0.009,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 4175
+        }
+      },
+      "cost_usd": 0.009,
+      "image_count": 1,
+      "media_type": "image/jpeg",
+      "object": "Table0",
+      "category": "table",
+      "output_file": "Table0_flux-3-image-klein.png",
+      "output_size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "model": "black-forest-labs/flux-3-image-klein",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:27:05.165561+00:00",
+      "status": 200,
+      "seconds": 8.8,
+      "usage": {
+        "prompt_tokens": 750,
+        "completion_tokens": 4175,
+        "total_tokens": 4925,
+        "cost": 0.009,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 4175
+        }
+      },
+      "cost_usd": 0.009,
+      "image_count": 1,
+      "media_type": "image/jpeg",
+      "object": "Refrigerator0",
+      "category": "refrigerator",
+      "output_file": "Refrigerator0_flux-3-image-klein.png",
+      "output_size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "model": "black-forest-labs/flux-3-image-klein",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:27:17.012618+00:00",
+      "status": 200,
+      "seconds": 10.2,
+      "usage": {
+        "prompt_tokens": 794,
+        "completion_tokens": 4175,
+        "total_tokens": 4969,
+        "cost": 0.009,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 4175
+        }
+      },
+      "cost_usd": 0.009,
+      "image_count": 1,
+      "media_type": "image/jpeg",
+      "object": "Stool0",
+      "category": "stool",
+      "output_file": "Stool0_flux-3-image-klein.png",
+      "output_size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "model": "meta/muse-image",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:27:30.237451+00:00",
+      "status": 200,
+      "seconds": 14.8,
+      "usage": {
+        "prompt_tokens": 862,
+        "completion_tokens": 867,
+        "total_tokens": 1729,
+        "cost": 0.01,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 867
+        }
+      },
+      "cost_usd": 0.01,
+      "image_count": 1,
+      "media_type": "image/webp",
+      "object": "Table0",
+      "category": "table",
+      "output_file": "Table0_muse-image.png",
+      "output_size": [
+        1600,
+        1600
+      ]
+    },
+    {
+      "model": "meta/muse-image",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:27:48.253262+00:00",
+      "status": 200,
+      "seconds": 21.6,
+      "usage": {
+        "prompt_tokens": 750,
+        "completion_tokens": 1488,
+        "total_tokens": 2238,
+        "cost": 0.01,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 1488
+        }
+      },
+      "cost_usd": 0.01,
+      "image_count": 1,
+      "media_type": "image/webp",
+      "object": "Refrigerator0",
+      "category": "refrigerator",
+      "output_file": "Refrigerator0_muse-image.png",
+      "output_size": [
+        1600,
+        1600
+      ]
+    },
+    {
+      "model": "meta/muse-image",
+      "endpoint": "openrouter /api/v1/images",
+      "started_utc": "2026-12-01T17:28:12.962586+00:00",
+      "status": 200,
+      "seconds": 14.0,
+      "usage": {
+        "prompt_tokens": 794,
+        "completion_tokens": 917,
+        "total_tokens": 1711,
+        "cost": 0.01,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 917
+        }
+      },
+      "cost_usd": 0.01,
+      "image_count": 1,
+      "media_type": "image/webp",
+      "object": "Stool0",
+      "category": "stool",
+      "output_file": "Stool0_muse-image.png",
+      "output_size": [
+        1600,
+        1600
+      ]
+    }
+  ]
+}

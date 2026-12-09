@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from lr_deepagents.model_factory import CODING_MODEL, effective_model, make_model
+from lr_deepagents.text_safety import text_only
+
+
+def test_model_factory_uses_role_and_ignores_legacy_model(tmp_path, monkeypatch):
+    client_env = tmp_path / ".env.client"
+    client_env.write_text("LITELLM_BASE_URL=http://127.0.0.1:4999\nLITELLM_VIRTUAL_KEY=sk-scoped-test\n")
+    monkeypatch.setenv("LITELLM_CLIENT_ENV", str(client_env))
+    monkeypatch.delenv("LITELLM_VIRTUAL_KEY", raising=False)
+    monkeypatch.setenv("LR_GATEWAY_TIMEOUT_SECONDS", "31")
+    model = make_model(SimpleNamespace(model="claude-opus-5", timeout_seconds=10), role="author")
+
+    assert model.model_name == "coding"
+    assert model.openai_api_base == "http://127.0.0.1:4999/v1"
+    assert model.request_timeout == 31
+    assert model.max_retries == 2
+    assert model.streaming is True and model.stream_usage is True
+    assert effective_model("quality") == CODING_MODEL
+
+
+def test_unknown_role_fails_instead_of_using_session_model():
+    with pytest.raises(ValueError, match="unsupported Deep Agents role"):
+        effective_model("codex")
+
+
+def test_text_model_input_strips_multimodal_payloads():
+    content = [
+        {"type": "image", "base64": "AAAA"},
+        "Evidence: data:image/png;base64,AAAAAA==",
+    ]
+    clean = text_only(content)
+    assert "AAAA" not in clean
+    assert "image payload omitted" in clean
+
+
+def test_usage_callback_records_grouped_chat_generations(tmp_path, monkeypatch):
+    import json
+    from uuid import uuid4
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, LLMResult
+
+    from lr_deepagents.model_factory import _usage_recorder
+
+    records_path = tmp_path / "usage.jsonl"
+    monkeypatch.setenv("LR_REQUEST_RECORDS", str(records_path))
+    message = AIMessage(
+        content="ok",
+        usage_metadata={"input_tokens": 11, "output_tokens": 7, "total_tokens": 18},
+        response_metadata={"model_name": "coding"},
+    )
+    result = LLMResult(generations=[[ChatGeneration(message=message)]])
+    _usage_recorder("author").on_llm_end(result, run_id=uuid4())
+
+    record = json.loads(records_path.read_text(encoding="utf-8"))
+    assert record["model"] == "gwdg/deepseek-v4-flash-0731"
+    assert record["input_tokens"] == 11 and record["output_tokens"] == 7
+    assert record["cost_status"] == "known" and record["cost_usd"] == 0
+    assert record["pricing_source"] == "TUDA GPT student-access policy (user-configured)"

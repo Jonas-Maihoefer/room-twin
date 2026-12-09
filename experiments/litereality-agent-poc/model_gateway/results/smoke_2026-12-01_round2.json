@@ -1,0 +1,54 @@
+[
+  {
+    "status": 429,
+    "started_utc": "2026-12-01T17:15:08.999591+00:00",
+    "seconds": 5.8,
+    "gateway_cost_usd": 0.0,
+    "gateway_model_id": null,
+    "gateway_call_id": "5dabaadd-3714-4945-87cd-0893c2a3979e",
+    "attempted_fallbacks": null,
+    "attempted_retries": null,
+    "error": "litellm.RateLimitError: RateLimitError: OpenrouterException - Provider returned error - google/gemma-4-31b-it:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok\n\nLiteLLM: model group 'or/gemma-4-31b' failed with the error above and no fallback model group was found for it, so the request was not retried on another model. Fallbacks are configured for: classify, chair-judge, completeness, critic, author, materials, refine, procedural. Add a fallbacks entry for that model group (Router",
+    "case": "gemma-direct"
+  },
+  {
+    "status": 200,
+    "started_utc": "2026-12-01T17:15:18.817347+00:00",
+    "seconds": 1.8,
+    "gateway_cost_usd": null,
+    "gateway_model_id": "c5bbd64e0ffa4d1f192940afc4755892eaa1ec4abedb5115d7f8490dcd025101",
+    "gateway_call_id": "e901904d-32ee-4f07-8d91-9a94b911d031",
+    "attempted_fallbacks": "0",
+    "attempted_retries": "0",
+    "model": "or/nemotron-3.5-super-vl",
+    "provider": "Nvidia",
+    "finish_reason": "stop",
+    "usage": {
+      "completion_tokens": 56,
+      "prompt_tokens": 2754,
+      "total_tokens": 2810,
+      "completion_tokens_details": {
+        "audio_tokens": 0,
+        "reasoning_tokens": 0,
+        "image_tokens": 0
+      },
+      "prompt_tokens_details": {
+        "audio_tokens": 0,
+        "cached_tokens": 0,
+        "video_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "cost": 0,
+      "is_byok": false,
+      "cost_details": {
+        "upstream_inference_cost": 0,
+        "upstream_inference_prompt_cost": 0,
+        "upstream_inference_completions_cost": 0
+      }
+    },
+    "content": "{\"objects\": [{\"category\": \"cabinet\", \"confidence\": 0.95}, {\"category\": \"microwave\", \"confidence\": 0.9}, {\"category\": \"oven\", \"confidence\": 0.85}]}",
+    "tool_calls": [],
+    "case": "nemotron-no-reasoning"
+  }
+]
