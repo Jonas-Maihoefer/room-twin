@@ -24,8 +24,25 @@ def test_model_factory_uses_role_and_ignores_legacy_model(tmp_path, monkeypatch)
     assert model.openai_api_base == "http://127.0.0.1:4999/v1"
     assert model.request_timeout == 31
     assert model.max_retries == 2
+    assert model.max_tokens == 8192
     assert model.streaming is True and model.stream_usage is True
     assert effective_model("quality") == CODING_MODEL
+
+
+def test_procedural_model_gets_higher_response_budget_only_by_default(tmp_path, monkeypatch):
+    client_env = tmp_path / ".env.client"
+    client_env.write_text("LITELLM_BASE_URL=http://127.0.0.1:4999\nLITELLM_VIRTUAL_KEY=sk-scoped-test\n")
+    monkeypatch.setenv("LITELLM_CLIENT_ENV", str(client_env))
+    monkeypatch.delenv("LR_GATEWAY_MAX_TOKENS", raising=False)
+    procedural = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="procedural")
+    author = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="author")
+    assert procedural.model_name == author.model_name == "coding"
+    assert procedural.max_tokens == 16384
+    assert author.max_tokens == 8192
+
+    monkeypatch.setenv("LR_GATEWAY_MAX_TOKENS", "9000")
+    overridden = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="procedural")
+    assert overridden.max_tokens == 9000
 
 
 def test_unknown_role_fails_instead_of_using_session_model():

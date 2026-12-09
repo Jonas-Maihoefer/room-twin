@@ -199,6 +199,10 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
         body["temperature"] = temperature
     if json_object:
         body["response_format"] = {"type": "json_object"}
+    thinking_disabled = alias in {"vision", "vision-multi"}
+    if thinking_disabled:
+        body["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+    image_metadata = _image_metadata(parts)
 
     request_id = new_id("req")
     retryable_statuses = {429, 502, 503, 504}
@@ -234,31 +238,46 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
                     continue
             raise VLMError(redact(f"gateway HTTP {status}: {msg}"))
 
+        diagnostics = _response_diagnostics(data, role, alias, ctx, image_metadata, thinking_disabled)
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-            reason = "malformed gateway response: missing choices[0]"
+            reason = (f"malformed gateway response: missing choices[0] "
+                      f"(finish_reason={diagnostics['finish_reason']}, "
+                      f"input_tokens={diagnostics['input_tokens']}, "
+                      f"completion_tokens={diagnostics['completion_tokens']}, "
+                      f"reasoning_tokens={diagnostics['reasoning_tokens']})")
             _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status,
                  data.get("usage"), data.get("provider"), reason, headers, attempt=attempt,
-                 response_id=data.get("id"))
+                 response_id=data.get("id"), diagnostics=diagnostics)
             raise VLMError(reason)
         choice = choices[0]
         message = choice.get("message")
         text = _response_text(message.get("content")) if isinstance(message, dict) else None
-        if text is None:
-            reason = "malformed gateway response: choices[0].message.content must contain text"
-            _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status,
-                 data.get("usage"), data.get("provider"), reason, headers, attempt=attempt,
-                 response_id=data.get("id"))
-            raise VLMError(reason)
         usage = data.get("usage") or {}
         finish = choice.get("finish_reason")
-        if finish == "length" or not text.strip():
-            reason = f"empty or truncated reply (finish_reason={finish})"
+        if finish == "length":
+            reason = (f"truncated visual reply (finish_reason=length; "
+                      f"input_tokens={diagnostics['input_tokens']}, "
+                      f"completion_tokens={diagnostics['completion_tokens']}, "
+                      f"reasoning_tokens={diagnostics['reasoning_tokens']})")
             _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status, usage,
-                 data.get("provider"), reason, headers, attempt=attempt, response_id=data.get("id"))
+                 data.get("provider"), reason, headers, attempt=attempt, response_id=data.get("id"),
+                 diagnostics=diagnostics)
+            raise VLMError(reason)
+        if text is None or not text.strip():
+            reasoning_only = diagnostics["reasoning_present"] and not text
+            reason = ("visual response contained reasoning but no final content" if reasoning_only else
+                      f"malformed gateway response: choices[0].message.content must contain text "
+                      f"(finish_reason={finish}; input_tokens={diagnostics['input_tokens']}, "
+                      f"completion_tokens={diagnostics['completion_tokens']}, "
+                      f"reasoning_tokens={diagnostics['reasoning_tokens']})")
+            _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "error", status, usage,
+                 data.get("provider"), reason, headers, attempt=attempt, response_id=data.get("id"),
+                 diagnostics=diagnostics)
             raise VLMError(reason)
         _log(log, ctx, request_id, role, alias, data.get("model"), started, t0, "ok", status, usage,
-             data.get("provider"), None, headers, attempt=attempt, response_id=data.get("id"))
+             data.get("provider"), None, headers, attempt=attempt, response_id=data.get("id"),
+             diagnostics=diagnostics)
         return text
     raise AssertionError("unreachable retry loop")
 
@@ -275,8 +294,50 @@ def _response_text(content: object) -> str | None:
     return "\n".join(parts) if parts else None
 
 
+def _image_metadata(parts: list[str | Path]) -> list[dict]:
+    images = []
+    for path in parts:
+        if not isinstance(path, Path):
+            continue
+        try:
+            from PIL import Image
+            with Image.open(path) as image:
+                images.append({"format": image.format, "width": image.width, "height": image.height})
+        except Exception:
+            # image_part performs the authoritative validation before any request is sent.
+            images.append({"format": None, "width": None, "height": None})
+    return images
+
+
+def _response_diagnostics(data: dict, role: str, alias: str, ctx: RunContext,
+                          images: list[dict], thinking_disabled: bool) -> dict:
+    choices = data.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    content = message.get("content")
+    reasoning = message.get("reasoning_content", message.get("reasoning"))
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+    model = data.get("model")
+    if model is None or (isinstance(model, str) and model.lower() in MODEL_BY_ROLE):
+        model = MODEL_BY_ROLE.get((model or alias).lower(), model or alias)
+    return {
+        "response_id": data.get("id"), "provider_model": model, "alias": alias,
+        "role": role, "run_id": ctx.run_id, "session_id": ctx.session_id, "stage": ctx.stage,
+        "scan_id": ctx.scan_id, "object_name": ctx.object_name,
+        "finish_reason": choice.get("finish_reason"), "input_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "reasoning_tokens": details.get("reasoning_tokens"),
+        "message_fields": sorted(message.keys()), "final_content_type": type(content).__name__,
+        "final_content_length": len(content) if isinstance(content, (str, list, dict)) else None,
+        "reasoning_present": reasoning is not None,
+        "reasoning_length": len(reasoning) if isinstance(reasoning, (str, list, dict)) else None,
+        "image_count": len(images), "images": images, "thinking_disabled": thinking_disabled,
+    }
+
+
 def _log(log, ctx, request_id, role, alias, model, started, t0, status, http_status, usage, provider, error, headers,
-         response_id=None, attempt=1):
+         response_id=None, attempt=1, diagnostics=None):
     # LiteLLM may report the configured alias as `model`; resolve that fixed, no-fallback alias
     # to the selected provider model for request-level identity reporting.
     if model is None or model.lower() in MODEL_BY_ROLE:
@@ -318,4 +379,4 @@ def _log(log, ctx, request_id, role, alias, model, started, t0, status, http_sta
         error=redact(" | ".join(x for x in (error, note) if x)) if (error or note) else None,
         # The provider's generation id (OpenRouter `gen-...`) is what the gateway spend log stores
         # as `request_id`; fall back to the gateway call id when there is no response body.
-        provider_request_id=response_id or (headers or {}).get("x-litellm-call-id")))
+        provider_request_id=response_id or (headers or {}).get("x-litellm-call-id"), diagnostics=diagnostics))

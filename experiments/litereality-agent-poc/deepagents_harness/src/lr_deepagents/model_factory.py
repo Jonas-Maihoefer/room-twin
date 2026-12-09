@@ -111,7 +111,11 @@ def make_model(spec, *, role: str | None = None):
         raise RuntimeError("install lr-deepagents with its langchain-openai dependency") from exc
 
     timeout = float(os.environ.get("LR_GATEWAY_TIMEOUT_SECONDS", getattr(spec, "timeout_seconds", 180) or 180))
-    token_limit = int(os.environ.get("LR_GATEWAY_MAX_TOKENS", "8192"))
+    # Full procedural Blender recipes can exceed the standard coding response ceiling. The
+    # first pinned-upstream run reached exactly 8,192 completion tokens and produced no build
+    # recipe; raise only this role. An explicit operator setting still overrides the defaults.
+    default_token_limit = 16384 if selected_role == "procedural" else 8192
+    token_limit = int(os.environ.get("LR_GATEWAY_MAX_TOKENS", str(default_token_limit)))
     return ChatOpenAI(
         model="coding",
         base_url=f"{base}/v1",

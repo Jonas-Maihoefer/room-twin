@@ -99,3 +99,10 @@ come from gateway usage and continue to be checked against the existing local im
 estimate and reservation are process-local; for the controlled PoC, configure a provider-side
 OpenRouter spending cap as protection across processes and restarts. A provider-side cap was not
 verified as part of this integration work.
+
+Failed VLM requests append response-shape diagnostics to the same JSONL record before raising:
+response ID/model/alias, semantic role, finish reason, token counts, message field names, final and
+reasoning field types/lengths, image format/dimensions, thinking-mode setting, and run/session/stage/
+scan/object identifiers. Reasoning text, image bytes, credentials, and full request payloads are
+never recorded. Set `LR_REQUEST_RECORDS` to choose another durable path. The default file remains
+available after an unsuccessful pipeline run.

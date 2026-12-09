@@ -18,6 +18,9 @@ def test_gateway_routes_only_to_the_selected_tuda_models():
     assert models["vision-multi"]["model"] == "openai/gwdg/qwen3.5-397b-a17b"
     assert models["vision"]["model"] == models["vision-multi"]["model"]
     assert models["vision"]["max_tokens"] == models["vision-multi"]["max_tokens"] == 8192
+    assert models["coding"]["max_tokens"] == models["author"]["max_tokens"] == \
+        models["materials"]["max_tokens"] == models["refine"]["max_tokens"] == \
+        models["procedural"]["max_tokens"] == 8192
     assert models["coding"]["api_base"] == models["vision"]["api_base"] == models["vision-multi"]["api_base"] == \
         "https://tudagpt2.hrz.tu-darmstadt.de/api"
     assert models["coding"]["api_key"] == models["vision"]["api_key"] == \

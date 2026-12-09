@@ -100,6 +100,8 @@ class RequestRecord:
     provider_request_id: str | None = None
     # Concrete model behind an alias, filled by reconciliation from the gateway spend log.
     resolved_model: str | None = None
+    # Bounded response-shape metadata for failed VLM calls; never contains prompt/image/reasoning text.
+    diagnostics: dict[str, Any] | None = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)

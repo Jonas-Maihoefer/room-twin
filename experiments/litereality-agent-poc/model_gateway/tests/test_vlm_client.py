@@ -58,6 +58,7 @@ def test_message_order_alias_and_key(env):
     assert call["url"] == "http://127.0.0.1:4999/v1/chat/completions" and call["key"] == KEY
     body = call["body"]
     assert body["model"] == "vision" and body["metadata"]["run_id"] == "run_x"
+    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
     content = body["messages"][-1]["content"]
     assert [c["type"] for c in content] == ["text", "image_url", "text"]
     assert content[1]["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(img.read_bytes()).decode()
@@ -105,6 +106,7 @@ def test_multi_image_request_routes_alias_and_preserves_role(env, tmp_path):
            ctx=ctx, log=log, transport=fake)
     body = fake.calls[0]["body"]
     assert body["model"] == "vision-multi"
+    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
     content = body["messages"][-1]["content"]
     assert [p["text"] for p in content if p["type"] == "text"] == ["IMAGE 1 — reference", "IMAGE 2 — preview"]
     assert [p["image_url"]["url"].split(",", 1)[0] for p in content if p["type"] == "image_url"] == [
@@ -167,6 +169,7 @@ def test_text_only_visual_role_routes_to_deepseek(env):
     fake = Fake(reply(model="coding"))
     vc.ask("critic", ["summarize the decision schema"], ctx=ctx, log=log, transport=fake)
     assert fake.calls[0]["body"]["model"] == "coding"
+    assert "extra_body" not in fake.calls[0]["body"]
     assert log.read()[0]["role"] == "critic" and log.read()[0]["alias"] == "coding"
 
 
@@ -268,6 +271,52 @@ def test_malformed_success_response_fails_explicitly(env):
     with pytest.raises(vc.VLMError, match="malformed gateway response"):
         vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake)
     assert log.read()[0]["status"] == "error"
+
+
+def test_json_visual_request_preserves_json_mode_and_disables_thinking(env):
+    img, log, ctx = env
+    fake = Fake(reply())
+    vc.ask("classify", ["return JSON", img], json_object=True, ctx=ctx, log=log, transport=fake)
+    body = fake.calls[0]["body"]
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_empty_reasoning_only_response_has_durable_diagnostics(env):
+    img, log, ctx = env
+    response = (200, {}, {"id": "resp_reasoning", "model": "gwdg/qwen3.5-397b-a17b",
+        "choices": [{"message": {"content": None, "reasoning": "private reasoning text"},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 30, "completion_tokens": 300, "completion_tokens_details": {
+            "reasoning_tokens": 300}}})
+    with pytest.raises(vc.VLMError, match="reasoning but no final content"):
+        vc.ask("classify", ["inspect", img], ctx=ctx, log=log, transport=Fake(response))
+    record = log.read()[0]
+    assert record["status"] == "error"
+    assert record["provider_request_id"] == "resp_reasoning"
+    assert record["diagnostics"]["message_fields"] == ["content", "reasoning"]
+    assert record["diagnostics"]["reasoning_length"] == len("private reasoning text")
+    assert "private reasoning text" not in log.path.read_text(encoding="utf-8")
+    assert record["diagnostics"]["images"] == [{"format": "JPEG", "width": 40, "height": 30}]
+    assert record["diagnostics"]["thinking_disabled"] is True
+
+
+def test_truncated_response_reports_usage_and_persists_response_shape(env):
+    img, log, ctx = env
+    response = (200, {}, {"id": "resp_truncated", "model": "vision",
+        "choices": [{"message": {"content": None, "reasoning": "omitted"}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 1234, "completion_tokens": 8192,
+                   "completion_tokens_details": {"reasoning_tokens": 8192}}})
+    with pytest.raises(vc.VLMError) as exc:
+        vc.ask("classify", ["inspect", img], ctx=ctx, log=log, transport=Fake(response))
+    assert "finish_reason=length" in str(exc.value)
+    assert "input_tokens=1234" in str(exc.value) and "completion_tokens=8192" in str(exc.value)
+    record = log.read()[0]
+    assert record["diagnostics"]["response_id"] == "resp_truncated"
+    assert record["diagnostics"]["provider_model"] == "gwdg/qwen3.5-397b-a17b"
+    assert record["diagnostics"]["alias"] == "vision"
+    assert record["diagnostics"]["reasoning_tokens"] == 8192
+    assert record["input_tokens"] == 1234 and record["output_tokens"] == 8192
 
 
 def test_text_blocks_in_vision_model_response_are_joined(env):
