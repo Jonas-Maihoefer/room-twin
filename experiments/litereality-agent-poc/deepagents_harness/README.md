@@ -31,6 +31,8 @@ Danach: `LR_AGENT_PROVIDER=deepagents` (oder `LR_<ROLLE>_PROVIDER=deepagents`).
 - `max_turns` erreicht -> Fehler-Ergebnis. Zeitlimit -> `stopped="wall time budget ..."`, kein Fehler.
 - Unbekannte Kosten bleiben `None`.
 - `supports`: `inproc_tools`, `restricted`, `images`, `read_events`.
+- Coding requests use two bounded OpenAI client retries; LiteLLM retries remain disabled so the
+  gateway and client do not multiply retry attempts.
 
 ## Bekannte Grenzen
 

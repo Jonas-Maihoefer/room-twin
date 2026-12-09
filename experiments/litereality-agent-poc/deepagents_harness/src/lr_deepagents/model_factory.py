@@ -117,7 +117,9 @@ def make_model(spec, *, role: str | None = None):
         base_url=f"{base}/v1",
         api_key=key,
         timeout=timeout,
-        max_retries=0,
+        # LiteLLM retries are disabled; the OpenAI-compatible client owns the only bounded
+        # retry layer for DeepSeek coding calls and honors provider Retry-After headers.
+        max_retries=2,
         max_tokens=token_limit,
         streaming=True,
         stream_usage=True,

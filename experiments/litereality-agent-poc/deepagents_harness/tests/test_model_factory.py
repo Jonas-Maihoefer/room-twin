@@ -23,7 +23,7 @@ def test_model_factory_uses_role_and_ignores_legacy_model(tmp_path, monkeypatch)
     assert model.model_name == "coding"
     assert model.openai_api_base == "http://127.0.0.1:4999/v1"
     assert model.request_timeout == 31
-    assert model.max_retries == 0
+    assert model.max_retries == 2
     assert model.streaming is True and model.stream_usage is True
     assert effective_model("quality") == CODING_MODEL
 
