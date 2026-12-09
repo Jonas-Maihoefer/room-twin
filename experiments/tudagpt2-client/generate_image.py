@@ -2,7 +2,7 @@
 import requests
 import json
 
-API_KEY = "sk-c658ce379758481190811f4901ca8ed3"
+API_KEY = "YOUR_API_KEY"
 BASE_URL = "https://tudagpt2.hrz.tu-darmstadt.de"
 
 response = requests.post(
