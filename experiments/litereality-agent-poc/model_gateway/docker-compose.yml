@@ -31,7 +31,8 @@ services:
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
       # Provider key: only the gateway sees it. The pipeline gets a scoped virtual key.
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY in .env}
+      # TUDaGPT needs the TU network or VPN on this machine (the container uses its connection).
+      TUDAGPT_API_KEY: ${TUDAGPT_API_KEY:?set TUDAGPT_API_KEY in .env}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@db:5432/litellm
       STORE_MODEL_IN_DB: "False" # models come only from litellm_config.yaml

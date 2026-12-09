@@ -24,10 +24,11 @@ BASE = "http://127.0.0.1:4000"
 
 # The eight stable role aliases (issue #29).
 ROLE_ALIASES = ["author", "materials", "critic", "refine", "procedural", "classify", "chair-judge", "completeness"]
-# Fallback targets from litellm_config.yaml. The key must be allowed to call them too: LiteLLM
-# checks fallbacks against the key's model list and otherwise SKIPS them ("caller is not
-# authorized"), found in the dry run on 2026-12-01. All of them are free models.
-FALLBACK_MODELS = ["or/gemma-4-31b", "or/gemma-4-26b-a4b", "or/nemotron-3.5-super-vl", "or/particle-1"]
+# Candidate models from litellm_config.yaml (fallback targets and benchmark candidates). The key
+# must be allowed to call them too: LiteLLM checks fallbacks against the key's model list and
+# otherwise SKIPS them ("caller is not authorized"), found in the dry run on 2026-12-01.
+FALLBACK_MODELS = ["tu/qwen3.8-27b", "tu/ministral-3-14b", "tu/mistral-medium-3.5", "tu/glm-5.3-flash",
+                   "tu/qwen3.8-27b-gwdg"]
 KEY_MODELS = ROLE_ALIASES + FALLBACK_MODELS
 
 
@@ -81,15 +82,15 @@ def main() -> int:
     ap.add_argument("--env", default=str(HERE / ".env"), help="gateway secrets file (default: .env)")
     ap.add_argument("--client-env", default=str(HERE / ".env.client"), help="where the virtual key is stored")
     ap.add_argument("--max-budget", type=float, default=0.01,
-                    help="USD hard cap of the virtual key (free models cost 0; the cap stops paid surprises)")
-    ap.add_argument("--rpm", type=int, default=15, help="requests per minute (OpenRouter free tier allows 20)")
+                    help="USD hard cap of the virtual key (TUDaGPT models are priced 0; the cap stops paid surprises)")
+    ap.add_argument("--rpm", type=int, default=15, help="requests per minute (keep low: TUDaGPT's gwdg limit is shared across TU users)")
     args = ap.parse_args()
 
     env = read_env(Path(args.env))
     master = env.get("LITELLM_MASTER_KEY", "")
     client = read_env(Path(args.client_env))
     virtual = client.get("LITELLM_VIRTUAL_KEY", "")
-    secrets = [master, virtual, env.get("OPENROUTER_API_KEY", ""), env.get("POSTGRES_PASSWORD", "")]
+    secrets = [master, virtual, env.get("TUDAGPT_API_KEY", ""), env.get("OPENROUTER_API_KEY", ""), env.get("POSTGRES_PASSWORD", "")]
 
     if args.command == "health":
         if not master:

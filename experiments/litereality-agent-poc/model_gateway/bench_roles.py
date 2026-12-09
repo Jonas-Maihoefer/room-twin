@@ -1,4 +1,4 @@
-"""Preliminary role benchmark on free models through the gateway (issue #29). Needs Pillow.
+"""Preliminary role benchmark through the gateway (issue #29). Needs Pillow.
 
     python bench_roles.py [--models or/gemma-4-31b ...] [--sleep 4]
 
@@ -34,7 +34,7 @@ FRAMES = REPO / "backend" / "testdata" / "test_frames"
 REFS = Path.home() / "litereality-out" / "image_bench" / "2026-12-01"  # from image_bench.py
 WORK = Path.home() / "litereality-out" / "role_bench"
 
-MODELS = ["or/nemotron-3.5-super-vl", "or/gemma-4-31b", "or/gemma-4-26b-a4b", "or/particle-1"]
+MODELS = ["tu/qwen3.8-27b", "tu/ministral-3-14b", "tu/mistral-medium-3.5", "tu/glm-5.3-flash", "tu/qwen3.8-27b-gwdg"]
 
 # upstream classify prompt/schema (classify_complexity.py @ 28ffe1fd)
 ROUTE_SCHEMA_KEYS = ["route", "complexity", "is_organic", "primitive_buildable", "reason"]
@@ -219,7 +219,9 @@ def run_case(model: str, case: dict, ctx: RunContext, log) -> dict:
     body = {"model": model, "messages": [{"role": "user", "content": vc.build_content(case["parts"])}],
             "metadata": {"run_id": ctx.run_id, "stage": ctx.stage, "bench_case": case["case"]}}
     if case["kind"] == "vlm":
-        body.update(max_tokens=2048, reasoning={"enabled": False})  # as the direct VLM aliases are configured
+        body.update(max_tokens=2048)
+        if model.startswith("or/"):
+            body["reasoning"] = {"enabled": False}  # OpenRouter-only parameter, as those aliases were configured
     else:
         body.update(max_tokens=4000, tools=case["tools"], tool_choice="auto")
     started, t0 = utc_now(), time.monotonic()

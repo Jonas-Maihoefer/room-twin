@@ -1,105 +1,115 @@
 # LiteLLM gateway config for issue #29 (PoC D).
 #
+# Provider: TUDaGPT, the TU Darmstadt AI service (Open WebUI, OpenAI-compatible), base URL
+# https://tudagpt2.hrz.tu-darmstadt.de/api. Reachable only inside the TU network or via the TU VPN.
+# Key: TUDAGPT_API_KEY (TUDaGPT > profile picture > Settings > Account > API Keys). The previous
+# OpenRouter setup (free :free models) is in Git history (commit 06ede71 and earlier).
+#
 # Two layers:
-#   1. CANDIDATES  one entry per concrete OpenRouter model (name "or/<model>").
+#   1. CANDIDATES  one entry per concrete TUDaGPT model (name "tu/<model>").
 #   2. ROLE ALIASES  the eight stable names the pipeline uses. Each alias points at its
 #      provisional default; `router_settings.fallbacks` lists the next candidates in order.
 #
-# STATUS: PROVISIONAL, NOT YET BENCHMARKED. Defaults were picked on 2026-12-01 from
-# GET https://openrouter.ai/api/v1/models: only `:free` models (price 0 per the list),
-# vision roles need image input, agentic roles need tool calling. Capabilities are what the
-# list claims; the benchmark (step 7) has to confirm them. Budget policy: 0 EUR, free only.
+# Model choice: probe on 2026-12-07, one image request and one tool call per model. These can do
+# both: hessian.ai Qwen3.8-27B, Ministral-3-14B, Mistral-Medium-3.5 (slow on images) and
+# gwdg/glm-5.3-flash. The gwdg models often answered 429 "user hourly request limit reached
+# (3000 of 3000)": a limit shared across TU users, not ours. The hessian.ai models did not.
+# So the defaults are on hessian.ai and a gwdg model is the last fallback (second operator).
+# gwdg/glm-5.3 has no image input (400 "not a multimodal model") and is not used here.
+#
+# Cost: TUDaGPT does not bill its users and publishes no price, and its responses carry no
+# cost. The prices below are 0 so the gateway spend log records 0; request records mark this as
+# "estimated" with the gateway price table as source, not as a billed provider cost.
 #
 # Per-role limits: timeout (s), max_retries and a default max_tokens live on each alias.
 
+x-tudagpt: &tu
+  api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
+  api_key: os.environ/TUDAGPT_API_KEY
+
+x-model-info: &free_vision_tools
+  supports_vision: true
+  supports_function_calling: true
+  input_cost_per_token: 0
+  output_cost_per_token: 0
+
 model_list:
   # ---------------------------------------------------------------- candidates
-  - model_name: or/gemma-4-31b
-    litellm_params:
-      model: openrouter/google/gemma-4-31b-it:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: or/gemma-4-26b-a4b
-    litellm_params:
-      model: openrouter/google/gemma-4-26b-a4b-it:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: or/nemotron-3.5-super-vl
-    litellm_params:
-      model: openrouter/nvidia/nemotron-3.5-super-vl:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
-  - model_name: or/particle-1
-    litellm_params:
-      model: openrouter/particle-ai/particle-1:free
-      api_key: os.environ/OPENROUTER_API_KEY
-    model_info: {supports_vision: true, supports_function_calling: true}
+  - model_name: tu/qwen3.8-27b
+    litellm_params: {<<: *tu, model: openai/hessian.ai/Qwen3.8-27B}
+    model_info: *free_vision_tools
+  - model_name: tu/ministral-3-14b
+    litellm_params: {<<: *tu, model: openai/hessian.ai/Ministral-3-14B-Instruct-2512}
+    model_info: *free_vision_tools
+  - model_name: tu/mistral-medium-3.5
+    litellm_params: {<<: *tu, model: openai/hessian.ai/Mistral-Medium-3.5-128B}
+    model_info: *free_vision_tools
+  - model_name: tu/glm-5.3-flash
+    litellm_params: {<<: *tu, model: openai/gwdg/glm-5.3-flash}
+    model_info: *free_vision_tools
+  - model_name: tu/qwen3.8-27b-gwdg
+    litellm_params: {<<: *tu, model: openai/gwdg/qwen3.8-27b}
+    model_info: *free_vision_tools
 
   # ------------------------------------------------------------- role aliases
   # Direct VLM roles: image in, JSON out, no tools.
-  # Smoke test 2026-12-01: gemma-4-31b:free returned 429 "temporarily rate-limited upstream"
-  # (shared free capacity), so Nemotron is the default and Gemma a fallback. Nemotron is a
-  # reasoning model: with reasoning on it spent all 600 output tokens thinking and returned no
-  # answer; with reasoning disabled it answered in 1.8 s with 56 tokens. The direct VLM roles
-  # only classify/compare, so reasoning stays off here.
   - model_name: classify
     litellm_params: &vision_default
-      model: openrouter/nvidia/nemotron-3.5-super-vl:free
-      api_key: os.environ/OPENROUTER_API_KEY
-      reasoning: {enabled: false}
+      <<: *tu
+      model: openai/hessian.ai/Qwen3.8-27B
       timeout: 60
       max_retries: 1
       max_tokens: 1024
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
   - model_name: chair-judge
     litellm_params:
       <<: *vision_default
       timeout: 120
       max_tokens: 2048
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
   - model_name: completeness
     litellm_params:
       <<: *vision_default
       timeout: 90
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
   - model_name: critic # upstream role "quality"
     litellm_params:
       <<: *vision_default
       timeout: 120
       max_tokens: 2048
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
 
   # Agentic roles (driven by C's Deep Agents harness): tool calling + vision, long context.
   - model_name: author
     litellm_params: &agent_default
-      model: openrouter/nvidia/nemotron-3.5-super-vl:free
-      api_key: os.environ/OPENROUTER_API_KEY
+      <<: *tu
+      model: openai/hessian.ai/Qwen3.8-27B
       timeout: 180
       max_retries: 1
       max_tokens: 8192
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
   - model_name: materials
     litellm_params: *agent_default
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
   - model_name: refine
     litellm_params: *agent_default
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
   - model_name: procedural
     litellm_params: *agent_default
-    model_info: {supports_vision: true, supports_function_calling: true}
+    model_info: *free_vision_tools
 
 router_settings:
   # Tried in order after the alias's own model fails (after its retries). Bounded on purpose:
   # each request makes at most 1 + max_retries attempts per model and at most 2 fallbacks.
   fallbacks:
-    - classify: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - chair-judge: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - completeness: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - critic: [or/gemma-4-31b, or/gemma-4-26b-a4b]
-    - author: [or/gemma-4-31b, or/particle-1]
-    - materials: [or/gemma-4-31b, or/particle-1]
-    - refine: [or/gemma-4-31b, or/particle-1]
-    - procedural: [or/gemma-4-31b, or/particle-1]
+    - classify: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - chair-judge: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - completeness: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - critic: [tu/ministral-3-14b, tu/glm-5.3-flash]
+    - author: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
+    - materials: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
+    - refine: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
+    - procedural: [tu/mistral-medium-3.5, tu/glm-5.3-flash]
   max_fallbacks: 2
 
 litellm_settings:
