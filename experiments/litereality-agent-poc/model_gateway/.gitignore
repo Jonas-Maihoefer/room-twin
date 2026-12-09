@@ -1,0 +1,10 @@
+# Secrets and local state stay out of Git (also covered by the root .gitignore)
+.env
+.env.*
+!.env.example
+__pycache__/
+.pytest_cache/
+.venv/
+
+# test env with the light upstream dependencies
+.venv-upstream/

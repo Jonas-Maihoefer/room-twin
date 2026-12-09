@@ -1,0 +1,89 @@
+{
+  "records": 3,
+  "matched": 3,
+  "unmatched_records": 0,
+  "all_matched_agree": true,
+  "record_cost_known_usd": 0.0,
+  "gateway_spend_usd": 0.0,
+  "items": [
+    {
+      "request_id": "req_9efd92271e234af5",
+      "role": "classify",
+      "call_id": "gen-1796147925-F27sieo8h8Jc0vbhr6C7",
+      "found": true,
+      "resolved_model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "model_group": "classify",
+      "record_cost_usd": 0,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": true
+      },
+      "agree": true
+    },
+    {
+      "request_id": "req_361b416b32f94ca6",
+      "role": "completeness",
+      "call_id": "gen-1796147930-0qTYdvSIpqfcJ5E2gVeI",
+      "found": true,
+      "resolved_model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "model_group": "completeness",
+      "record_cost_usd": 0,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": true
+      },
+      "agree": true
+    },
+    {
+      "request_id": "req_6eddcf1c40d64f8c",
+      "role": "critic",
+      "call_id": "gen-1796147937-0NmqtCQfrvto16vu7V0y",
+      "found": true,
+      "resolved_model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "model_group": "critic",
+      "record_cost_usd": 0,
+      "gateway_spend_usd": 0.0,
+      "checks": {
+        "status": true,
+        "input_tokens": true,
+        "output_tokens": true,
+        "cost": true
+      },
+      "agree": true
+    }
+  ],
+  "gateway_rows_not_in_records": [
+    {
+      "request_id": "gen-1796147885-cPGY92OkeqRTcfELt1cE",
+      "model_group": "critic",
+      "model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-01T17:58:05.581000Z"
+    },
+    {
+      "request_id": "gen-1796147878-D7knWbt7AohxACWu8vph",
+      "model_group": "completeness",
+      "model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-01T17:57:58.027000Z"
+    },
+    {
+      "request_id": "gen-1796147872-xRa4ZvOBcmwGkjb6nOha",
+      "model_group": "classify",
+      "model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "status": "success",
+      "spend": 0.0,
+      "startTime": "2026-12-01T17:57:51.940000Z"
+    }
+  ],
+  "generated_utc": "2026-12-01T17:59:10.720029+00:00",
+  "run_id": "issue29-reconcile-20261201T175844Z"
+}

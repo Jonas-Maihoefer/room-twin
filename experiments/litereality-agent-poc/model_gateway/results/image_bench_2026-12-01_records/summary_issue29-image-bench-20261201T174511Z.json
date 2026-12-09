@@ -1,0 +1,43 @@
+{
+  "run_id": "issue29-image-bench-20261201T174511Z",
+  "summary": {
+    "by": [
+      "stage",
+      "model"
+    ],
+    "groups": [
+      {
+        "stage": "reference_image",
+        "model": "black-forest-labs/flux-3-image-klein",
+        "requests": 1,
+        "attempts": 1,
+        "ok": 1,
+        "errors": 0,
+        "images": 1,
+        "cost_known_usd": 0.009,
+        "cost_unknown_attempts": 0,
+        "input_tokens": 862,
+        "output_tokens": 4175,
+        "cost_complete": true
+      }
+    ],
+    "total": {
+      "requests": 1,
+      "attempts": 1,
+      "ok": 1,
+      "errors": 0,
+      "images": 1,
+      "cost_known_usd": 0.009,
+      "cost_unknown_attempts": 0,
+      "cost_complete": true
+    }
+  },
+  "reconciliation": {
+    "key_usage_before_usd": 0.0,
+    "key_usage_after_usd": 0.009,
+    "provider_delta_usd": 0.009,
+    "records_known_usd": 0.009,
+    "records_cost_complete": true,
+    "difference_usd": 0.0
+  }
+}

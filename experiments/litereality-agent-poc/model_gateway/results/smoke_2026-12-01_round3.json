@@ -1,0 +1,228 @@
+{
+  "run_utc": "2026-12-01T17:16:31.559061+00:00",
+  "image": "backend\\testdata\\test_frames\\frame_0100.jpg",
+  "results": [
+    {
+      "case": "text",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-01T17:16:01.478221+00:00",
+      "seconds": 2.73,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "28a0ed13-dea2-48af-bd1d-741b3d804535",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "length",
+      "usage": {
+        "completion_tokens": 200,
+        "prompt_tokens": 29,
+        "total_tokens": 229,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 200,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "",
+      "tool_calls": [],
+      "pass": true
+    },
+    {
+      "case": "tool",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-01T17:16:08.205035+00:00",
+      "seconds": 1.48,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "9558e03c-cef2-4cd8-a457-08a65b9d198b",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "completion_tokens": 137,
+        "prompt_tokens": 383,
+        "total_tokens": 520,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 68,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "set_object_dimensions",
+          "arguments": "{\"name\":\"desk\",\"width_m\":1.4,\"depth_m\":0.7,\"height_m\":0.75}"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "case": "vision-classify",
+      "alias": "classify",
+      "status": 200,
+      "started_utc": "2026-12-01T17:16:13.693357+00:00",
+      "seconds": 4.06,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "ff5824cd998da4e6119aec97bed856650e8bac4c357ee984d2a8547d366e3beb",
+      "gateway_call_id": "1e1cb450-e8ab-43f1-b0e0-aa4d15bb0e0e",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "classify",
+      "provider": "Nvidia",
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 33,
+        "prompt_tokens": 2754,
+        "total_tokens": 2787,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "{\n  \"objects\": [\n    {\n      \"category\": \"cabinet\",\n      \"confidence\": 0.9\n    }\n  ]\n}",
+      "tool_calls": [],
+      "parsed_json": {
+        "objects": [
+          {
+            "category": "cabinet",
+            "confidence": 0.9
+          }
+        ]
+      },
+      "pass": true
+    },
+    {
+      "case": "vision-author",
+      "alias": "author",
+      "status": 200,
+      "started_utc": "2026-12-01T17:16:21.767556+00:00",
+      "seconds": 5.78,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "85f613ae-970b-40c6-b63e-93d07d68e610",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "length",
+      "usage": {
+        "completion_tokens": 600,
+        "prompt_tokens": 2754,
+        "total_tokens": 3354,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 600,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "",
+      "tool_calls": [],
+      "parsed_json": null,
+      "pass": false
+    },
+    {
+      "status": 200,
+      "started_utc": "2026-12-01T17:16:41.799583+00:00",
+      "seconds": 7.36,
+      "gateway_cost_usd": null,
+      "gateway_model_id": "2ae65279d198c9f5432f8123cd227499c847667f77d2ea7dd4e4f33bb1dcf498",
+      "gateway_call_id": "c56e4429-1bff-4a1c-920e-67696b905544",
+      "attempted_fallbacks": "0",
+      "attempted_retries": "0",
+      "model": "author",
+      "provider": "Nvidia",
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 705,
+        "prompt_tokens": 2754,
+        "total_tokens": 3459,
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 680,
+          "image_tokens": 0
+        },
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "video_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_tokens": 0
+        },
+        "cost": 0,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 0,
+          "upstream_inference_prompt_cost": 0,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "content": "{\"objects\": [{\"category\": \"cabinet\", \"confidence\": 0.95}]}",
+      "tool_calls": [],
+      "case": "vision-author-4000"
+    }
+  ]
+}
