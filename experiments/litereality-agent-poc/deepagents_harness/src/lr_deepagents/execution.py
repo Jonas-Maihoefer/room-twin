@@ -10,6 +10,7 @@ import asyncio
 import os
 import re
 import shutil
+import shlex
 import uuid
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from langchain_core.tools import tool
 from .sandbox import PathPolicy, echter_pfad, liegt_in
 
 DEFAULT_IMAGE = "room-twin/litereality-exec:blender-4.2.3"
-MAX_OUTPUT = 64_000
+MAX_OUTPUT = 14_000
 MAX_TIMEOUT = 900
 
 
@@ -102,7 +103,24 @@ class DockerExecution:
             raise ExecutionError(f"working directory is not a directory: {cwd}")
         container_cwd = self.translate_path(workdir)
         name = f"lr-agent-{uuid.uuid4().hex[:16]}"
-        argv = self.command_argv(name, container_cwd, command)
+        log_name = f"{name}.log"
+        log_dir = self.policy.cwd / ".agent-logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = f"/workspace/.agent-logs/{log_name}"
+        # Keep the complete output in the authorized job workspace. Send only a small, useful
+        # excerpt to the model; the agent can inspect the log with Read when needed.
+        wrapped = (
+            f"{{\n{command}\n}} > {shlex.quote(log_path)} 2>&1; status=$?; "
+            f"size=$(wc -c < {shlex.quote(log_path)}); "
+            f"if [ \"$size\" -le 12000 ]; then cat {shlex.quote(log_path)}; "
+            f"else head -c 5000 {shlex.quote(log_path)}; "
+            f"printf '\\n\\n[... output compacted; full log: {log_path} ...]\\n\\n'; "
+            f"grep -E -i 'error|warning|traceback|exception|fail|hard|violation|pass|complete' "
+            f"{shlex.quote(log_path)} | head -n 30 | head -c 3000; "
+            f"tail -c 5000 {shlex.quote(log_path)}; fi; "
+            f"printf '\\n[exit status: %s; full log: {log_path}]\\n' \"$status\"; exit \"$status\""
+        )
+        argv = self.command_argv(name, container_cwd, wrapped)
         timeout = min(max(float(timeout), 1), MAX_TIMEOUT)
         proc = None
         try:
@@ -134,7 +152,7 @@ class DockerExecution:
             raise ExecutionError(
                 f"command exited {proc.returncode}\nstdout:\n{out}\nstderr:\n{err}"
             )
-        return f"exit_code: 0\nstdout:\n{out}\nstderr:\n{err}"
+        return f"exit_code: {proc.returncode}\noutput:\n{out}{err}"
 
     async def _cleanup(self, name):
         try:

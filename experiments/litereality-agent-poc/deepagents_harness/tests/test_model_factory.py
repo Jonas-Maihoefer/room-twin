@@ -25,6 +25,7 @@ def test_model_factory_uses_role_and_ignores_legacy_model(tmp_path, monkeypatch)
     assert model.request_timeout == 31
     assert model.max_retries == 2
     assert model.max_tokens == 8192
+    assert model.reasoning_effort is None
     assert model.streaming is True and model.stream_usage is True
     assert effective_model("quality") == CODING_MODEL
 
@@ -39,10 +40,27 @@ def test_procedural_model_gets_higher_response_budget_only_by_default(tmp_path, 
     assert procedural.model_name == author.model_name == "coding"
     assert procedural.max_tokens == 16384
     assert author.max_tokens == 8192
+    assert procedural.reasoning_effort == "low"
 
     monkeypatch.setenv("LR_GATEWAY_MAX_TOKENS", "9000")
     overridden = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="procedural")
     assert overridden.max_tokens == 9000
+
+
+def test_deepseek_reasoning_effort_is_configurable_from_observed_procedural_default(tmp_path, monkeypatch):
+    client_env = tmp_path / ".env.client"
+    client_env.write_text("LITELLM_BASE_URL=http://127.0.0.1:4999\nLITELLM_VIRTUAL_KEY=sk-scoped-test\n")
+    monkeypatch.setenv("LITELLM_CLIENT_ENV", str(client_env))
+    monkeypatch.delenv("LR_DEEPSEEK_REASONING_EFFORT", raising=False)
+    assert make_model(SimpleNamespace(timeout_seconds=10), role="procedural").reasoning_effort == "low"
+    assert make_model(SimpleNamespace(timeout_seconds=10), role="author").reasoning_effort is None
+    monkeypatch.setenv("LR_DEEPSEEK_REASONING_EFFORT", "high")
+    assert make_model(SimpleNamespace(timeout_seconds=10), role="procedural").reasoning_effort == "high"
+    monkeypatch.setenv("LR_DEEPSEEK_REASONING_EFFORT", "low")
+    assert make_model(SimpleNamespace(timeout_seconds=10), role="procedural").reasoning_effort == "low"
+    monkeypatch.setenv("LR_DEEPSEEK_REASONING_EFFORT", "unsupported")
+    with pytest.raises(ValueError, match="LR_DEEPSEEK_REASONING_EFFORT"):
+        make_model(SimpleNamespace(timeout_seconds=10), role="procedural")
 
 
 def test_unknown_role_fails_instead_of_using_session_model():
@@ -73,8 +91,11 @@ def test_usage_callback_records_grouped_chat_generations(tmp_path, monkeypatch):
     monkeypatch.setenv("LR_REQUEST_RECORDS", str(records_path))
     message = AIMessage(
         content="ok",
-        usage_metadata={"input_tokens": 11, "output_tokens": 7, "total_tokens": 18},
-        response_metadata={"model_name": "coding"},
+        tool_calls=[{"name": "Write", "args": {"file_path": "object.py"}, "id": "call1"}],
+        usage_metadata={"input_tokens": 11, "output_tokens": 7, "total_tokens": 18,
+                        "output_token_details": {"reasoning": 3},
+                        "input_token_details": {"cache_read": 2}},
+        response_metadata={"model_name": "coding", "finish_reason": "tool_calls"},
     )
     result = LLMResult(generations=[[ChatGeneration(message=message)]])
     _usage_recorder("author").on_llm_end(result, run_id=uuid4())
@@ -84,3 +105,7 @@ def test_usage_callback_records_grouped_chat_generations(tmp_path, monkeypatch):
     assert record["input_tokens"] == 11 and record["output_tokens"] == 7
     assert record["cost_status"] == "known" and record["cost_usd"] == 0
     assert record["pricing_source"] == "TUDA GPT student-access policy (user-configured)"
+    assert record["model_turn"] == 1 and record["requested_output_tokens"] == 8192
+    assert record["reasoning_tokens"] == 3 and record["cached_tokens"] == 2
+    assert record["valid_tool_calls"] == 1 and record["invalid_tool_calls"] == 0
+    assert record["finish_reason"] == "tool_calls"

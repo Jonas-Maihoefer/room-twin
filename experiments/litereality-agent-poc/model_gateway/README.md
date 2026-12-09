@@ -42,16 +42,19 @@ py -3.12 ..\model_gateway\gateway_admin.py models --env ..\.env
 ```
 
 `create-key` stores a scoped virtual key in the ignored `model_gateway/.env.client`. Defaults are no
-monetary budget, 30 requests per minute, 50,000 tokens per minute and four concurrent requests.
+monetary budget, 30 requests per minute, no virtual-key TPM cap, and four concurrent requests. Pass
+`--tpm N` only when an explicit local cap is needed. The key RPM and concurrency limits are local
+LiteLLM controls; they do not establish TUDA GPT provider limits or shared-account quotas.
 `update-limits` also migrates an existing key: it adds `vision-multi`, removes the obsolete TUDA
-dollar cap, and reapplies request/token/concurrency limits. The no-budget policy is specific to
-student access through TUDA GPT. OpenRouter image generation retains its separate $2 estimate
-budget. The gateway has retries disabled; transient response retries are bounded in the VLM client
-so retries are recorded and are not multiplied by LiteLLM or the upstream classifier. The client
-paces starts at 2.1 seconds to stay under the 30 RPM scoped-key limit and allows at most three in-flight requests. TUDA reported a 3,000
-requests/hour account cap during live checks; therefore a shared-account hourly 429 can still stop
-a run even when the local key's 30 RPM and four-concurrent limits are respected. The client honors
-`Retry-After` and the provider's retry-delay message, then fails clearly when bounded retries end.
+dollar cap, explicitly clears any previously configured TPM limit, and verifies the effective key
+configuration through `/key/info`. Pass `--tpm N` to retain or set an explicit local TPM cap. The
+no-budget policy is specific to student access through TUDA GPT. OpenRouter image generation retains
+its separate $2 estimate budget. LiteLLM retries are disabled; the coding client uses a bounded
+retry count, while the VLM client honors `Retry-After` and provider-supplied retry delays. Retry
+exhaustion remains visible in request records. TUDA provider rate limits and shared-account quotas
+are separate from LiteLLM key and deployment limits; their current values are unknown here and
+must be taken from provider documentation or observed error responses. Do not probe them with load
+tests or retry indefinitely against an exhausted quota.
 
 Install the pinned upstream and project integrations from the repository root:
 
@@ -60,6 +63,7 @@ git clone https://github.com/LiteReality/LiteReality-Agent.git $env:TEMP\literea
 git -C $env:TEMP\litereality-agent checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
 py -3.12 -m pip install -e "$env:TEMP\litereality-agent[modal]"
 py -3.12 -m pip install -e experiments/litereality-agent-poc/deepagents_harness
+py -3.12 -m pip install -r experiments/litereality-agent-poc/requirements-physics.txt
 py -3.12 experiments/litereality-agent-poc/install_upstream.py $env:TEMP\litereality-agent
 ```
 

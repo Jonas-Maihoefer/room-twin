@@ -11,7 +11,9 @@ from langchain_core.tools import tool
 from .sandbox import PathDenied, PathPolicy
 
 BILD_ENDUNGEN = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
-MAX_ERGEBNISSE = 200
+MAX_ERGEBNISSE = 100
+MAX_LESEZEILEN = 200
+MAX_AUSGABEZEICHEN = 16_000
 
 
 # Baut die fünf Werkzeuge; sie teilen sich dieselbe PathPolicy.
@@ -19,8 +21,8 @@ def make_file_tools(policy: PathPolicy) -> list:
 
     # Liest Text mit Zeilennummern (offset ab 1, limit Zeilen) oder gibt ein Bild als Bild-Block zurück.
     @tool("Read")
-    def read(file_path: str, offset: int = 1, limit: int = 2000):
-        """Read a file. Text is returned with line numbers; images are returned as images."""
+    def read(file_path: str, offset: int = 1, limit: int = MAX_LESEZEILEN):
+        """Read a file progressively. Default is 200 lines; set limit=-1 to read the whole file."""
         try:
             pfad = policy.readable(file_path)
             if not pfad.is_file():
@@ -31,8 +33,17 @@ def make_file_tools(policy: PathPolicy) -> list:
                 return f"Image not sent to the coding model. Use analyze_images with this path: {policy.agent_path(pfad)}"
             zeilen = pfad.read_text(encoding="utf-8", errors="replace").splitlines()
             start = max(offset, 1) - 1
-            ausschnitt = zeilen[start:start + limit]
-            return "\n".join(f"{start + i + 1:>6}\t{z}" for i, z in enumerate(ausschnitt))
+            if limit == -1:
+                ende = len(zeilen)
+            else:
+                ende = min(len(zeilen), start + min(max(limit, 1), MAX_LESEZEILEN))
+            ausschnitt = zeilen[start:ende]
+            text = "\n".join(f"{start + i + 1:>6}\t{z}" for i, z in enumerate(ausschnitt))
+            if limit != -1 and len(text) > MAX_AUSGABEZEICHEN:
+                text = text[:MAX_AUSGABEZEICHEN] + "\n[output clipped; request a smaller line range]"
+            if ende < len(zeilen):
+                text += f"\n[showing lines {start + 1}-{ende} of {len(zeilen)}; continue with offset={ende + 1}]"
+            return text
         except PathDenied as fehler:
             return f"Error: {fehler}"
         except OSError as fehler:
@@ -86,7 +97,7 @@ def make_file_tools(policy: PathPolicy) -> list:
                     treffer.append(policy.agent_path(p))
                 except PathDenied:
                     continue
-            return "\n".join(treffer[:MAX_ERGEBNISSE]) or "(keine Treffer)"
+            return _compact_lines(treffer, "(keine Treffer)")
         except PathDenied as fehler:
             return f"Error: {fehler}"
         except (OSError, ValueError, NotImplementedError) as fehler:
@@ -104,14 +115,14 @@ def make_file_tools(policy: PathPolicy) -> list:
             for datei in dateien:
                 try:
                     echt = policy.readable(datei)
-                    for nr, zeile in enumerate(echt.read_text(encoding="utf-8").splitlines(), 1):
+                    for nr, zeile in enumerate(echt.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                         if regex.search(zeile):
                             treffer.append(f"{policy.agent_path(echt)}:{nr}:{zeile}")
                 except (PathDenied, UnicodeDecodeError, OSError):
                     continue
                 if len(treffer) >= MAX_ERGEBNISSE:
                     break
-            return "\n".join(treffer[:MAX_ERGEBNISSE]) or "(keine Treffer)"
+            return _compact_lines(treffer, "(keine Treffer)")
         except PathDenied as fehler:
             return f"Error: {fehler}"
         except (re.error, OSError) as fehler:
@@ -126,7 +137,7 @@ def make_file_tools(policy: PathPolicy) -> list:
             if not ordner.is_dir():
                 return f"Error: kein Ordner: {path}"
             eintraege = sorted(f"{p.name}/" if p.is_dir() else p.name for p in ordner.iterdir())
-            return "\n".join(eintraege[:MAX_ERGEBNISSE]) or "(leer)"
+            return _compact_lines(eintraege, "(leer)")
         except PathDenied as fehler:
             return f"Error: {fehler}"
         except OSError as fehler:
@@ -156,3 +167,13 @@ def make_file_tools(policy: PathPolicy) -> list:
             return f"Error: visual analysis failed: {type(error).__name__}: {error}"
 
     return [read, write, edit, glob, grep, ls, analyze_images]
+
+
+def _compact_lines(lines: list[str], empty: str) -> str:
+    selected = lines[:MAX_ERGEBNISSE]
+    text = "\n".join(selected) or empty
+    if len(lines) > len(selected):
+        text += f"\n[showing {len(selected)} of {len(lines)} results]"
+    if len(text) > MAX_AUSGABEZEICHEN:
+        text = text[:MAX_AUSGABEZEICHEN] + "\n[output clipped; narrow the search]"
+    return text

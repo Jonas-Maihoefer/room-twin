@@ -1,0 +1,3 @@
+# The pinned upstream `sim check` calls trimesh's scipy.spatial.ConvexHull implementation.
+# MuJoCo, CoACD, and Trimesh come from the pinned upstream package requirements.
+scipy>=1.13,<2

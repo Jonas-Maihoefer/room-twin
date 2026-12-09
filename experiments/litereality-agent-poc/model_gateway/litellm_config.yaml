@@ -9,7 +9,8 @@ model_list:
       api_key: os.environ/TUDAGPT2_API_KEY
       timeout: 180
       max_retries: 0
-      max_tokens: 8192
+      # The Deep Agents client supplies a configurable output limit. A deployment max_tokens
+      # here would clamp procedural requests (including the 16,384-token role setting).
   - model_name: vision
     litellm_params: &vision
       model: openai/gwdg/qwen3.5-397b-a17b

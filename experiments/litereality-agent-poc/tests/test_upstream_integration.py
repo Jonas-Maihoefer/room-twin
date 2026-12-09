@@ -21,6 +21,7 @@ import pytest
 
 from install_upstream import (
     PIN,
+    _install_procedural_preview_framing,
     _install_procedural_validation_fail_closed,
     _install_procedural_workspace,
     install,
@@ -47,7 +48,7 @@ def test_procedural_workspace_patch_is_idempotent_and_job_scoped(tmp_path):
 
     assert generator.read_text(encoding="utf-8") == patched
     assert "cwd=job.glb.parent" in patched
-    assert "read_roots=(job.image.parent, AGENT_PKG)" in patched
+    assert "read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME)" in patched
     assert 'capability_tools=("fetch_material",)' in patched
     assert "capability_scene=job.glb.parent" in patched
     assert "controlled PBR texture retrieval" in patched
@@ -63,12 +64,53 @@ def test_procedural_workspace_patch_rejects_unknown_layout(tmp_path):
         _install_procedural_workspace(package)
 
 
+def test_procedural_workspace_patch_migrates_broad_legacy_read_roots(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    generator.write_text(
+        '    spec = providers.SessionSpec(\n'
+        '        prompt=prompt,\n'
+        '        cwd=job.glb.parent,\n'
+        '        read_roots=(job.image.parent, AGENT_PKG),\n'
+        '        capability_tools=("fetch_material",),\n'
+        '        capability_scene=job.glb.parent,\n'
+        '    )\n',
+        encoding="utf-8",
+    )
+
+    _install_procedural_workspace(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_workspace(package)
+
+    assert generator.read_text(encoding="utf-8") == patched
+    assert "read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME)" in patched
+
+
+def test_preview_framing_patch_is_repeatable_and_keeps_tall_objects_in_frame(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    renderer = (package / "models" / "object_generation" / "articulated-glb-agent" / ".claude"
+                / "skills" / "image-to-articulated-glb" / "scripts" / "render_glb_preview.py")
+    renderer.parent.mkdir(parents=True)
+    renderer.write_text("    cam.location = center + direction * radius * 2.6\n", encoding="utf-8")
+
+    _install_procedural_preview_framing(package)
+    patched = renderer.read_text(encoding="utf-8")
+    _install_procedural_preview_framing(package)
+
+    assert renderer.read_text(encoding="utf-8") == patched
+    assert "radius * 4.2" in patched
+    assert "camera framing fits object height" in patched
+
+
 def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
     package = tmp_path / "src" / "litereality_agent"
     generator = package / "models" / "object_generation" / "generate.py"
     generator.parent.mkdir(parents=True)
     generator.write_text(
         'PROBE_SCRIPT = AGENT_PKG / ".claude" / "probe_glb.py"\n'
+        'COMPLETENESS_SCRIPT = AGENT_PKG / ".claude" / "completeness_check.py"\n'
+        '    completeness: dict = field(default_factory=dict)  # last reference-vs-render VLM report\n'
         '        return json.loads(proc.stdout)\n'
         '    except Exception as e:  # noqa: BLE001\n'
         '        return {"pass": True, "violations": [], "probe_error": f"{type(e).__name__}: {e}"}\n'
@@ -77,9 +119,28 @@ def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
         '        return json.loads(proc.stdout)\n'
         '    except Exception as e:  # noqa: BLE001\n'
         '        return {"pass": True, "missing": [], "notes": f"completeness error: {type(e).__name__}"}\n'
-        'report.get("pass", True)\nreport.get("pass", True)\n',
+        'report.get("pass", True)\nreport.get("pass", True)\n'
+        '            if await asyncio.to_thread(verify, job):\n'
+        '                # Passed geometry; now the completeness gate (VLM: does it match the reference?).\n'
+        '                comp = (\n'
+        '                    {"pass": True}\n'
+        '                    if getattr(args, "no_completeness", False)\n'
+        '                    else await asyncio.to_thread(completeness_report, job)\n'
+        '                )\n'
+        'if comp.get("pass", True):\n',
         encoding="utf-8",
     )
+    checker = (package / "models" / "object_generation" / "articulated-glb-agent" / ".claude"
+               / "skills" / "image-to-articulated-glb" / "scripts" / "completeness_check.py")
+    checker.parent.mkdir(parents=True)
+    checker.write_text(
+        'if m else {"pass": True, "missing": [], "notes": "unparsed"}\n'
+        'return {"pass": True, "missing": [], "notes": "no renders to compare", "error": "no_renders"}\n'
+        'return {"pass": True, "missing": [], "notes": f"vlm error: {type(e).__name__}", "error": str(e)}\n'
+        '    data.setdefault("pass", True)\n'
+        '    data.setdefault("missing", [])\n'
+        '    data.setdefault("notes", "")\n'
+        '    return data\n', encoding="utf-8")
 
     _install_procedural_validation_fail_closed(package)
     patched = generator.read_text(encoding="utf-8")
@@ -90,6 +151,14 @@ def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
     assert 'report.get("pass", False)' in patched
     assert "probe exited" in patched and "completeness check exited" in patched
     assert "reference image or rendered previews unavailable" in patched
+    assert 'if comp.get("pass", False):' in patched
+    assert 'job.physics = physics' in patched
+    assert 'physics simulation failed' in patched
+    assert 'no_completeness' not in patched
+    checker_text = checker.read_text(encoding="utf-8")
+    assert "completeness fails closed" in checker_text
+    assert 'setdefault("pass", False)' in checker_text
+    assert '"pass": False' in checker_text
 
 
 class _Settings:

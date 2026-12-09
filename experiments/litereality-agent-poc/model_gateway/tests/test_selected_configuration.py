@@ -18,9 +18,9 @@ def test_gateway_routes_only_to_the_selected_tuda_models():
     assert models["vision-multi"]["model"] == "openai/gwdg/qwen3.5-397b-a17b"
     assert models["vision"]["model"] == models["vision-multi"]["model"]
     assert models["vision"]["max_tokens"] == models["vision-multi"]["max_tokens"] == 8192
-    assert models["coding"]["max_tokens"] == models["author"]["max_tokens"] == \
-        models["materials"]["max_tokens"] == models["refine"]["max_tokens"] == \
-        models["procedural"]["max_tokens"] == 8192
+    assert "max_tokens" not in models["coding"]
+    assert all("max_tokens" not in models[role] for role in
+               ("author", "materials", "refine", "procedural"))
     assert models["coding"]["api_base"] == models["vision"]["api_base"] == models["vision-multi"]["api_base"] == \
         "https://tudagpt2.hrz.tu-darmstadt.de/api"
     assert models["coding"]["api_key"] == models["vision"]["api_key"] == \
@@ -63,11 +63,38 @@ def test_existing_key_migration_adds_multi_alias_and_removes_tuda_budget(tmp_pat
     env_file.write_text("LITELLM_MASTER_KEY=sk-master-test\n")
     client_file.write_text("LITELLM_VIRTUAL_KEY=sk-virtual-test\n")
     calls = []
-    monkeypatch.setattr(gateway_admin, "call", lambda method, path, key, body, secrets=None:
-                        (calls.append((method, path, body)) or (200, {})))
+    def fake_call(method, path, key, body=None, secrets=None):
+        calls.append((method, path, body))
+        if path == "/key/info":
+            return 200, {"info": {"tpm_limit": None, "rpm_limit": 30,
+                                   "max_parallel_requests": 4}}
+        return 200, {}
+    monkeypatch.setattr(gateway_admin, "call", fake_call)
     monkeypatch.setattr(sys, "argv", ["gateway_admin.py", "update-limits", "--env", str(env_file),
                                        "--client-env", str(client_file)])
     assert gateway_admin.main() == 0
     method, path, body = calls[0]
     assert (method, path) == ("POST", "/key/update")
     assert body["max_budget"] is None and "vision-multi" in body["models"]
+    assert body["tpm_limit"] is None
+    assert calls[1][0:2] == ("GET", "/key/info")
+
+
+def test_optional_tpm_limit_can_be_set_explicitly(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, str(GATEWAY))
+    import gateway_admin
+
+    env_file, client_file = tmp_path / ".env", tmp_path / ".env.client"
+    env_file.write_text("LITELLM_MASTER_KEY=sk-master-test\n")
+    client_file.write_text("LITELLM_VIRTUAL_KEY=sk-virtual-test\n")
+    calls = []
+    def fake_call(method, path, key, body=None, secrets=None):
+        calls.append((method, path, body))
+        return (200, {"info": {"tpm_limit": 12345, "rpm_limit": 30,
+                                "max_parallel_requests": 4}} if path == "/key/info" else {})
+    monkeypatch.setattr(gateway_admin, "call", fake_call)
+    monkeypatch.setattr(sys, "argv", ["gateway_admin.py", "update-limits", "--env", str(env_file),
+                                       "--client-env", str(client_file), "--tpm", "12345"])
+    assert gateway_admin.main() == 0
+    assert calls[0][2]["tpm_limit"] == 12345

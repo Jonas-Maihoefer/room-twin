@@ -1,4 +1,5 @@
 -r requirements-remote.txt
+-r requirements-physics.txt
 pytest>=8.0
 PyYAML>=6,<7
 Pillow>=10

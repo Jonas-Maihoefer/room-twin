@@ -94,7 +94,8 @@ def main() -> int:
     ap.add_argument("--env", default=str(HERE.parent / ".env"), help="experiment secrets file")
     ap.add_argument("--client-env", default=str(HERE / ".env.client"), help="where the virtual key is stored")
     ap.add_argument("--rpm", type=int, default=30, help="requests per minute for the scoped key")
-    ap.add_argument("--tpm", type=int, default=50000, help="tokens per minute for the scoped key")
+    ap.add_argument("--tpm", type=int, default=None,
+                    help="optional tokens-per-minute limit (omitted by default)")
     ap.add_argument("--max-parallel-requests", type=int, default=4,
                     help="maximum concurrent requests for the scoped key")
     args = ap.parse_args()
@@ -123,8 +124,10 @@ def main() -> int:
         if not master:
             print("LITELLM_MASTER_KEY missing in", args.env); return 2
         body = {"models": ROLE_ALIASES, "rpm_limit": args.rpm,
-                "tpm_limit": args.tpm, "max_parallel_requests": args.max_parallel_requests,
+                "max_parallel_requests": args.max_parallel_requests,
                 "key_alias": "litereality-poc-local-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "metadata": {"issue": "29"}}
+        if args.tpm is not None:
+            body["tpm_limit"] = args.tpm
         status, payload = call("POST", "/key/generate", master, body, secrets=[master])
         if status != 200 or not isinstance(payload, dict) or "key" not in payload:
             print("create-key failed:", status, payload); return 1
@@ -134,7 +137,8 @@ def main() -> int:
             f"LITELLM_BASE_URL={BASE}\nLITELLM_VIRTUAL_KEY={key}\n", encoding="utf-8")
         print(f"scoped virtual key written to {args.client_env}")
         print(f"models={ROLE_ALIASES} max_budget=unlimited rpm={args.rpm} "
-              f"tpm={args.tpm} max_parallel_requests={args.max_parallel_requests}")
+              f"tpm={args.tpm if args.tpm is not None else 'unlimited'} "
+              f"max_parallel_requests={args.max_parallel_requests}")
         return 0
 
     if args.command == "update-limits":
@@ -142,14 +146,31 @@ def main() -> int:
             print("LITELLM_MASTER_KEY missing in", args.env); return 2
         if not virtual:
             print("no LITELLM_VIRTUAL_KEY in", args.client_env, "- run create-key first"); return 2
+        # LiteLLM treats omission as "leave unchanged". Explicit null migrates old keys by
+        # clearing their former TPM limit; a numeric --tpm opts back into a local cap.
         body = {"key": virtual, "models": ROLE_ALIASES, "max_budget": None,
                 "rpm_limit": args.rpm, "tpm_limit": args.tpm,
                 "max_parallel_requests": args.max_parallel_requests}
         status, payload = call("POST", "/key/update", master, body, secrets=secrets)
         if status != 200:
             print("update-limits failed:", status, payload); return 1
-        print(f"updated scoped key limits rpm={args.rpm} tpm={args.tpm} "
-              f"max_parallel_requests={args.max_parallel_requests}")
+        status, payload = call("GET", "/key/info", virtual, secrets=secrets)
+        info = payload.get("info", {}) if isinstance(payload, dict) else {}
+        if status != 200:
+            print("update-limits applied but effective limits could not be verified:", status, payload)
+            return 1
+        expected_tpm = args.tpm
+        if info.get("tpm_limit") != expected_tpm:
+            print("update-limits verification failed: effective tpm_limit is",
+                  info.get("tpm_limit"), "expected", expected_tpm)
+            return 1
+        if info.get("rpm_limit") != args.rpm or info.get("max_parallel_requests") != args.max_parallel_requests:
+            print("update-limits verification failed: request-rate or concurrency limit changed unexpectedly",
+                  {k: info.get(k) for k in ("rpm_limit", "max_parallel_requests")})
+            return 1
+        print(f"updated scoped key limits rpm={args.rpm} "
+              f"tpm={args.tpm if args.tpm is not None else 'unlimited'} "
+              f"max_parallel_requests={args.max_parallel_requests}; verified effective configuration")
         return 0
 
     if not virtual:

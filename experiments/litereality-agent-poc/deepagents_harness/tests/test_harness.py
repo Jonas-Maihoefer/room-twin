@@ -68,6 +68,13 @@ async def test_model_only_sees_allowed_tools(tmp_path):
     }
 
 
+async def test_procedural_execution_exposes_trusted_upstream_validation_tools(tmp_path):
+    h, modell = harness_mit(AIMessage(content="done"))
+    spec = Spec(cwd=tmp_path, file_tools=("Read", "Write", "Edit", "Glob", "Grep", "Bash"))
+    await sammle(h, spec)
+    assert {"Bash", "check_physics", "check_completeness"}.issubset(modell.gesehen[0])
+
+
 async def test_escape_attempt_is_blocked_and_reported_as_error_result_block(tmp_path):
     raum = tmp_path / "raum"
     raum.mkdir()
@@ -109,6 +116,40 @@ async def test_timeout_ends_gracefully_with_stopped(tmp_path):
     h = DeepAgentsHarness(lambda spec: Langsam(messages=iter([AIMessage(content="x")])))
     out = await sammle(h, Spec(cwd=tmp_path, timeout_seconds=0.3))
     assert out[-1].stopped.startswith("wall time budget") and not out[-1].is_error
+
+
+@pytest.mark.parametrize("message,expected", [
+    (AIMessage(content="partial", response_metadata={"finish_reason": "length"}), "truncated"),
+    (AIMessage(content="", invalid_tool_calls=[{"name": "Write", "args": "{", "id": "bad",
+                                                "error": "invalid JSON"}]), "invalid or incomplete"),
+    (AIMessage(content=""), "empty response"),
+])
+async def test_incomplete_or_empty_model_output_fails_without_executing_tools(tmp_path, message, expected):
+    h, _ = harness_mit(message)
+    out = await sammle(h, Spec(cwd=tmp_path))
+    assert out[-1].is_error and expected in out[-1].result
+    assert not list(tmp_path.glob("*.py"))
+
+
+async def test_rate_limit_failure_is_identified_and_not_reported_as_success(tmp_path):
+    class RateLimited(Fake):
+        def _generate(self, *a, **k):
+            raise RuntimeError("429 rate limit exhausted")
+
+        async def _agenerate(self, *a, **k):
+            raise RuntimeError("429 rate limit exhausted")
+
+    h = DeepAgentsHarness(lambda spec: RateLimited(messages=iter([])))
+    out = await sammle(h, Spec(cwd=tmp_path))
+    assert out[-1].is_error and out[-1].stopped.startswith("rate limit exhausted")
+
+
+async def test_truncated_turn_gets_one_bounded_workspace_continuation(tmp_path):
+    truncated = AIMessage(content="partial", response_metadata={"finish_reason": "length"})
+    h, _ = harness_mit(truncated, AIMessage(content="continued from the workspace"))
+    out = await sammle(h, Spec(cwd=tmp_path))
+    assert not out[-1].is_error and out[-1].result == "continued from the workspace"
+    assert out[-1].num_turns == 2
 
 
 async def test_model_error_becomes_error_result(tmp_path):
