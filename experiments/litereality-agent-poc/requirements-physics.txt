@@ -1,3 +1,5 @@
 # The pinned upstream `sim check` calls trimesh's scipy.spatial.ConvexHull implementation.
 # MuJoCo, CoACD, and Trimesh come from the pinned upstream package requirements.
+# Pinned upstream RoomPlan wall-hole extraction also calls trimesh.contains(), which needs Rtree.
 scipy>=1.13,<2
+rtree==1.4.1

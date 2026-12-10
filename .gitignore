@@ -43,4 +43,7 @@ build/
 processed-scans/
 frames/
 
+# LiteReality-Agent Issue #30 generated room runs (potentially large model assets)
+experiments/litereality-agent-poc/runs/
+
 

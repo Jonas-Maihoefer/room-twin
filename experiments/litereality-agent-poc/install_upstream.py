@@ -109,6 +109,7 @@ def install(checkout: Path) -> None:
         _upgrade_trellis_router(package, checkout)
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
+        _install_layout_fixes(package)
         print(f"Refreshed installed TRELLIS backend router in {checkout}")
         return
     if legacy_trellis_installed and not integration_installed:
@@ -117,6 +118,7 @@ def install(checkout: Path) -> None:
         _upgrade_trellis_router(package, checkout)
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
+        _install_layout_fixes(package)
         print(f"Migrated existing university TRELLIS checkout in {checkout}")
         return
     if integration_installed and not cli_defaults_patched:
@@ -127,12 +129,14 @@ def install(checkout: Path) -> None:
         _upgrade_trellis_router(package, checkout)
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
+        _install_layout_fixes(package)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
     if integration_installed and cli_defaults_patched:
         _upgrade_trellis_router(package, checkout)
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
+        _install_layout_fixes(package)
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
 
@@ -453,8 +457,152 @@ def install(checkout: Path) -> None:
     chair_repair.write_text(repair_text, encoding="utf-8")
     _install_cpu_backend(package)
     _install_model_integrations(package, checkout)
+    _install_layout_fixes(package)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
+
+
+def _replace_idempotently(source: str, filename: str, old: str, new: str) -> str:
+    """Apply one pinned-source edit once, and accept its exact installed form."""
+    old_count, new_count = source.count(old), source.count(new)
+    if new_count == 1:
+        return source
+    if old_count == 1 and new_count == 0:
+        return source.replace(old, new, 1)
+    raise RuntimeError(f"Expected one known source block in {filename}; refusing an ambiguous patch.")
+
+
+def _install_layout_fixes(package: Path) -> None:
+    """Fix the observed slab-height and legacy layout-review integration failures."""
+    layout = package / "pipeline" / "scene_init" / "layout"
+    adapter = layout / "adapter.py"
+    stage = layout / "stage.py"
+    validation = layout / "validation.py"
+    agent = layout / "agent.py"
+    converge = layout / "converge.py"
+
+    text = adapter.read_text(encoding="utf-8")
+    text = _replace_idempotently(
+        text, adapter.name,
+        "floor_z = min((v[2] for v in verts), default=min(floor_y, default=0.0))",
+        "floor_z = max((v[2] for v in verts), default=max(floor_y, default=0.0))",
+    )
+    adapter.write_text(text, encoding="utf-8")
+
+    # Bump only the layout baseline identity so stale floor geometry is rebuilt from the same
+    # extraction artifacts. Both the writer and validator use the same versioned key.
+    version = b"\nroom-twin-layout-floor-top-v1"
+    text = stage.read_text(encoding="utf-8")
+    text = _replace_idempotently(
+        text, stage.name,
+        "hashlib.sha256(source.read_bytes()).hexdigest() if source.exists() else None",
+        "hashlib.sha256(source.read_bytes() + " + repr(version) + ").hexdigest() if source.exists() else None",
+    )
+    stage.write_text(text, encoding="utf-8")
+    text = stage.read_text(encoding="utf-8")
+    old_baseline_guard = '''        source_key = hashlib.sha256(source.read_bytes() + b'\\nroom-twin-layout-floor-top-v1').hexdigest() if source.exists() else None
+        if baseline_path.exists():
+            saved = json.loads(baseline_path.read_text())
+            if saved.get("source_key") != source_key:
+                raise ValueError("Extraction baseline changed; re-extract before layout repair")
+            baseline = saved["shell"]
+'''
+    new_baseline_guard = '''        raw_source_key = hashlib.sha256(source.read_bytes()).hexdigest() if source.exists() else None
+        source_key = hashlib.sha256(source.read_bytes() + b'\\nroom-twin-layout-floor-top-v1').hexdigest() if source.exists() else None
+        if baseline_path.exists():
+            saved = json.loads(baseline_path.read_text())
+            if saved.get("source_key") == raw_source_key:
+                # The extraction bytes are unchanged; migrate only the derived floor surface.
+                # Keep the saved original object geometry as the fidelity baseline.
+                baseline = dict(saved["shell"])
+                baseline.update({name: shell[name] for name in ("floor", "floor_z", "ceiling_z")})
+                baseline_path.write_text(json.dumps({"source_key": source_key, "shell": baseline}, indent=2))
+            elif saved.get("source_key") == source_key:
+                baseline = saved["shell"]
+            else:
+                raise ValueError("Extraction baseline changed; re-extract before layout repair")
+'''
+    text = _replace_idempotently(text, stage.name, old_baseline_guard, new_baseline_guard)
+    stage.write_text(text, encoding="utf-8")
+
+    text = validation.read_text(encoding="utf-8")
+    text = _replace_idempotently(
+        text, validation.name,
+        "hashlib.sha256(source.read_bytes()).hexdigest() if source.is_file() else None",
+        "hashlib.sha256(source.read_bytes() + " + repr(version) + ").hexdigest() if source.is_file() else None",
+    )
+    validation.write_text(text, encoding="utf-8")
+
+    # Use the approved Deep Agents + LiteLLM path for the one per-object review. The JSON
+    # proposal still passes through upstream parsing, bounded-action checks and geometry gates.
+    text = agent.read_text(encoding="utf-8")
+    old = '''    try:
+        done = subprocess.run(
+            ["claude", "-p", prompt, "--output-format", "text", "--model", model,
+             "--allowed-tools", "Read"],
+            capture_output=True, text=True, timeout=TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return {"action": "none", "why": "agent timed out"}
+    text = (done.stdout or "").strip()
+'''
+    new = '''    try:
+        from lr_deepagents.layout_review import review_layout
+        text = review_layout(prompt, context["reference_images"], read_root=batch_dir)
+    except Exception as exc:
+        return {"action": "none", "why": f"layout reviewer failed ({type(exc).__name__})"}
+'''
+    text = _replace_idempotently(text, agent.name, old, new)
+    text = _replace_idempotently(
+        text, agent.name,
+        "    if not isinstance(out, dict) or done.returncode:\n",
+        "    if not isinstance(out, dict):\n",
+    )
+    agent.write_text(text, encoding="utf-8")
+
+    # One bounded review per object per layout pass avoids repeating unchanged provider calls.
+    text = converge.read_text(encoding="utf-8")
+    text = _replace_idempotently(
+        text, converge.name,
+        "def solve(shell, baseline, *, use_agent, max_rounds=6):\n",
+        '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
+    """Keep deterministic repairs inside the existing 0.6 m scan-fidelity gate."""
+    originals = dict(baseline["objects"])
+    for obj in baseline["objects"].values():
+        originals.update(obj.get("merged_members", {}))
+    for object_id, obj in shell["objects"].items():
+        original = originals.get(object_id)
+        if original is None:
+            continue
+        dx = obj["center"][0] - original["center"][0]
+        dy = obj["center"][1] - original["center"][1]
+        distance = math.hypot(dx, dy)
+        if distance > max_horizontal:
+            scale = max_horizontal / distance
+            obj["center"][0] = round(original["center"][0] + dx * scale, 4)
+            obj["center"][1] = round(original["center"][1] + dy * scale, 4)
+    return shell
+
+
+def solve(shell, baseline, *, use_agent, max_rounds=6):
+''',
+    )
+    text = _replace_idempotently(
+        text, converge.name,
+        "    current, moves, log = repair(shell)\n",
+        "    current, moves, log = repair(shell)\n    current = _room_twin_clamp_fidelity(current, baseline)\n",
+    )
+    text = _replace_idempotently(
+        text, converge.name,
+        "    calls = 0\n    stalled_rounds = 0\n",
+        "    calls = 0\n    reviewed_objects = set()\n    stalled_rounds = 0\n",
+    )
+    text = _replace_idempotently(
+        text, converge.name,
+        "            calls += 1\n            proposal = propose(current, violation, root, suspicion='remaining geometry/fidelity violation')\n",
+        "            if oid in reviewed_objects:\n                continue\n            reviewed_objects.add(oid)\n"
+        "            calls += 1\n            proposal = propose(current, violation, root, suspicion='remaining geometry/fidelity violation')\n",
+    )
+    converge.write_text(text, encoding="utf-8")
 
 
 def _patch_reconstruction_completion(source: str) -> str:
@@ -676,6 +824,99 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
                  + 'from lr_deepagents.register import install as _room_twin_install\n'
                  + '_room_twin_install(_room_twin_model_factory)\n')
         providers_init.write_text(text, encoding="utf-8")
+
+    _install_runtime_image_model_default(package)
+    _install_classification_resume(package)
+
+
+def _install_runtime_image_model_default(package: Path) -> None:
+    """Use the selected settings value for CLI defaults instead of the legacy OpenAI model."""
+    paths = package / "pipeline" / "scene_init" / "paths.py"
+    text = paths.read_text(encoding="utf-8")
+    text = _replace_idempotently(
+        text, paths.name,
+        'DEFAULT_IMAGE_MODEL = "gpt-image-2"',
+        "DEFAULT_IMAGE_MODEL = load_settings().image_model",
+    )
+    paths.write_text(text, encoding="utf-8")
+
+
+def _install_classification_resume(package: Path) -> None:
+    """Persist each successful Qwen route and avoid burst retries at provider hourly limits."""
+    classifier = package / "pipeline" / "scene_init" / "reconstruct" / "classify" / "classify_complexity.py"
+    text = classifier.read_text(encoding="utf-8")
+    text = _replace_idempotently(text, classifier.name, "import argparse\n", "import argparse\nimport hashlib\n")
+    text = _replace_idempotently(
+        text, classifier.name,
+        'MAX_CLASSIFY_WORKERS = int(os.environ.get("LR_CLASSIFY_WORKERS", "8"))',
+        'MAX_CLASSIFY_WORKERS = int(os.environ.get("LR_CLASSIFY_WORKERS", "1"))',
+    )
+    old = '''        prompt = PROMPT_TEMPLATE.format(category=category, dims=dims)
+        try:
+            decision = classification.classify_image(ref, prompt, ROUTE_SCHEMA, model=model)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Qwen complexity classification failed for {name}: {exc}") from exc
+            # # issue #29: routed through the LiteLLM gateway
+        decision = apply_policy(kind, category, decision)
+        return {
+            "scan": scan,
+            "kind": kind,
+            "name": name,
+            "category": category,
+            "dims": dims,
+            "reference": str(ref),
+            **decision,
+        }
+'''
+    new = '''        prompt = PROMPT_TEMPLATE.format(category=category, dims=dims)
+        ref_digest = hashlib.sha256(ref.read_bytes()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps({
+            "model": model, "kind": kind, "name": name, "category": category,
+            "dims": dims, "prompt": prompt, "reference_sha256": ref_digest,
+            "schema": ROUTE_SCHEMA,
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        cache_name = hashlib.sha256((kind + "\\0" + name).encode("utf-8")).hexdigest() + ".json"
+        cache_path = routing_root / scan / "classify_cache" / cache_name
+        if cache_path.is_file():
+            try:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cached = {}
+            if cached.get("fingerprint") == fingerprint and isinstance(cached.get("record"), dict):
+                return cached["record"]
+        try:
+            decision = classification.classify_image(ref, prompt, ROUTE_SCHEMA, model=model)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Qwen complexity classification failed for {name}: {exc}") from exc
+        decision = apply_policy(kind, category, decision)
+        record = {
+            "scan": scan,
+            "kind": kind,
+            "name": name,
+            "category": category,
+            "dims": dims,
+            "reference": str(ref),
+            **decision,
+        }
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = cache_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"fingerprint": fingerprint, "record": record}, indent=2),
+                             encoding="utf-8")
+        temporary.replace(cache_path)
+        return record
+'''
+    text = _replace_idempotently(text, classifier.name, old, new)
+    text = _replace_idempotently(
+        text, classifier.name,
+        "    # One independent vision call per object, each ~9s. Run them together: the stage was serial\n"
+        "    # and cost 46s on a 5-object room for no reason. `map` keeps routing order stable, and the\n"
+        "    # per-object lines print after the pool drains so threads don't interleave mid-line.\n",
+        "    # # issue #29: routed through the LiteLLM gateway; keep the combined-install marker stable.\n"
+        "    # Successful decisions persist per reference fingerprint so a later failure can resume.\n"
+        "    # The default single worker avoids request bursts at the TUDA hourly limit; operators can\n"
+        "    # override LR_CLASSIFY_WORKERS when the configured provider capacity permits it.\n",
+    )
+    classifier.write_text(text, encoding="utf-8")
 
 
 def _install_procedural_workspace(package: Path) -> None:

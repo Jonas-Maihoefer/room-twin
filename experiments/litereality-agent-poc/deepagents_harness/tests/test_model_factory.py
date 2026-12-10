@@ -38,15 +38,22 @@ def test_procedural_model_gets_higher_response_budget_only_by_default(tmp_path, 
     monkeypatch.setenv("LITELLM_CLIENT_ENV", str(client_env))
     monkeypatch.delenv("LR_GATEWAY_MAX_TOKENS", raising=False)
     procedural = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="procedural")
+    layout = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="layout")
     author = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="author")
     assert procedural.model_name == author.model_name == "coding"
     assert procedural.max_tokens == 16384
+    assert layout.max_tokens == 2048
     assert author.max_tokens == 8192
     assert procedural.reasoning_effort == "low"
+    assert layout.reasoning_effort == "none"
 
     monkeypatch.setenv("LR_GATEWAY_MAX_TOKENS", "9000")
     overridden = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="procedural")
     assert overridden.max_tokens == 9000
+
+    monkeypatch.setenv("LR_LAYOUT_GATEWAY_MAX_TOKENS", "1200")
+    layout_override = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="layout")
+    assert layout_override.max_tokens == 1200
 
 
 def test_deepseek_reasoning_effort_is_configurable_from_observed_procedural_default(tmp_path, monkeypatch):
