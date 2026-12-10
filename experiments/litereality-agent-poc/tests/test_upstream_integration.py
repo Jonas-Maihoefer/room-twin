@@ -562,6 +562,29 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     assert executions == [True]
 
 
+def test_pipeline_runner_persists_scan_run_and_stage_usage_context(monkeypatch, tmp_path, upstream):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.result import StageResult, StageStatus
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.stage import Stage
+
+    monkeypatch.delenv("LR_RUN_ID", raising=False)
+    context = RunContext("scan-usage", tmp_path, tmp_path / "scene", tmp_path, tmp_path, _Settings())
+    observed = []
+
+    def run(_context, _options):
+        observed.append({key: os.environ.get(key) for key in ("LR_RUN_ID", "LR_STAGE_ID", "LITEREALITY_SCAN")})
+        return StageResult("reconstruct", StageStatus.COMPLETED)
+
+    stage = Stage("reconstruct", run, is_complete=lambda _context: False)
+    runner = PipelineRunner((stage,))
+    runner.run_stage(context, "reconstruct")
+    saved = json.loads(context.state_path.read_text(encoding="utf-8"))
+    assert observed == [{"LR_RUN_ID": saved["run_id"], "LR_STAGE_ID": "reconstruct", "LITEREALITY_SCAN": "scan-usage"}]
+    runner.run_stage(context, "reconstruct")
+    assert observed[1]["LR_RUN_ID"] == observed[0]["LR_RUN_ID"]
+
+
 def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
     monkeypatch, tmp_path, upstream
 ):
@@ -595,6 +618,9 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
     metadata.update(status="done", job_id="cached-job", glb_sha256=upstream.remote._sha256(output.read_bytes()))
     upstream.remote._atomic_json(recon_root / "Chair0.trellis.json", metadata)
     assert upstream.stage.complete(context) is True
+    metadata["seed"] = 7  # stale sidecar values must not define the effective request
+    upstream.remote._atomic_json(recon_root / "Chair0.trellis.json", metadata)
+    assert upstream.stage.complete(context) is False
 
     output.write_bytes(b"corrupt")
     assert upstream.stage.complete(context) is False

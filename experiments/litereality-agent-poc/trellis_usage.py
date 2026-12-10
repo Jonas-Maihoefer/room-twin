@@ -11,11 +11,16 @@ def load_records(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
     rows = []
     for path in paths:
         source = Path(path)
-        if not source.exists():
-            continue
-        for line in source.read_text(encoding="utf-8").splitlines():
+        try:
+            contents = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise OSError(f"TRELLIS usage log is missing or unreadable: {source}") from exc
+        for line_number, line in enumerate(contents.splitlines(), start=1):
             if line.strip():
-                value = json.loads(line)
+                try:
+                    value = json.loads(line)
+                except ValueError as exc:
+                    raise ValueError(f"Incomplete TRELLIS usage record in {source}:{line_number}") from exc
                 if not isinstance(value, dict):
                     raise ValueError(f"Invalid TRELLIS usage record in {source}")
                 rows.append(value)
@@ -33,10 +38,12 @@ def aggregate(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
             raise ValueError("Every TRELLIS usage record needs a stable record, job, call, or attempt ID")
         unique[str(stable_id)] = row
     rows = list(unique.values())
-    generated = [r for r in rows if not r.get("cache_reused")]
-    known_actual = [r["actual_cost_usd"] for r in generated if isinstance(r.get("actual_cost_usd"), (int, float))]
-    estimates = [r["estimated_gpu_cost_usd"] for r in generated if isinstance(r.get("estimated_gpu_cost_usd"), (int, float))]
-    unknown = sum(1 for r in generated if r.get("actual_cost_usd") is None)
+    generated = [r for r in rows if not r.get("cache_reused")
+                 and r.get("event_type") not in {"readiness_check", "fallback_decision"}]
+    chargeable = [r for r in generated if r.get("charge_risk") != "none"]
+    known_actual = [r["actual_cost_usd"] for r in chargeable if isinstance(r.get("actual_cost_usd"), (int, float))]
+    estimates = [r["estimated_gpu_cost_usd"] for r in chargeable if isinstance(r.get("estimated_gpu_cost_usd"), (int, float))]
+    unknown = sum(1 for r in chargeable if r.get("actual_cost_usd") is None)
     providers = {}
     for provider in ("university", "modal"):
         group = [r for r in generated if r.get("actual_backend") == provider or r.get("provider") in {provider, f"trellis-{provider}"}]
@@ -46,7 +53,7 @@ def aggregate(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
             "failures": sum(r.get("status") in {"failed", "ambiguous"} for r in group),
             "known_actual_usd": round(sum(r["actual_cost_usd"] for r in group if isinstance(r.get("actual_cost_usd"), (int, float))), 8),
             "estimated_gpu_usd": round(sum(r["estimated_gpu_cost_usd"] for r in group if isinstance(r.get("estimated_gpu_cost_usd"), (int, float))), 8),
-            "unknown_charge_attempts": sum(r.get("actual_cost_usd") is None for r in group),
+            "unknown_charge_attempts": sum(r.get("actual_cost_usd") is None and r.get("charge_risk") != "none" for r in group),
         }
     scans = {}
     for scan_id in sorted({str(r.get("scan_id") or "unknown") for r in rows}):
@@ -59,7 +66,7 @@ def aggregate(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
                                            if isinstance(r.get("actual_cost_usd"), (int, float))), 8),
             "estimated_gpu_usd": round(sum(r["estimated_gpu_cost_usd"] for r in generated_scoped
                                             if isinstance(r.get("estimated_gpu_cost_usd"), (int, float))), 8),
-            "unknown_charge_attempts": sum(r.get("actual_cost_usd") is None for r in generated_scoped),
+            "unknown_charge_attempts": sum(r.get("actual_cost_usd") is None and r.get("charge_risk") != "none" for r in generated_scoped),
             "providers": {
                 provider: {
                     "generation_attempts": sum(1 for r in generated_scoped if r.get("actual_backend") == provider),
@@ -68,7 +75,7 @@ def aggregate(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
                     "estimated_gpu_usd": round(sum(r["estimated_gpu_cost_usd"] for r in generated_scoped
                         if r.get("actual_backend") == provider and isinstance(r.get("estimated_gpu_cost_usd"), (int, float))), 8),
                     "unknown_charge_attempts": sum(1 for r in generated_scoped
-                        if r.get("actual_backend") == provider and r.get("actual_cost_usd") is None),
+                        if r.get("actual_backend") == provider and r.get("actual_cost_usd") is None and r.get("charge_risk") != "none"),
                 } for provider in ("university", "modal")
             },
         }
@@ -81,6 +88,9 @@ def aggregate(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "estimated_gpu_usd": round(sum(estimates), 8),
         "unknown_charge_attempts": unknown,
         "cost_status": "incomplete_unknown_charges" if unknown else "complete_for_recorded_actuals",
+        "readiness_checks": sum(r.get("event_type") == "readiness_check" for r in rows),
+        "fallback_decisions": sum(r.get("event_type") == "fallback_decision" for r in rows),
+        "rejected_unsubmitted_attempts": sum(r.get("charge_risk") == "none" for r in generated),
         "providers": providers,
         "scans": scans,
         "usage_records": rows,
@@ -101,7 +111,7 @@ def sidecars_to_records(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
         provider = value.get("provider")
         cost = value.get("cost") if isinstance(value.get("cost"), dict) else {}
         rows.append({
-            "record_id": value.get("function_call_id") or value.get("job_id") or value.get("attempt_id"),
+            "record_id": value.get("job_id") or value.get("function_call_id") or value.get("attempt_id"),
             "attempt_id": value.get("attempt_id"), "provider_job_id": value.get("job_id"),
             "function_call_id": value.get("function_call_id"), "asset_id": value.get("asset_id"),
             "run_id": value.get("run_id"), "scan_id": value.get("scan_id"),
@@ -128,7 +138,7 @@ def estimated_spend_usd(records: Iterable[dict[str, Any]]) -> float:
               for r in rows}
     return round(sum((r.get("actual_cost_usd") or 0) if r.get("actual_cost_usd") is not None
                      else (r.get("estimated_gpu_cost_usd") or 0)
-                     for r in unique.values() if not r.get("cache_reused")), 8)
+                     for r in unique.values() if not r.get("cache_reused") and r.get("charge_risk") != "none"), 8)
 
 
 def main(argv: list[str] | None = None) -> int:

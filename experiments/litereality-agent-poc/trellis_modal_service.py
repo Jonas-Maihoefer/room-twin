@@ -11,6 +11,7 @@ import binascii
 import hashlib
 import io
 import json
+import math
 import os
 import tempfile
 import time
@@ -24,12 +25,12 @@ from dotenv import dotenv_values
 
 try:
     from .remote_service import (
-        TrellisError, _atomic_json, _image_bytes, _safe_asset_id, _sha256,
+        TrellisError, UniversityUnavailableError, _atomic_json, _image_bytes, _safe_asset_id, _sha256,
         _sha256_file, _validate_glb,
     )
 except ImportError:  # standalone tests import the experiment adapter directly
     from trellis_service import (
-        TrellisError, _atomic_json, _image_bytes, _safe_asset_id, _sha256,
+        TrellisError, UniversityUnavailableError, _atomic_json, _image_bytes, _safe_asset_id, _sha256,
         _sha256_file, _validate_glb,
     )
 
@@ -50,14 +51,22 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _usage_path() -> Path | None:
+    raw = _config("TRELLIS_USAGE_LOG")
+    if not raw:
+        return None
+    target = Path(raw).expanduser()
+    return (target if target.is_absolute() else EXPERIMENT_DIR / target).resolve()
+
+
 def _persist_cache_usage(*, backend: str, configured_backend: str, asset_id: str,
                          image_hash: str, seed: int, pipeline_type: str) -> None:
-    target_raw = _config("TRELLIS_USAGE_LOG")
-    if not target_raw:
+    target = _usage_path()
+    if target is None:
         return
-    target = Path(target_raw).expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
-    record_id = f"cache:{backend}:{asset_id}:{image_hash}:{seed}:{pipeline_type}"
+    scan_id, run_id = _config("LITEREALITY_SCAN"), _config("LR_RUN_ID")
+    record_id = f"cache:{backend}:{asset_id}:{image_hash}:{seed}:{pipeline_type}:{scan_id}:{run_id}"
     record = {"schema_version": 1, "record_id": record_id,
         "configured_backend": configured_backend, "actual_backend": backend,
         "provider": "modal" if backend == "modal" else "trellis-remote",
@@ -65,7 +74,7 @@ def _persist_cache_usage(*, backend: str, configured_backend: str, asset_id: str
         "pipeline_type": pipeline_type, "status": "done", "cache_reused": True,
         "actual_cost_usd": None, "estimated_gpu_cost_usd": 0.0,
         "pricing_basis": "cache_reuse_no_new_generation_charge", "started_at": _stamp(), "completed_at": _stamp(),
-        "run_id": _config("LR_RUN_ID"), "scan_id": _config("LITEREALITY_SCAN"),
+        "run_id": run_id, "scan_id": scan_id,
         "stage_id": _config("LR_STAGE_ID", "reconstruct")}
     if target.is_file():
         for line in target.read_text(encoding="utf-8").splitlines():
@@ -74,8 +83,35 @@ def _persist_cache_usage(*, backend: str, configured_backend: str, asset_id: str
                     return
             except (ValueError, AttributeError):
                 continue
-    with target.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(record, sort_keys=True) + "\n")
+    try:
+        with target.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, sort_keys=True) + "\n")
+    except OSError as exc:
+        import warnings
+        warnings.warn(f"TRELLIS cache usage record could not be persisted at {target}: {exc}", RuntimeWarning)
+
+
+def _persist_routing_event(*, event_type: str, status: str, asset_id: str,
+                           configured_backend: str, reason: str) -> None:
+    target = _usage_path()
+    if target is None:
+        return
+    value = {"schema_version": 1,
+        "record_id": f"{event_type}:{_config('LR_RUN_ID')}:{_config('LITEREALITY_SCAN')}:{asset_id}:{uuid.uuid4().hex}",
+        "event_type": event_type, "status": status, "asset_id": asset_id,
+        "configured_backend": configured_backend, "actual_backend": None,
+        "reason": reason, "run_id": _config("LR_RUN_ID"),
+        "scan_id": _config("LITEREALITY_SCAN"), "stage_id": _config("LR_STAGE_ID", "reconstruct"),
+        "started_at": _stamp(), "actual_cost_usd": None, "charge_risk": "none"}
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(value, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        import warnings
+        warnings.warn(f"TRELLIS routing event could not be persisted at {target}: {exc}", RuntimeWarning)
 
 
 class ModalTrellisError(TrellisError):
@@ -109,6 +145,8 @@ class ModalTrellisService:
             import modal
         except ImportError as exc:
             raise ModalTrellisError("Modal SDK is unavailable; install the pinned optional Modal client.") from exc
+        if getattr(modal, "__version__", None) != "1.6.4":
+            raise ModalTrellisError("Modal SDK must match the deployed-compatible pin 1.6.4.")
         try:
             from modal.client import Client
             if self.token_id:
@@ -159,6 +197,7 @@ class ModalTrellisService:
             output = root / f"{asset_id}.glb"
             meta_path = root / f"{asset_id}.trellis.json"
             meta = _read_metadata(meta_path)
+            attempt_touched = False
             report: dict[str, Any] = {"asset_id": asset_id, "provider": PROVIDER,
                 "configured_backend": _backend(), "mode": self.mode, "pipeline_type": self.pipeline_type,
                 "seed": seed, "attempt_id": uuid.uuid4().hex, "retry_counts": {"submit": 0},
@@ -166,6 +205,12 @@ class ModalTrellisService:
                 "fallback_reason": getattr(self, "fallback_reason", None),
                 "actual_cost_usd": None, "actual_cost_status": "unknown",
                 "estimated_gpu_cost_usd": None, "pricing_basis": None}
+            if meta and meta.get("provider") == PROVIDER:
+                report["attempt_id"] = meta.get("attempt_id", report["attempt_id"])
+                report["started_at"] = meta.get("started_at", report["started_at"])
+                report["run_id"] = meta.get("run_id")
+                report["scan_id"] = meta.get("scan_id")
+                report["stage_id"] = meta.get("stage_id")
             self.last_report["assets"].append(report)
             try:
                 if _cache_matches(meta, output, asset_id, image_hash, seed, self.mode, self.pipeline_type):
@@ -175,11 +220,13 @@ class ModalTrellisService:
                     results[asset_id] = str(output)
                     continue
                 if meta and meta.get("provider") != PROVIDER and meta.get("status") in {
-                    "submitting", "outcome_unknown", "queued", "running", "interrupted"}:
+                    "submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted", "lost", "failed"}:
                     raise ModalTrellisError("A different provider has unresolved work for this asset; recover it before switching backends.")
                 if meta and meta.get("status") in {"submitting", "outcome_unknown"}:
                     raise ModalTrellisError("Modal submission outcome is ambiguous; refusing duplicate paid dispatch.")
-                if meta and meta.get("status") in {"queued", "running", "interrupted"}:
+                if meta and meta.get("status") == "lost":
+                    raise ModalTrellisError("Previous Modal call is lost; deliberate manual recovery is required.")
+                if meta and meta.get("status") in {"queued", "running", "downloading", "interrupted"}:
                     if not _same(meta, asset_id, image_hash, seed, self.mode, self.pipeline_type):
                         raise ModalTrellisError("A different Modal request is pending for this asset.")
                     call_id = meta.get("function_call_id")
@@ -187,6 +234,7 @@ class ModalTrellisService:
                         raise ModalTrellisError("Persisted Modal call ID is missing; manual recovery is required.")
                     report.update(resumed=True, function_call_id=call_id)
                     report["attempt_id"] = meta.get("attempt_id", report["attempt_id"])
+                    attempt_touched = True
                     call = self._function_call(call_id)
                 elif meta and meta.get("status") == "failed":
                     raise ModalTrellisError("Previous Modal call failed; deliberate manual recovery is required.")
@@ -196,6 +244,7 @@ class ModalTrellisService:
                     function = self._function()  # validate auth/SDK before writing an uncertain dispatch marker
                     meta = {"provider": PROVIDER, "asset_id": asset_id, "image_sha256": image_hash,
                         "seed": seed, "mode": self.mode, "pipeline_type": self.pipeline_type,
+                        "simplify": simplify, "decimation": decimation, "texture_size": texture_size,
                         "deployment": self.deployment_identity,
                         "status": "submitting", "function_call_id": None, "started_at": started_at,
                         "attempt_id": report["attempt_id"], "run_id": _config("LR_RUN_ID"),
@@ -203,6 +252,7 @@ class ModalTrellisService:
                         "fallback_reason": getattr(self, "fallback_reason", None),
                         "cost": {"actual_usd": None, "estimated_gpu_usd": None}}
                     _atomic_json(meta_path, meta)
+                    attempt_touched = True
                     try:
                         call = function.spawn(request)
                     except Exception as exc:
@@ -238,11 +288,15 @@ class ModalTrellisService:
                 completed_at = _stamp()
                 # This is explicitly a GPU-equivalent estimate based on client wait time;
                 # it is not Modal's billed GPU duration or an invoiced charge.
-                estimate = round(elapsed * self.rate, 8)
+                intervals = [*meta.get("observed_wait_intervals_s", []), elapsed]
+                observed_wait = round(sum(float(value) for value in intervals), 3)
+                estimate = round(observed_wait * self.rate, 8)
                 meta.update(status="done", glb_sha256=digest, glb_bytes=size, completed_at=completed_at,
-                    client_elapsed_s=elapsed, remote_execution_s=raw.get("execution_seconds"),
+                    client_elapsed_s=observed_wait, observed_wait_intervals_s=intervals,
+                    remote_execution_s=raw.get("execution_seconds"),
+                    cost_duration_limitation=("Modal SDK returned no attributable execution timing; observed wait intervals are only a GPU-equivalent estimate and interruption gaps are unknown." if not isinstance(raw.get("execution_seconds"), (int, float)) else None),
                     cost={"actual_usd": None, "estimated_gpu_usd": estimate,
-                          "pricing_basis": "client_elapsed_gpu_equivalent_estimate; not billed GPU time",
+                          "pricing_basis": "observed_client_wait_gpu_equivalent_estimate; not billed GPU time",
                           "gpu_usd_per_second": self.rate})
                 _atomic_json(meta_path, meta)
                 report.update(status="done", completed_at=completed_at, elapsed_s=elapsed,
@@ -253,15 +307,21 @@ class ModalTrellisService:
                 elapsed = round(time.monotonic()-start, 3)
                 report.update(status="ambiguous" if meta and meta.get("status") in {"submitting", "outcome_unknown"} else "failed",
                               error=exc.__class__.__name__, completed_at=_stamp(), elapsed_s=elapsed)
-                if meta and meta.get("provider") == PROVIDER and meta.get("status") not in {"done", "outcome_unknown"}:
+                if attempt_touched and meta and meta.get("provider") == PROVIDER and meta.get("status") not in {"done", "outcome_unknown", "lost", "failed"}:
                     meta.update(status="interrupted" if meta.get("function_call_id") else "outcome_unknown",
-                                updated_at=_stamp(), client_elapsed_s=elapsed)
+                                updated_at=_stamp(), observed_wait_intervals_s=[*meta.get("observed_wait_intervals_s", []), elapsed],
+                                observed_client_wait_s=round(sum(meta.get("observed_wait_intervals_s", [])) + elapsed, 3),
+                                duration_limitation="Interrupted execution duration is unknown; observed client wait is not billed GPU time.")
                     _atomic_json(meta_path, meta)
                 raise
             finally:
                 report.setdefault("completed_at", _stamp())
                 report.setdefault("elapsed_s", round(time.monotonic()-start, 3))
-                self._persist_usage(report)
+                try:
+                    self._persist_usage(report)
+                except Exception as telemetry_error:
+                    import warnings
+                    warnings.warn(f"TRELLIS usage telemetry failed ({type(telemetry_error).__name__}); provider result retained.", RuntimeWarning)
         return results
 
     def _function_call(self, call_id: str):
@@ -288,18 +348,18 @@ class ModalTrellisService:
 
     @staticmethod
     def _persist_usage(record: dict[str, Any]) -> None:
-        target_raw = _config("TRELLIS_USAGE_LOG")
-        if not target_raw:
+        target = _usage_path()
+        if target is None:
             return
-        target = Path(target_raw).expanduser()
         target.parent.mkdir(parents=True, exist_ok=True)
         # Stable provider ID ensures repeated recovery does not double-count the attempt.
         record_id = (record.get("record_id") or record.get("function_call_id") or record.get("attempt_id") or (
             f"{record.get('asset_id')}:{record.get('started_at')}:{record.get('status')}")
         )
         value = {**record, "record_id": record_id,
-            "run_id": _config("LR_RUN_ID"), "scan_id": _config("LITEREALITY_SCAN"),
-            "stage_id": _config("LR_STAGE_ID", "reconstruct"),
+            "run_id": record.get("run_id") or _config("LR_RUN_ID"),
+            "scan_id": record.get("scan_id") or _config("LITEREALITY_SCAN"),
+            "stage_id": record.get("stage_id") or _config("LR_STAGE_ID", "reconstruct"),
             "configured_backend": _backend(), "actual_backend": "modal",
             "fallback_reason": record.get("fallback_reason"),
             "actual_cost_usd": None, "actual_cost_status": "unknown"}
@@ -316,6 +376,8 @@ class ModalTrellisService:
         # keeps the last state as one attempt instead of counting each resume separately.
         with target.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(value, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
 
 
 def _quality() -> tuple[str, str]:
@@ -343,11 +405,39 @@ def configured_deployment_identity() -> dict[str, str]:
             "environment": _config("MODAL_ENVIRONMENT", "main")}
 
 
+def validate_configuration(backend: str | None = None, *, check_university: bool = True) -> dict[str, Any]:
+    """Validate selected providers and deployed function lookup without generating an asset."""
+    selected = backend or _backend()
+    if selected not in {"university", "modal", "auto"}:
+        raise TrellisError("Invalid TRELLIS_BACKEND; expected university, modal, or auto.")
+    mode, pipeline = _quality()
+    result: dict[str, Any] = {"configured_backend": selected, "mode": mode, "pipeline_type": pipeline,
+                              "providers": {}, "generation_submitted": False}
+    if selected in {"university", "auto"}:
+        try:
+            from .remote_service import RemoteTrellisService
+        except ImportError:
+            from trellis_service import RemoteTrellisService
+        service = RemoteTrellisService()
+        if not service.api_key:
+            raise TrellisError("TRELLIS_API_KEY is required for university or auto TRELLIS mode.")
+        readiness = university_readiness() if selected == "auto" and check_university else None
+        result["providers"]["university"] = {"credentials": "configured", "readiness": readiness}
+    if selected in {"modal", "auto"}:
+        service = ModalTrellisService()
+        function = service._function()  # Modal lookup/auth only; does not spawn a paid call.
+        if function is None:
+            raise ModalTrellisError("Configured Modal function is unavailable.")
+        result["providers"]["modal"] = {"credentials": "configured", "deployment": service.deployment_identity,
+                                          "gpu_usd_per_second": service.rate, "function_lookup": "available"}
+    return result
+
+
 def _rate() -> float:
     value = _config("MODAL_GPU_USD_PER_SECOND", str(GPU_USD_PER_SECOND))
     try: rate = float(value)
     except ValueError as exc: raise TrellisError("MODAL_GPU_USD_PER_SECOND must be numeric.") from exc
-    if rate < 0: raise TrellisError("MODAL_GPU_USD_PER_SECOND must be non-negative.")
+    if not math.isfinite(rate) or rate <= 0: raise TrellisError("MODAL_GPU_USD_PER_SECOND must be a positive finite number.")
     return rate
 
 
@@ -371,7 +461,12 @@ def _same(meta: dict[str, Any], asset: str, image_hash: str, seed: int, mode: st
 
 def _cache_matches(meta: dict[str, Any] | None, output: Path, asset: str, image_hash: str,
                    seed: int, mode: str, pipeline: str) -> bool:
-    if not meta or meta.get("status") != "done" or not _same(meta, asset, image_hash, seed, mode, pipeline): return False
+    if (not meta or meta.get("status") != "done" or meta.get("asset_id") != asset
+            or not _same(meta, asset, image_hash, seed, mode, pipeline)
+            or meta.get("deployment") != configured_deployment_identity()
+            or meta.get("simplify", 0.95) != 0.95
+            or meta.get("decimation", 50000) != 50000
+            or meta.get("texture_size", 1024) != 1024): return False
     if output.is_symlink() or not output.is_file(): return False
     try:
         _validate_modal_glb(output)
@@ -432,7 +527,10 @@ class TrellisRouterService:
             raise TrellisError("pipeline_type conflicts with TRELLIS_MODE configuration.")
         prepared = [(_safe_asset_id(aid), *_image_bytes(image)) for aid, image in items.items()]
         self.last_report = {"configured_backend": self.backend, "mode": self.mode,
-                            "pipeline_type": self.pipeline_type, "assets": []}
+                            "pipeline_type": self.pipeline_type, "wall_s": 0.0,
+                            "client_elapsed_s": 0.0, "cost_usd": None,
+                            "total_cost_usd": None, "assets": []}
+        batch_started = time.monotonic()
         results = {}
         root = Path(out_dir).resolve(); root.mkdir(parents=True, exist_ok=True)
         for aid, payload, _filename, _ctype in prepared:
@@ -446,24 +544,43 @@ class TrellisRouterService:
                                      image_hash=image_hash, seed=seed, pipeline_type=self.pipeline_type)
                 report = {"asset_id": aid, "configured_backend": self.backend,
                           "actual_backend": actual, "fallback_reason": None,
-                          "resumed": False, "status": "done", "cache_reused": True}
+                          "resumed": False, "status": "done", "cache_reused": True,
+                          "function_call_id": prior.get("function_call_id") or prior.get("job_id"),
+                          "actual_cost_usd": None, "estimated_gpu_cost_usd": 0.0,
+                          "pricing_basis": "cache_reuse_no_new_generation_charge"}
                 self.last_report["assets"].append(report)
                 results[aid] = str(root / f"{aid}.glb")
                 continue
-            pending = prior and prior.get("status") in {"submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted"}
+            state = prior.get("status") if prior else None
+            pending_states = {"submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted", "lost", "failed"}
+            pending = bool(prior and state in pending_states)
             if pending:
-                actual = "modal" if prior.get("provider") == "modal" else "university"
-                reason = None
+                provider = {"modal": "modal", "trellis-remote": "university"}.get(prior.get("provider"))
+                if provider is None:
+                    raise TrellisError(f"{aid}: unresolved TRELLIS metadata has no recognized provider; manual recovery is required.")
+                # Recovery restrictions belong to the persisted attempt, regardless of the
+                # newly selected backend. Its original adapter resumes or refuses the job.
+                actual, reason = provider, None
             elif self.backend == "university": actual, reason = "university", None
             elif self.backend == "modal": actual, reason = "modal", None
             else:
                 available, reason = university_readiness()
+                _persist_routing_event(event_type="readiness_check",
+                    status="available" if available else "unavailable", asset_id=aid,
+                    configured_backend=self.backend, reason=reason or "university_api_reachable")
                 actual = "university" if available else "modal"
+                if not available:
+                    _persist_routing_event(event_type="fallback_decision", status="modal_selected",
+                        asset_id=aid, configured_backend=self.backend,
+                        reason=reason or "university_unavailable_before_submission")
+                # Check both provider configurations and resolve the deployed function
+                # before the first potentially paid auto-mode dispatch.
+                validate_configuration("auto", check_university=False)
             service = self._service(actual)
             if actual == "modal":
                 service.fallback_reason = reason
             report = {"asset_id": aid, "configured_backend": self.backend, "actual_backend": actual,
-                      "fallback_reason": reason, "resumed": bool(pending)}
+                      "fallback_reason": reason, "resumed": bool(pending), "cache_reused": False}
             self.last_report["assets"].append(report)
             try:
                 results[aid] = service.reconstruct_many({aid: payload}, out_dir=str(root), seed=seed,
@@ -483,31 +600,32 @@ class TrellisRouterService:
                     report.update(status="done", provider_call=modal.last_report.get("assets", [{}])[-1])
                 else:
                     raise
+            finally:
+                elapsed = round(time.monotonic() - batch_started, 3)
+                self.last_report["wall_s"] = elapsed
+                self.last_report["client_elapsed_s"] = elapsed
         return results
 
     def cache_matches(self, metadata: dict[str, Any] | None, output: Path, image_hash: str, seed: int) -> bool:
         providers = {"university": {"trellis-remote"}, "modal": {"modal"}, "auto": {"trellis-remote", "modal"}}[self.backend]
         if not metadata or metadata.get("provider") not in providers: return False
         if metadata.get("provider") == "trellis-remote" and metadata.get("service_url", "https://trellis.aurilabs.de") != "https://trellis.aurilabs.de": return False
-        if metadata.get("mode") != self.mode: return False
-        if metadata.get("image_sha256") != image_hash or metadata.get("seed") != seed or metadata.get("pipeline_type") != self.pipeline_type: return False
-        if metadata.get("provider") == "modal" and metadata.get("deployment") != {
-                **configured_deployment_identity()}:
+        if (metadata.get("asset_id") != output.stem or metadata.get("mode") != self.mode
+                or metadata.get("image_sha256") != image_hash or metadata.get("seed") != seed
+                or metadata.get("pipeline_type") != self.pipeline_type): return False
+        if metadata.get("simplify", 0.95) != 0.95 or metadata.get("decimation", 50000) != 50000 or metadata.get("texture_size", 1024) != 1024:
             return False
-        if output.is_symlink() or not output.is_file(): return False
         try:
-            _validate_glb(output)
-            return _sha256_file(output) == metadata.get("glb_sha256")
-        except (OSError, TrellisError): return False
+            if metadata.get("provider") == "modal":
+                return _cache_matches(metadata, output, output.stem, image_hash, seed, self.mode, self.pipeline_type)
+            # Reuse the university adapter's established legacy-compatible validator.
+            return self._service("university")._cache_matches(metadata, output, image_hash, seed)
+        except (OSError, ValueError, RuntimeError, TrellisError):
+            return False
 
     @staticmethod
     def _read_metadata(path: Path):
         return _read_metadata(path)
-
-
-class UniversityUnavailableError(TrellisError):
-    """Read-only preflight proved the university API unavailable before submission."""
-    def __init__(self, category: str): self.category = category; super().__init__(f"University TRELLIS unavailable ({category}).")
 
 
 def university_readiness() -> tuple[bool, str | None]:

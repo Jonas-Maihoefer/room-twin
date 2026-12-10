@@ -51,6 +51,13 @@ class TrellisError(RuntimeError):
     """Sanitized service or configuration failure."""
 
 
+class UniversityUnavailableError(TrellisError):
+    """Typed proof that the university service is unavailable before acceptance."""
+    def __init__(self, category: str):
+        self.category = category
+        super().__init__(f"University TRELLIS unavailable before acceptance ({category}).")
+
+
 class AmbiguousSubmissionError(TrellisError):
     """The POST may have created work; automatic resubmission is unsafe."""
 
@@ -60,12 +67,8 @@ class LostJobError(TrellisError):
 
 
 def configured_mode() -> tuple[str, str]:
-    # The experiment-local file controls quality. A process variable is a fallback
-    # when the file does not define the mode.
     configured = ENV_CONFIG.get("TRELLIS_MODE")
-    mode = str(
-        configured if configured is not None else os.environ.get("TRELLIS_MODE", "normal")
-    ).strip()
+    mode = str(configured if configured is not None else os.environ.get("TRELLIS_MODE", "normal")).strip()
     if mode not in PIPELINE_TYPES:
         raise TrellisError("Invalid TRELLIS_MODE; expected 'fast' or 'normal'.")
     return mode, PIPELINE_TYPES[mode]
@@ -314,7 +317,7 @@ class RemoteTrellisService:
                 "resumed": False,
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "attempt_id": uuid.uuid4().hex,
-                "configured_backend": os.environ.get("TRELLIS_BACKEND", "university"),
+                "configured_backend": str(ENV_CONFIG.get("TRELLIS_BACKEND") or os.environ.get("TRELLIS_BACKEND", "university")),
                 "actual_backend": "university",
                 "actual_cost_usd": None,
                 "estimated_gpu_cost_usd": None,
@@ -322,6 +325,7 @@ class RemoteTrellisService:
             }
             self.last_report["assets"].append(report)
             metadata: dict[str, Any] | None = None
+            attempt_touched = False
             try:
                 output = out / f"{asset_id}.glb"
                 metadata_path = out / f"{asset_id}.trellis.json"
@@ -331,6 +335,16 @@ class RemoteTrellisService:
                     "submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted"
                 }:
                     report["attempt_id"] = metadata["attempt_id"]
+                    report["started_at"] = metadata.get("started_at", report["started_at"])
+                    report["run_id"] = metadata.get("run_id")
+                    report["scan_id"] = metadata.get("scan_id")
+                    report["stage_id"] = metadata.get("stage_id")
+                if metadata and metadata.get("status") in {"lost", "failed", "submitting", "outcome_unknown"}:
+                    state = metadata["status"]
+                    reason = ("deliberate manual recovery is required" if state in {"lost", "failed"}
+                              else "submission outcome is unknown; inspect the server before clearing metadata")
+                    error_type = AmbiguousSubmissionError if state in {"submitting", "outcome_unknown"} else TrellisError
+                    raise error_type(f"{asset_id}: previous job is {state}; {reason}.")
                 if (
                     metadata
                     and metadata.get("chair_repair") is True
@@ -379,10 +393,12 @@ class RemoteTrellisService:
                     if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
                         raise TrellisError(f"{asset_id}: saved job metadata is invalid; refusing resubmission.")
                     report["resumed"] = True
+                    attempt_touched = True
                     report["job_id"] = job_id
                     print(f"[TRELLIS] {asset_id}: resuming job {job_id}")
                 else:
                     metadata = self._base_metadata(asset_id, image_hash, asset_seed)
+                    attempt_touched = True
                     report["attempt_id"] = metadata["attempt_id"]
                     metadata.update(status="submitting", job_id=None)
                     _atomic_json(metadata_path, metadata)
@@ -432,6 +448,10 @@ class RemoteTrellisService:
                 print(f"[TRELLIS] {asset_id}: completed ({byte_count / (1024 * 1024):.1f} MiB)")
             except Exception as exc:
                 report.update(status="failed", error=self._sanitized_error(exc), elapsed_s=round(time.monotonic() - started, 2))
+                if isinstance(exc, UniversityUnavailableError):
+                    report.update(status="rejected", charge_risk="none",
+                                  preacceptance_failure=exc.category,
+                                  actual_cost_status="not_submitted")
                 self._update_elapsed(batch_started)
                 legacy_repair_is_pending = (
                     metadata
@@ -440,7 +460,7 @@ class RemoteTrellisService:
                     and type(metadata.get("seed")) is int
                     and metadata["seed"] > asset_seed
                 )
-                if not legacy_repair_is_pending:
+                if attempt_touched and not legacy_repair_is_pending:
                     self._mark_failure(out / f"{asset_id}.trellis.json", report, exc)
                 raise
             finally:
@@ -480,14 +500,17 @@ class RemoteTrellisService:
         if not path:
             return
         target = Path(path).expanduser()
+        if not target.is_absolute():
+            target = EXPERIMENT_DIR / target
+        target = target.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         value = {
             "schema_version": 1,
-            "record_id": report.get("record_id") or report.get("attempt_id"),
+            "record_id": report.get("record_id") or report.get("job_id") or report.get("attempt_id"),
             "attempt_id": report.get("attempt_id"),
-            "run_id": os.environ.get("LR_RUN_ID"),
-            "scan_id": os.environ.get("LITEREALITY_SCAN"),
-            "stage_id": os.environ.get("LR_STAGE_ID", "reconstruct"),
+            "run_id": report.get("run_id", os.environ.get("LR_RUN_ID")),
+            "scan_id": report.get("scan_id", os.environ.get("LITEREALITY_SCAN")),
+            "stage_id": report.get("stage_id", os.environ.get("LR_STAGE_ID", "reconstruct")),
             "asset_id": report.get("asset_id"),
             "configured_backend": report.get("configured_backend", "university"),
             "actual_backend": "university",
@@ -505,34 +528,23 @@ class RemoteTrellisService:
             "fallback_reason": report.get("fallback_reason"),
             "status": report.get("status", "failed"),
             "actual_cost_usd": None,
+            "actual_cost_status": report.get("actual_cost_status", "unknown"),
+            "charge_risk": report.get("charge_risk", "unknown"),
             "estimated_gpu_cost_usd": None,
-            "pricing_basis": "unknown_university_pricing",
+            "pricing_basis": "not_submitted" if report.get("charge_risk") == "none" else "unknown_university_pricing",
             "error": report.get("error"),
         }
         try:
-            existing = []
-            if target.is_file():
-                existing = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
-            record_id = value["record_id"]
-            for index, row in enumerate(existing):
-                if isinstance(row, dict) and row.get("record_id") == record_id:
-                    existing[index] = value
-                    break
-            else:
-                existing.append(value)
-            handle, name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
-            temporary = Path(name)
-            try:
-                with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                    for row in existing:
-                        stream.write(json.dumps(row, sort_keys=True) + "\n")
-                    stream.flush(); os.fsync(stream.fileno())
-                os.replace(temporary, target)
-            finally:
-                temporary.unlink(missing_ok=True)
-        except (OSError, ValueError):
-            # Usage output is best effort; never hide a provider result or failure.
-            return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Append one self-contained lifecycle snapshot. Readers collapse repeated
+            # stable job IDs, avoiding read/replace races between concurrent processes.
+            with target.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(value, sort_keys=True) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        except (OSError, ValueError) as exc:
+            import warnings
+            warnings.warn(f"TRELLIS usage record could not be persisted at {target}: {exc}", RuntimeWarning)
 
     @staticmethod
     def _read_metadata(path: Path) -> dict[str, Any] | None:
@@ -606,15 +618,16 @@ class RemoteTrellisService:
             kind = _response_kind(response)
             _close_response(response)
             if kind == "frp":
+                # This verified reverse-proxy 404 means the API never received the job.
+                # Preserve university-only retry behavior; auto can safely fall back.
+                configured_backend = str(ENV_CONFIG.get("TRELLIS_BACKEND") or os.environ.get("TRELLIS_BACKEND", "university")).strip().lower()
+                if configured_backend == "auto":
+                    raise UniversityUnavailableError("verified_frp_reverse_proxy_outage")
                 if attempt < MAX_SUBMIT_ATTEMPTS:
                     delay = min(_retry_after(response, BUSY_RETRY_DELAY_SECONDS), deadline - time.monotonic())
-                    print(f"[TRELLIS] {report['asset_id']}: FRP proxy unavailable (HTTP 404)")
-                    print(f"[TRELLIS] {report['asset_id']}: retrying submission in {delay:.0f}s (attempt {attempt + 1}/{MAX_SUBMIT_ATTEMPTS})")
                     time.sleep(max(0, delay))
                     continue
-                raise AmbiguousSubmissionError(
-                    "Submission outcome is unknown; university TRELLIS reverse proxy remained unavailable."
-                )
+                raise AmbiguousSubmissionError("Submission outcome is unknown; university TRELLIS reverse proxy remained unavailable.")
             if response.status_code == 429 or (response.status_code == 503 and _explicit_busy(response)):
                 if attempt < MAX_SUBMIT_ATTEMPTS:
                     delay = min(_retry_after(response, BUSY_RETRY_DELAY_SECONDS), deadline - time.monotonic())

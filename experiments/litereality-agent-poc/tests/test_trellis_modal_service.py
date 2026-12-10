@@ -40,6 +40,7 @@ class FakeFunction:
 @pytest.fixture(autouse=True)
 def clean_config(monkeypatch):
     monkeypatch.setattr(modal_module, "ENV_CONFIG", {})
+    monkeypatch.setattr(modal_module, "validate_configuration", lambda *a, **k: {})
     monkeypatch.setattr(modal_module, "_config", lambda key, default="": {
         "TRELLIS_MODE": "normal", "TRELLIS_BACKEND": "modal", "MODAL_TRELLIS_APP": "litereality-trellis-l4",
         "MODAL_TRELLIS_FUNCTION": "trellis", "MODAL_ENVIRONMENT": "main", "MODAL_GPU_USD_PER_SECOND": "0.000206",
@@ -129,6 +130,67 @@ def test_cache_provenance_matches_explicit_provider_and_auto_accepts_both(monkey
     }.get(key, default))
     assert TrellisRouterService().cache_matches(meta, output, meta["image_sha256"], 42) is True
     assert TrellisRouterService().cache_matches(meta, output, "different", 42) is False
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "interrupted", "failed", "lost", "outcome_unknown"])
+def test_router_never_treats_unfinished_university_sidecars_as_cache_hits(monkeypatch, tmp_path, status):
+    from trellis_service import _sha256, _sha256_file
+    monkeypatch.setattr(modal_module, "_config", lambda key, default="": {
+        "TRELLIS_BACKEND": "auto", "TRELLIS_MODE": "normal", "TRELLIS_USAGE_LOG": "",
+    }.get(key, default))
+    image = tmp_path / "reference.png"; image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
+    output = tmp_path / "Chair0.glb"; output.write_bytes(glb())
+    meta = {"provider": "trellis-remote", "asset_id": "Chair0", "image_sha256": _sha256(image.read_bytes()),
+        "seed": 42, "mode": "normal", "pipeline_type": "1024_cascade", "status": status,
+        "service_url": "https://trellis.aurilabs.de", "glb_sha256": _sha256_file(output)}
+    assert not TrellisRouterService().cache_matches(meta, output, meta["image_sha256"], 42)
+
+
+@pytest.mark.parametrize("backend", ["university", "modal", "auto"])
+@pytest.mark.parametrize("state", ["lost", "failed", "outcome_unknown", "queued", "interrupted"])
+def test_provider_switch_routes_unresolved_attempt_to_original_adapter(monkeypatch, tmp_path, backend, state):
+    monkeypatch.setattr(modal_module, "_config", lambda key, default="": {
+        "TRELLIS_BACKEND": backend, "TRELLIS_MODE": "normal", "TRELLIS_USAGE_LOG": "",
+    }.get(key, default))
+    monkeypatch.setattr(modal_module, "university_readiness", lambda: pytest.fail("must not preflight unresolved work"))
+    image = tmp_path / "reference.png"; image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
+    out = tmp_path / "out"; out.mkdir()
+    (out / "Chair0.trellis.json").write_text(json.dumps({"provider": "modal", "asset_id": "Chair0", "status": state}))
+    calls = []
+    class Original:
+        last_report = {"assets": []}
+        def reconstruct_many(self, *args, **kwargs):
+            calls.append("modal")
+            raise ModalTrellisError("manual recovery required")
+    class Other:
+        last_report = {"assets": []}
+        def reconstruct_many(self, *args, **kwargs):
+            calls.append("university")
+            raise AssertionError("must not switch providers")
+    router = TrellisRouterService()
+    monkeypatch.setattr(router, "_service", lambda provider: Original() if provider == "modal" else Other())
+    with pytest.raises(ModalTrellisError, match="manual recovery"):
+        router.reconstruct_many({"Chair0": image}, out_dir=str(out))
+    assert calls == ["modal"]
+
+
+def test_modal_cache_rejects_bad_asset_checksum_and_glb(monkeypatch, tmp_path):
+    from trellis_service import _sha256, _sha256_file
+    monkeypatch.setattr(modal_module, "_config", lambda key, default="": {
+        "TRELLIS_BACKEND": "modal", "TRELLIS_MODE": "normal", "TRELLIS_USAGE_LOG": "",
+        "MODAL_TRELLIS_APP": "litereality-trellis-l4", "MODAL_TRELLIS_FUNCTION": "trellis", "MODAL_ENVIRONMENT": "main",
+    }.get(key, default))
+    image = b"\x89PNG\r\n\x1a\nimage"
+    output = tmp_path / "Chair0.glb"; output.write_bytes(glb())
+    meta = {"provider": "modal", "asset_id": "Chair0", "image_sha256": _sha256(image),
+        "seed": 42, "mode": "normal", "pipeline_type": "1024_cascade", "status": "done",
+        "deployment": modal_module.configured_deployment_identity(), "glb_sha256": _sha256_file(output)}
+    router = TrellisRouterService()
+    assert router.cache_matches(meta, output, _sha256(image), 42)
+    assert not router.cache_matches({**meta, "asset_id": "Other"}, output, _sha256(image), 42)
+    assert not router.cache_matches({**meta, "glb_sha256": "wrong"}, output, _sha256(image), 42)
+    output.write_bytes(b"not-glb")
+    assert not router.cache_matches(meta, output, _sha256(image), 42)
 
 
 def test_auto_checks_readiness_per_asset_and_uses_mixed_providers(monkeypatch, tmp_path):
@@ -238,3 +300,32 @@ def test_typed_preacceptance_unavailability_can_fall_back(monkeypatch, tmp_path)
     assert router.reconstruct_many({"Chair0": image}, out_dir=str(tmp_path / "out"))["Chair0"] == "modal-output"
     assert router.last_report["assets"][0]["actual_backend"] == "modal"
 
+
+def test_real_university_adapter_classifies_verified_frp_post_as_preacceptance_fallback(monkeypatch, tmp_path):
+    import requests
+    import trellis_service as university_module
+    monkeypatch.setattr(modal_module, "_config", lambda key, default="": {
+        "TRELLIS_BACKEND": "auto", "TRELLIS_MODE": "normal", "TRELLIS_USAGE_LOG": "",
+    }.get(key, default))
+    monkeypatch.setattr(university_module, "ENV_CONFIG", {
+        "TRELLIS_BACKEND": "auto", "TRELLIS_API_KEY": "test-key", "TRELLIS_USAGE_LOG": "",
+    })
+    monkeypatch.setattr(modal_module, "university_readiness", lambda: (True, None))
+    class Response:
+        status_code = 404
+        content = b'<html><body>The page you requested was not found. The server is powered by <a href="https://github.com/fatedier/frp">frp</a>.</body></html>'
+        headers = {"Content-Type": "text/html"}
+        def close(self): pass
+        def json(self): raise ValueError("not json")
+    calls = []
+    monkeypatch.setattr(requests.Session, "request", lambda self, method, url, **kwargs:
+                        (calls.append((method, url)) or Response()))
+    class Paid:
+        last_report = {"assets": [{"status": "done", "function_call_id": "fc-1"}]}
+        def reconstruct_many(self, items, **kwargs): return {key: "modal-output.glb" for key in items}
+    router = TrellisRouterService()
+    monkeypatch.setattr(router, "_service", lambda provider: university_module.RemoteTrellisService() if provider == "university" else Paid())
+    image = tmp_path / "input.png"; image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
+    assert router.reconstruct_many({"Chair0": image}, out_dir=str(tmp_path / "out"))["Chair0"] == "modal-output.glb"
+    assert calls and calls[0][0] == "POST"
+    assert router.last_report["assets"][0]["fallback_reason"] == "verified_frp_reverse_proxy_outage"

@@ -266,8 +266,9 @@ def install(checkout: Path) -> None:
         "            data, _, _ = _image_bytes(reference)",
         '            output = root / f"{asset_id}.glb"',
         '            metadata = service._read_metadata(root / f"{asset_id}.trellis.json")',
-        '            seed = metadata.get("seed") if metadata else None',
-        "            if type(seed) is not int or not service.cache_matches(metadata, output, _sha256(data), seed):",
+        '            # Use the requested effective seed; stale metadata cannot validate itself.',
+        '            seed = int(context.environment.get("TRELLIS_SEED", "42"))',
+        "            if not service.cache_matches(metadata, output, _sha256(data), seed):",
         "                return False",
         "        except (OSError, ValueError, RuntimeError, KeyError):",
         "            return False",
@@ -456,6 +457,54 @@ def install(checkout: Path) -> None:
     print("The original upstream checkout now has local PoC integration edits.")
 
 
+def _patch_reconstruction_completion(source: str) -> str:
+    """Apply effective-request cache validation to an already installed checkout."""
+    start = source.index("def complete(context: RunContext) -> bool:")
+    end = source.index("\n\ndef run(", start)
+    replacement = '''def complete(context: RunContext) -> bool:
+    """Reuse only when every routed reconstruction asset is complete."""
+    import os
+    from litereality_agent.models.trellis.router import TrellisRouterService
+    from unittest.mock import patch
+    from litereality_agent.pipeline.scene_init import paths as config
+    from litereality_agent.pipeline.scene_init.flow import _expected_by_branch, _missing_assets
+    from litereality_agent.pipeline.scene_init.reconstruct.flow import collect_references
+
+    root = context.object_root / "reconstructed_objs"
+    with patch.dict(os.environ, context.environment, clear=True):
+        config.set_scan(context.scan)
+        try:
+            expected = _expected_by_branch(context.scan)
+            refs = dict(collect_references(context.scan))
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        trellis_expected = expected["trellis"] or (sorted(refs) if not any(expected.values()) else [])
+        if set(trellis_expected) - refs.keys():
+            return False
+        if _missing_assets(context.scan, expected["procedural"] + expected["openings"]):
+            return False
+        if not trellis_expected:
+            if any(expected.values()):
+                return True
+            return root.is_dir() and bool(list(root.glob('*.glb')) + list(root.glob('*/*.glb')))
+    service = TrellisRouterService()
+    for asset_id in trellis_expected:
+        try:
+            reference = refs[asset_id]
+            from litereality_agent.models.trellis.remote_service import _image_bytes, _sha256
+            data, _, _ = _image_bytes(reference)
+            output = root / f"{asset_id}.glb"
+            metadata = service._read_metadata(root / f"{asset_id}.trellis.json")
+            # The request seed is authoritative; metadata cannot validate itself.
+            seed = int(context.environment.get("TRELLIS_SEED", "42"))
+            if not service.cache_matches(metadata, output, _sha256(data), seed):
+                return False
+        except (OSError, ValueError, RuntimeError, KeyError):
+            return False
+    return True'''
+    return source[:start] + replacement + source[end:]
+
+
 def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
     """Install the current provider router on a clean or previously university-patched pin."""
     adapters = package / "models" / "trellis"
@@ -514,6 +563,7 @@ def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
     text = text.replace("service = RemoteTrellisService()", "service = TrellisRouterService()")
     text = text.replace("service._cache_matches(metadata, output, _sha256(data), seed)",
                         "service.cache_matches(metadata, output, _sha256(data), seed)")
+    text = _patch_reconstruction_completion(text)
     stage.write_text(text, encoding="utf-8")
 
     runner = package / "pipeline" / "runner.py"
@@ -529,6 +579,19 @@ def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
         text = _replace_once(text, runner.name, key,
             key + '\n                from litereality_agent.models.trellis.modal_service import configured_deployment_identity\n'
             '                cache_options["trellis_deployment"] = configured_deployment_identity() if configured_backend() in {"modal", "auto"} else None')
+    if "room-twin: stable run context" not in text:
+        text = _replace_once(text, runner.name, "import time\n",
+                             "import time\nimport uuid  # room-twin: stable run context\n")
+        text = _replace_once(text, runner.name,
+            "        state = self._read_state(context)\n",
+            "        state = self._read_state(context)\n"
+            "        run_id = state.setdefault(\"run_id\", uuid.uuid4().hex)  # room-twin: stable run context\n")
+        text = _replace_once(text, runner.name,
+            "                    with patch.dict(os.environ, context.environment, clear=True):",
+            "                    with patch.dict(os.environ, {**context.environment, \"LR_RUN_ID\": run_id, \"LR_STAGE_ID\": stage.name}, clear=True):")
+    state_run = '        run_id = state.setdefault("run_id", uuid.uuid4().hex)  # room-twin: stable run context'
+    if state_run in text and "room-twin: persist run identity" not in text:
+        text = text.replace(state_run, state_run + '\n        self._write_state(context, state)  # room-twin: persist run identity', 1)
     runner.write_text(text, encoding="utf-8")
 
 
