@@ -1,0 +1,2 @@
+# Client SDK pin is aligned with the verified remote deployment SDK.
+modal==1.6.4

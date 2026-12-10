@@ -275,14 +275,17 @@ def upstream():
 
     from litereality_agent.models import registry
     from litereality_agent.models.trellis import remote_service
+    from litereality_agent.models.trellis import modal_service
     from litereality_agent.pipeline.scene_init.reconstruct import flow, service
     cli = importlib.import_module("litereality_agent.cli")
 
     remote_service.ENV_CONFIG = {}
+    modal_service.ENV_CONFIG = {}
     return SimpleNamespace(
         checkout=checkout,
         registry=registry,
         remote=remote_service,
+        modal=modal_service,
         flow=flow,
         service=service,
         stage=importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct"),
@@ -326,20 +329,24 @@ def _mock_api(monkeypatch, remote_module, *, failed=False):
     return calls
 
 
-def test_real_registry_is_exclusive_even_with_modal_and_local_configuration(monkeypatch, upstream):
-    monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
+def test_real_registry_selects_all_trellis_backends_without_eager_credentials(monkeypatch, upstream):
     settings = _Settings(
         modal_token_id="configured-modal-id",
         modal_token_secret="configured-modal-secret",
         trellis_python=Path(sys.executable),
     )
+    monkeypatch.setenv("TRELLIS_BACKEND", "modal")
     service = upstream.registry.gen3d_from_settings(settings)
-    assert isinstance(service, upstream.remote.RemoteTrellisService)
-    assert service.name == "trellis-remote"
+    assert service.name == "trellis-router"
+    assert service.backend == "modal"
+    monkeypatch.setenv("TRELLIS_BACKEND", "university")
+    assert upstream.registry.gen3d_from_settings(settings).backend == "university"
+    monkeypatch.setenv("TRELLIS_BACKEND", "auto")
+    assert upstream.registry.gen3d_from_settings(settings).backend == "auto"
 
 
 def test_real_reconstruction_service_rejects_alternative_injected_provider(upstream):
-    with pytest.raises(TypeError, match="Only the university"):
+    with pytest.raises(TypeError, match="backend router"):
         upstream.service.set_service(object())
 
 
@@ -359,7 +366,7 @@ def test_real_reconstruction_flow_uses_remote_even_with_local_interpreter_and_pr
     upstream.service._SERVICE = None
     calls = _mock_api(monkeypatch, upstream.remote)
     result = upstream.flow.run_for_scan("scan-a", python=sys.executable)
-    assert result["backend"] == "trellis-remote"
+    assert result["backend"] == "trellis-router"
     assert result["python"] is None
     assert len([call for call in calls if call[0] == "POST"]) == 1
     assert calls[0][2]["data"]["pipeline_type"] == "512"
@@ -370,7 +377,7 @@ def test_real_reconstruction_flow_uses_remote_even_with_local_interpreter_and_pr
     upstream.service._SERVICE = None
     monkeypatch.setattr(upstream.flow.config, "reconstruct_dir", lambda _scan: tmp_path / "failed-reconstruct")
     _mock_api(monkeypatch, upstream.remote, failed=True)
-    with pytest.raises(upstream.remote.TrellisError, match="job failed"):
+    with pytest.raises(RuntimeError, match="job failed"):
         upstream.flow.run_for_scan("scan-a", python=sys.executable)
 
 
@@ -405,7 +412,7 @@ def test_real_chair_repair_uses_remote_mode_seed_reference_and_validates_options
     assert all(call[2]["data"]["pipeline_type"] == "512" for call in posts)
     assert [call[2]["files"]["image"][1] for call in posts] == [first.read_bytes(), second.read_bytes()]
 
-    with pytest.raises(upstream.remote.TrellisError, match="export settings"):
+    with pytest.raises(RuntimeError, match="export settings"):
         chair._trellis_one("scan-a", first, out, python=None, seed=8, decimation=123)
     assert len([call for call in calls if call[0] == "POST"]) == 2
 
@@ -555,6 +562,29 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     assert executions == [True]
 
 
+def test_pipeline_runner_persists_scan_run_and_stage_usage_context(monkeypatch, tmp_path, upstream):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.result import StageResult, StageStatus
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.stage import Stage
+
+    monkeypatch.delenv("LR_RUN_ID", raising=False)
+    context = RunContext("scan-usage", tmp_path, tmp_path / "scene", tmp_path, tmp_path, _Settings())
+    observed = []
+
+    def run(_context, _options):
+        observed.append({key: os.environ.get(key) for key in ("LR_RUN_ID", "LR_STAGE_ID", "LITEREALITY_SCAN")})
+        return StageResult("reconstruct", StageStatus.COMPLETED)
+
+    stage = Stage("reconstruct", run, is_complete=lambda _context: False)
+    runner = PipelineRunner((stage,))
+    runner.run_stage(context, "reconstruct")
+    saved = json.loads(context.state_path.read_text(encoding="utf-8"))
+    assert observed == [{"LR_RUN_ID": saved["run_id"], "LR_STAGE_ID": "reconstruct", "LITEREALITY_SCAN": "scan-usage"}]
+    runner.run_stage(context, "reconstruct")
+    assert observed[1]["LR_RUN_ID"] == observed[0]["LR_RUN_ID"]
+
+
 def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
     monkeypatch, tmp_path, upstream
 ):
@@ -588,6 +618,9 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
     metadata.update(status="done", job_id="cached-job", glb_sha256=upstream.remote._sha256(output.read_bytes()))
     upstream.remote._atomic_json(recon_root / "Chair0.trellis.json", metadata)
     assert upstream.stage.complete(context) is True
+    metadata["seed"] = 7  # stale sidecar values must not define the effective request
+    upstream.remote._atomic_json(recon_root / "Chair0.trellis.json", metadata)
+    assert upstream.stage.complete(context) is False
 
     output.write_bytes(b"corrupt")
     assert upstream.stage.complete(context) is False
@@ -698,7 +731,7 @@ def test_chair_repair_is_gated_and_ordinary_chair_generation_stays_available(
     chair = importlib.import_module("litereality_agent.pipeline.scene_init.reconstruct.mesh_qc.chair_repair")
     with pytest.raises(RuntimeError, match="temporarily unsupported in this PoC"):
         chair.repair_scan("scan-a")
-    with pytest.raises(upstream.remote.TrellisError, match="temporarily unsupported in this PoC"):
+    with pytest.raises(RuntimeError, match="temporarily unsupported in this PoC"):
         upstream.registry.gen3d_from_settings().reconstruct(
             [tmp_path / "unused.png"], out_dir=str(tmp_path / "disabled"),
             asset_id="ChairCluster0", seed=43, chair_repair=True,
