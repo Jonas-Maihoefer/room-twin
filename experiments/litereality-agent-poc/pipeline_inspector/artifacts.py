@@ -171,7 +171,7 @@ class Inspector:
             glbs = [p for p in rels if p.suffix.lower() == ".glb"]
             code = [p for p in rels if p.name.lower() in {"object.py", "build.py"}]
             preview = [p for p in rels if p.suffix.lower() in IMAGE_EXTS and any(k in p.name.lower() for k in ("preview", "render", "turntable", "validation"))]
-            prompt = [p for p in rels if p.name.lower() == "prompt.txt" or p.suffix.lower() == ".txt" and "prompt" in p.name.lower()]
+            prompt = [p for p in rels if p.name.lower() == "prompt.txt" or p.suffix.lower() == ".txt" and ("prompt" in p.name.lower() or "prompts" in p.parts)]
             thumbnails = [p for p in refs + crops if p.suffix.lower() in IMAGE_EXTS]
             thumbnails.sort(key=lambda p: ("reference_1024" not in p.name and "clean_obj_reference" not in p.name, "stitched" not in p.name, str(p)))
             meta_status = (o.get("metadata") or {}).get("status")

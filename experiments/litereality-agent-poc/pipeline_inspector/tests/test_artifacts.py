@@ -85,10 +85,14 @@ class InspectorTests(unittest.TestCase):
         p = base / "chair_clusters/input/generated/ChairCluster0.png"
         p.parent.mkdir(parents=True)
         p.write_bytes(b"image")
+        prompt = base / "chair_clusters/input/prompts/ChairCluster0.txt"
+        prompt.parent.mkdir(parents=True, exist_ok=True)
+        prompt.write_text("wood stool reference", encoding="utf-8")
         c = base / "chair_clusters/input/chair_clusters.json"
         c.write_text(json.dumps({"clusters": [{"cluster_id":"ChairCluster0", "members":["Chair0","Chair1"]}]}), encoding="utf-8")
         rows = {x["id"]:x for x in self.snapshot()["objects"]}
         self.assertEqual(rows["Chair0"]["shared"], ["ChairCluster0"])
+        self.assertTrue(rows["Chair0"]["availability"]["prompt"])
         self.assertNotIn("ChairCluster0", rows)
 
     def test_missing_and_malformed_manifests_and_partial_status(self):
