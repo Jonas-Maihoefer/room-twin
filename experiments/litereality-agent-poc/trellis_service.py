@@ -15,6 +15,7 @@ import re
 import struct
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -286,6 +287,7 @@ class RemoteTrellisService:
         out.mkdir(parents=True, exist_ok=True)
         self.last_report = {
             "provider": self.name,
+            "service_url": BASE_URL,
             "mode": self.mode,
             "pipeline_type": self.pipeline_type,
             "seed": seed,
@@ -310,6 +312,13 @@ class RemoteTrellisService:
                 "retry_counts": {"submit": 0, "status": 0, "download": 0},
                 "cache_reused": False,
                 "resumed": False,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "attempt_id": uuid.uuid4().hex,
+                "configured_backend": os.environ.get("TRELLIS_BACKEND", "university"),
+                "actual_backend": "university",
+                "actual_cost_usd": None,
+                "estimated_gpu_cost_usd": None,
+                "pricing_basis": "unknown_university_pricing",
             }
             self.last_report["assets"].append(report)
             metadata: dict[str, Any] | None = None
@@ -318,6 +327,10 @@ class RemoteTrellisService:
                 metadata_path = out / f"{asset_id}.trellis.json"
                 image_hash = _sha256(image_data)
                 metadata = self._read_metadata(metadata_path)
+                if metadata and metadata.get("attempt_id") and metadata.get("status") in {
+                    "submitting", "outcome_unknown", "queued", "running", "downloading", "interrupted"
+                }:
+                    report["attempt_id"] = metadata["attempt_id"]
                 if (
                     metadata
                     and metadata.get("chair_repair") is True
@@ -336,6 +349,7 @@ class RemoteTrellisService:
                         job_id=metadata.get("job_id"),
                         elapsed_s=round(time.monotonic() - started, 2),
                     )
+                    report["record_id"] = f"cache:{asset_id}:{image_hash}:{asset_seed}:{self.mode}"
                     print(f"[TRELLIS] {asset_id}: matching existing result, skipped")
                     results[asset_id] = str(output)
                     self._update_elapsed(batch_started)
@@ -369,6 +383,7 @@ class RemoteTrellisService:
                     print(f"[TRELLIS] {asset_id}: resuming job {job_id}")
                 else:
                     metadata = self._base_metadata(asset_id, image_hash, asset_seed)
+                    report["attempt_id"] = metadata["attempt_id"]
                     metadata.update(status="submitting", job_id=None)
                     _atomic_json(metadata_path, metadata)
                     print(f"[TRELLIS] {asset_id}: submitting reference image")
@@ -429,6 +444,9 @@ class RemoteTrellisService:
                     self._mark_failure(out / f"{asset_id}.trellis.json", report, exc)
                 raise
             finally:
+                report.setdefault("completed_at", datetime.now(timezone.utc).isoformat())
+                report.setdefault("elapsed_s", round(time.monotonic() - started, 2))
+                self._persist_usage(report)
                 self.mode, self.pipeline_type = configured_mode, configured_pipeline
             self._update_elapsed(batch_started)
         return results
@@ -441,6 +459,7 @@ class RemoteTrellisService:
     def _base_metadata(self, asset_id: str, image_hash: str, seed: int) -> dict[str, Any]:
         return {
             "provider": self.name,
+            "service_url": BASE_URL,
             "asset_id": asset_id,
             "image_sha256": image_hash,
             "mode": self.mode,
@@ -448,7 +467,72 @@ class RemoteTrellisService:
             "seed": seed,
             "timings": None,
             "cost_usd": None,
+            "attempt_id": uuid.uuid4().hex,
+            "run_id": os.environ.get("LR_RUN_ID"),
+            "scan_id": os.environ.get("LITEREALITY_SCAN"),
+            "stage_id": os.environ.get("LR_STAGE_ID", "reconstruct"),
         }
+
+    @staticmethod
+    def _persist_usage(report: dict[str, Any]) -> None:
+        configured = ENV_CONFIG.get("TRELLIS_USAGE_LOG")
+        path = str(configured if configured is not None else os.environ.get("TRELLIS_USAGE_LOG", "")).strip()
+        if not path:
+            return
+        target = Path(path).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        value = {
+            "schema_version": 1,
+            "record_id": report.get("record_id") or report.get("attempt_id"),
+            "attempt_id": report.get("attempt_id"),
+            "run_id": os.environ.get("LR_RUN_ID"),
+            "scan_id": os.environ.get("LITEREALITY_SCAN"),
+            "stage_id": os.environ.get("LR_STAGE_ID", "reconstruct"),
+            "asset_id": report.get("asset_id"),
+            "configured_backend": report.get("configured_backend", "university"),
+            "actual_backend": "university",
+            "provider": "trellis-remote",
+            "mode": report.get("mode"),
+            "pipeline_type": report.get("pipeline_type"),
+            "provider_job_id": report.get("job_id"),
+            "started_at": report.get("started_at"),
+            "completed_at": report.get("completed_at"),
+            "client_elapsed_s": report.get("elapsed_s"),
+            "remote_execution_s": report.get("server_timings"),
+            "retry_counts": report.get("retry_counts"),
+            "cache_reused": bool(report.get("cache_reused")),
+            "resumed": bool(report.get("resumed")),
+            "fallback_reason": report.get("fallback_reason"),
+            "status": report.get("status", "failed"),
+            "actual_cost_usd": None,
+            "estimated_gpu_cost_usd": None,
+            "pricing_basis": "unknown_university_pricing",
+            "error": report.get("error"),
+        }
+        try:
+            existing = []
+            if target.is_file():
+                existing = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
+            record_id = value["record_id"]
+            for index, row in enumerate(existing):
+                if isinstance(row, dict) and row.get("record_id") == record_id:
+                    existing[index] = value
+                    break
+            else:
+                existing.append(value)
+            handle, name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+            temporary = Path(name)
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    for row in existing:
+                        stream.write(json.dumps(row, sort_keys=True) + "\n")
+                    stream.flush(); os.fsync(stream.fileno())
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            # Usage output is best effort; never hide a provider result or failure.
+            return
 
     @staticmethod
     def _read_metadata(path: Path) -> dict[str, Any] | None:
@@ -467,6 +551,7 @@ class RemoteTrellisService:
     def _same_request(self, metadata: dict[str, Any], asset_id: str, image_hash: str, seed: int) -> bool:
         return (
             metadata.get("provider") == self.name
+            and metadata.get("service_url", BASE_URL) == BASE_URL
             and metadata.get("asset_id") == asset_id
             and metadata.get("image_sha256") == image_hash
             and metadata.get("seed") == seed

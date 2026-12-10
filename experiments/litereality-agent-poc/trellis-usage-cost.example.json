@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "records": 2,
+  "unique_generation_attempts": 2,
+  "cache_reuses": 0,
+  "known_actual_usd": 0.0,
+  "estimated_gpu_usd": 0.00562,
+  "unknown_charge_attempts": 2,
+  "cost_status": "incomplete_unknown_charges",
+  "providers": {
+    "university": {
+      "attempts": 1,
+      "successes": 1,
+      "failures": 0,
+      "known_actual_usd": 0.0,
+      "estimated_gpu_usd": 0.0,
+      "unknown_charge_attempts": 1
+    },
+    "modal": {
+      "attempts": 1,
+      "successes": 1,
+      "failures": 0,
+      "known_actual_usd": 0.0,
+      "estimated_gpu_usd": 0.00562,
+      "unknown_charge_attempts": 1
+    }
+  },
+  "pricing_note": "The Modal value is a GPU-equivalent estimate derived from client elapsed time at $0.000206 per GPU-second; it is not billed GPU time or an invoice. University charges remain unknown."
+}

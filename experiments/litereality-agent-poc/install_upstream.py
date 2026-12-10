@@ -76,7 +76,9 @@ def install(checkout: Path) -> None:
 
     integration_installed = (
         "trellis_mode" in runner.read_text(encoding="utf-8")
-        and "Only the university RemoteTrellisService" in reconstruction_service.read_text(encoding="utf-8")
+        and "trellis_backend" in runner.read_text(encoding="utf-8")
+        and "trellis_deployment" in runner.read_text(encoding="utf-8")
+        and "TrellisRouterService" in registry.read_text(encoding="utf-8")
         and "Chair repair is temporarily unsupported in this PoC." in chair_repair.read_text(encoding="utf-8")
         and "gen3d_from_settings" in chair_repair.read_text(encoding="utf-8")
         and "chair_repair=True" not in chair_repair.read_text(encoding="utf-8")
@@ -85,22 +87,50 @@ def install(checkout: Path) -> None:
         and "context.environment" in reconstruction_stage.read_text(encoding="utf-8")
         and "local TRELLIS fallback is disabled" in reconstruction.read_text(encoding="utf-8")
     )
+    legacy_trellis_installed = (
+        "trellis_mode" in runner.read_text(encoding="utf-8")
+        and "Only the university RemoteTrellisService" in reconstruction_service.read_text(encoding="utf-8")
+        and "local TRELLIS fallback is disabled" in reconstruction.read_text(encoding="utf-8")
+    )
+    router_trellis_installed = (
+        "TrellisRouterService" in registry.read_text(encoding="utf-8")
+        and "TRELLIS service must be created by the Room Twin backend router." in reconstruction_service.read_text(encoding="utf-8")
+        and "local TRELLIS fallback is disabled" in reconstruction.read_text(encoding="utf-8")
+    )
     cli_text = cli.read_text(encoding="utf-8")
     cli_defaults_patched = (
         'getattr(args, "chair_qc", False)' in cli_text
         and '"--chair-qc", dest="chair_qc", action="store_true", default=False,' in cli_text
         and "requesting automatic chair repair fails clearly" in cli_text
     )
+    if router_trellis_installed and not integration_installed:
+        if not cli_defaults_patched:
+            cli.write_text(_patch_cli_defaults(cli_text, cli.name), encoding="utf-8")
+        _upgrade_trellis_router(package, checkout)
+        _install_cpu_backend(package)
+        _install_model_integrations(package, checkout)
+        print(f"Refreshed installed TRELLIS backend router in {checkout}")
+        return
+    if legacy_trellis_installed and not integration_installed:
+        if not cli_defaults_patched:
+            cli.write_text(_patch_cli_defaults(cli_text, cli.name), encoding="utf-8")
+        _upgrade_trellis_router(package, checkout)
+        _install_cpu_backend(package)
+        _install_model_integrations(package, checkout)
+        print(f"Migrated existing university TRELLIS checkout in {checkout}")
+        return
     if integration_installed and not cli_defaults_patched:
         # Older installs already have all adapter changes, but their public CLI still enables
         # chair repair by default. Correct that file in place instead of reapplying every patch.
         cli_text = _patch_cli_defaults(cli_text, cli.name)
         cli.write_text(cli_text, encoding="utf-8")
+        _upgrade_trellis_router(package, checkout)
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
     if integration_installed and cli_defaults_patched:
+        _upgrade_trellis_router(package, checkout)
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         print(f"University TRELLIS integration is already installed in {checkout}")
@@ -117,14 +147,25 @@ def install(checkout: Path) -> None:
         f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
         1,
     )
+    modal_source = (HERE / "trellis_modal_service.py").read_text(encoding="utf-8")
+    modal_source = modal_source.replace(
+        old_dir,
+        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+        1,
+    )
+    modal_adapter = package / "models" / "trellis" / "modal_service.py"
+    modal_adapter.write_text(modal_source, encoding="utf-8")
+    (package / "models" / "trellis" / "router.py").write_text(
+        '"""Room Twin TRELLIS provider router."""\n'
+        'from litereality_agent.models.trellis.modal_service import TrellisRouterService\n', encoding="utf-8")
     registry_text = registry.read_text(encoding="utf-8")
     start = registry_text.index("def gen3d_from_settings(")
     end = registry_text.index("\ndef detection_from_settings(", start)
     replacement = '''def gen3d_from_settings(settings: LiteRealitySettings | None = None):
-    """TRELLIS.2 is exclusively provided by the university API in this PoC."""
-    from litereality_agent.models.trellis.remote_service import RemoteTrellisService
+    """Select the configured TRELLIS backend through the Room Twin adapter."""
+    from litereality_agent.models.trellis.router import TrellisRouterService
 
-    return RemoteTrellisService()
+    return TrellisRouterService()
 '''
     registry_text = registry_text[:start] + replacement + registry_text[end + 1 :]
 
@@ -180,10 +221,10 @@ def install(checkout: Path) -> None:
         reconstruction_service_text,
         reconstruction_service.name,
         "    _SERVICE = service",
-        '''    from litereality_agent.models.trellis.remote_service import RemoteTrellisService
+        '''    from litereality_agent.models.trellis.router import TrellisRouterService
 
-    if not isinstance(service, RemoteTrellisService):
-        raise TypeError("Only the university RemoteTrellisService is supported.")
+    if not isinstance(service, TrellisRouterService):
+        raise TypeError("TRELLIS service must be created by the Room Twin backend router.")
     _SERVICE = service''',
     )
 
@@ -194,7 +235,7 @@ def install(checkout: Path) -> None:
         "def complete(context: RunContext) -> bool:",
         '    """Reuse only when every routed reconstruction asset is complete."""',
         "    import os",
-        "    from litereality_agent.models.trellis.remote_service import RemoteTrellisService, _image_bytes, _sha256",
+        "    from litereality_agent.models.trellis.router import TrellisRouterService",
         "    from unittest.mock import patch",
         "    from litereality_agent.pipeline.scene_init import paths as config",
         "    from litereality_agent.pipeline.scene_init.flow import _expected_by_branch, _missing_assets",
@@ -217,15 +258,16 @@ def install(checkout: Path) -> None:
         "            if any(expected.values()):",
         "                return True",
         "            return root.is_dir() and bool(list(root.glob('*.glb')) + list(root.glob('*/*.glb')))",
-        "    service = RemoteTrellisService()",
+        "    service = TrellisRouterService()",
         "    for asset_id in trellis_expected:",
         "        try:",
         "            reference = refs[asset_id]",
+        "            from litereality_agent.models.trellis.remote_service import _image_bytes, _sha256",
         "            data, _, _ = _image_bytes(reference)",
         '            output = root / f"{asset_id}.glb"',
         '            metadata = service._read_metadata(root / f"{asset_id}.trellis.json")',
         '            seed = metadata.get("seed") if metadata else None',
-        "            if type(seed) is not int or not service._cache_matches(metadata, output, _sha256(data), seed):",
+        "            if type(seed) is not int or not service.cache_matches(metadata, output, _sha256(data), seed):",
         "                return False",
         "        except (OSError, ValueError, RuntimeError, KeyError):",
         "            return False",
@@ -247,8 +289,11 @@ def install(checkout: Path) -> None:
             '                cache_options["dino_embed_model"] = settings.dino_embed_model',
             '            if stage.name == "reconstruct":',
             '                from litereality_agent.models.trellis.remote_service import configured_mode',
+            '                from litereality_agent.models.trellis.modal_service import configured_backend, configured_deployment_identity',
             '',
             '                cache_options["trellis_mode"] = configured_mode()[0]',
+            '                cache_options["trellis_backend"] = configured_backend()',
+            '                cache_options["trellis_deployment"] = configured_deployment_identity() if configured_backend() in {"modal", "auto"} else None',
         ]),
     )
     ingest_stage_text = ingest_stage.read_text(encoding="utf-8")
@@ -396,6 +441,7 @@ def install(checkout: Path) -> None:
 
     # Validate every pinned replacement before changing the checkout.
     adapter.write_text(source, encoding="utf-8")
+    modal_adapter.write_text(modal_source, encoding="utf-8")
     registry.write_text(registry_text, encoding="utf-8")
     reconstruction.write_text(reconstruction_text, encoding="utf-8")
     reconstruction_service.write_text(reconstruction_service_text, encoding="utf-8")
@@ -408,6 +454,82 @@ def install(checkout: Path) -> None:
     _install_model_integrations(package, checkout)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
+
+
+def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
+    """Install the current provider router on a clean or previously university-patched pin."""
+    adapters = package / "models" / "trellis"
+    adapters.mkdir(parents=True, exist_ok=True)
+    # Relocation checks may invoke the installer from a moved/partial experiment directory.
+    # Refresh the already-installed relative paths without overwriting adapters when sources
+    # are not present at the new location.
+    if not (HERE / "trellis_service.py").is_file() or not (HERE / "trellis_modal_service.py").is_file():
+        _update_portable_config(package)
+        return
+    relative = os.path.relpath(HERE, checkout).replace(os.sep, "/")
+    anchor = "EXPERIMENT_DIR = Path(__file__).resolve().parent"
+    for source_name, target_name in (("trellis_service.py", "remote_service.py"),
+                                     ("trellis_modal_service.py", "modal_service.py")):
+        source = (HERE / source_name).read_text(encoding="utf-8")
+        if anchor not in source:
+            raise RuntimeError(f"Adapter path anchor changed in {source_name}.")
+        source = source.replace(anchor,
+            f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {relative!r}", 1)
+        (adapters / target_name).write_text(source, encoding="utf-8")
+    (adapters / "router.py").write_text(
+        '"""Room Twin TRELLIS provider router."""\n'
+        'from litereality_agent.models.trellis.modal_service import TrellisRouterService\n', encoding="utf-8")
+
+    registry = package / "models" / "registry.py"
+    text = registry.read_text(encoding="utf-8")
+    begin = text.index("def gen3d_from_settings(")
+    end = text.index("\ndef detection_from_settings(", begin)
+    text = text[:begin] + '''def gen3d_from_settings(settings: LiteRealitySettings | None = None):
+    """Select the configured TRELLIS backend through the Room Twin adapter."""
+    from litereality_agent.models.trellis.router import TrellisRouterService
+
+    return TrellisRouterService()
+''' + text[end + 1:]
+    registry.write_text(text, encoding="utf-8")
+
+    service = package / "pipeline" / "scene_init" / "reconstruct" / "service.py"
+    text = service.read_text(encoding="utf-8")
+    old = '''    from litereality_agent.models.trellis.remote_service import RemoteTrellisService
+
+    if not isinstance(service, RemoteTrellisService):
+        raise TypeError("Only the university RemoteTrellisService is supported.")
+    _SERVICE = service'''
+    new = '''    from litereality_agent.models.trellis.router import TrellisRouterService
+
+    if not isinstance(service, TrellisRouterService):
+        raise TypeError("TRELLIS service must be created by the Room Twin backend router.")
+    _SERVICE = service'''
+    if old in text: text = text.replace(old, new, 1)
+    service.write_text(text, encoding="utf-8")
+
+    stage = package / "pipeline" / "scene_init" / "reconstruct" / "__init__.py"
+    text = stage.read_text(encoding="utf-8")
+    text = text.replace("from litereality_agent.models.trellis.remote_service import RemoteTrellisService, _image_bytes, _sha256",
+                        "from litereality_agent.models.trellis.router import TrellisRouterService\n    from litereality_agent.models.trellis.remote_service import _image_bytes, _sha256")
+    text = text.replace("service = RemoteTrellisService()", "service = TrellisRouterService()")
+    text = text.replace("service._cache_matches(metadata, output, _sha256(data), seed)",
+                        "service.cache_matches(metadata, output, _sha256(data), seed)")
+    stage.write_text(text, encoding="utf-8")
+
+    runner = package / "pipeline" / "runner.py"
+    text = runner.read_text(encoding="utf-8")
+    if 'cache_options["trellis_backend"]' not in text:
+        key = 'cache_options["trellis_mode"] = configured_mode()[0]'
+        text = _replace_once(text, runner.name, key,
+            key + '\n                from litereality_agent.models.trellis.modal_service import configured_backend, configured_deployment_identity\n'
+            '                cache_options["trellis_backend"] = configured_backend()\n'
+            '                cache_options["trellis_deployment"] = configured_deployment_identity() if configured_backend() in {"modal", "auto"} else None')
+    elif 'cache_options["trellis_deployment"]' not in text:
+        key = 'cache_options["trellis_backend"] = configured_backend()'
+        text = _replace_once(text, runner.name, key,
+            key + '\n                from litereality_agent.models.trellis.modal_service import configured_deployment_identity\n'
+            '                cache_options["trellis_deployment"] = configured_deployment_identity() if configured_backend() in {"modal", "auto"} else None')
+    runner.write_text(text, encoding="utf-8")
 
 
 def _install_model_integrations(package: Path, checkout: Path) -> None:
@@ -1131,8 +1253,10 @@ def _update_portable_config(package: Path) -> None:
         flags=re.MULTILINE,
     )
     settings.write_text(settings_text, encoding="utf-8")
-    adapter = package / "models" / "trellis" / "remote_service.py"
-    if adapter.is_file():
+    for adapter_name in ("remote_service.py", "modal_service.py"):
+        adapter = package / "models" / "trellis" / adapter_name
+        if not adapter.is_file():
+            continue
         adapter_text = adapter.read_text(encoding="utf-8")
         adapter_text = re.sub(
             r'^EXPERIMENT_DIR = .*$',

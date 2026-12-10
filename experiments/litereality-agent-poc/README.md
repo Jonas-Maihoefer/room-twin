@@ -18,7 +18,8 @@ the pinned upstream inference code and defaults (`IDEA-Research/grounding-dino-t
 `facebook/dinov2-small`). CPU/GPU floating point outputs can differ slightly.
 
 The integration remains a patch applied by `install_upstream.py`; it does not add another upstream
-checkout or vendor LiteReality-Agent. TRELLIS.2 remains exclusively on the existing university API.
+checkout or vendor LiteReality-Agent. TRELLIS supports university, Modal, and per-asset university-first
+automatic fallback; it does not add a competing reconstruction pipeline.
 Local DINO does not remove the other remote services required by the complete reconstruction pipeline.
 
 ### Isolated CPU environment
@@ -250,9 +251,14 @@ Wird ein Lauf unterbrochen, startest du denselben Befehl nochmal. Ein Foto gilt 
 - Die Prüfung der Pose-Konvention ist visuell und nur für einen Stuhl in zwei Frames erfolgt.
 - Die Scan-Umwandlung benötigt weiterhin `numpy` und `opencv-python-headless`; die LiteReality-Agent-Integration ist in [UPSTREAM.md](UPSTREAM.md) auf einen Commit gepinnt.
 
-## University TRELLIS.2 API
+## TRELLIS.2 providers
 
-The PoC's only TRELLIS.2 provider is the university API at `https://trellis.aurilabs.de`. It does not select Modal, local TRELLIS, Nosana, or another HTTP endpoint. GroundingDINO and DINOv2 settings are left to their separate workstream.
+The default `TRELLIS_BACKEND=university` preserves the university-only behavior. Explicit `modal`
+uses only the deployed Modal function. `auto` checks the university service separately for each new,
+uncached asset and uses Modal only when a read-only preflight confirms a DNS/connect failure or the
+recognized FRP reverse-proxy outage page. Authentication, busy responses, ambiguous POSTs, accepted
+jobs, polling/download errors and invalid output never trigger fallback. Pending work always resumes
+with the provider that accepted it. No local or Nosana fallback is implemented.
 
 ### Configuration and dependencies
 
@@ -267,7 +273,25 @@ Set the key and quality mode in `experiments/litereality-agent-poc/.env`:
 ```dotenv
 TRELLIS_API_KEY=your_actual_api_key
 TRELLIS_MODE=normal
+TRELLIS_BACKEND=university
+MODAL_TRELLIS_APP=litereality-trellis-l4
+MODAL_TRELLIS_FUNCTION=trellis
+MODAL_ENVIRONMENT=main
+MODAL_TOKEN_ID=
+MODAL_TOKEN_SECRET=
+MODAL_PROFILE=
+MODAL_GPU_USD_PER_SECOND=0.000206
+TRELLIS_USAGE_LOG=outputs/trellis-usage.jsonl
 ```
+
+Modal authentication uses the standard token pair or a named profile in `~/.modal.toml`. Modal
+credentials are required only when Modal is explicitly selected or when auto fallback is needed.
+Install the optional client with `python -m pip install -r experiments/litereality-agent-poc/requirements-modal.txt`;
+university-only mode does not need the Modal SDK.
+The default remains `university`; invalid backend names fail before any provider call. Both backends
+retain `TRELLIS_MODE=fast` → `512`, `normal` → `1024_cascade`, seed 42, simplify 0.95 and texture
+size 1024. The deployed Modal function does not expose a decimation option, so decimation remains
+the deployed service default; university decimation remains controlled by its API.
 
 `TRELLIS_MODE` accepts exactly `fast` (`pipeline_type=512`) or `normal` (`pipeline_type=1024_cascade`, the default). Change only this value to switch quality. The experiment-local `.env` value takes precedence over a process environment value; if the file leaves it unset, the process environment is used, then the default is `normal`. Invalid values stop before any API request. The API key is read from the experiment-local `.env` or process environment without exporting `.env` values into the process environment. It is required only when a remote request is needed; a verified completed result can be reused without it. The adapter resolves `.env` from the experiment directory, regardless of the current working directory. `.env` is ignored by Git; `.env.example` contains no secret.
 
@@ -285,7 +309,7 @@ git -C $env:TEMP/litereality-agent checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f7
 python experiments/litereality-agent-poc/install_upstream.py $env:TEMP/litereality-agent
 ```
 
-The installer refuses a different commit. It adds `RemoteTrellisService` under the upstream TRELLIS package, changes the TRELLIS model registry, disables the local launcher fallback, patches reconstruction-stage cache checks, and sets the public CLI's chair repair default to false. The university endpoint remains the exclusive TRELLIS.2 provider. Ordinary chair reconstruction works through the same remote service. Automatic chair-quality repair is intentionally disabled: standard `run` and `stage` commands do not enable it, `--no-chair-qc` remains supported, explicit `--chair-qc` fails with a clear diagnostic, `--full` does not run repair, and a direct `repair_scan` request fails before it can regenerate references or submit inference. The installer corrects CLI defaults on older adapter installations before reporting them as current. The upstream repair implementation remains in place for a future, separately reviewed re-enable. The adapter continues to read the `.env` beside this experiment. Upstream GroundingDINO/DINOv2 behavior and scan conversion are unchanged. Re-run the installer against a fresh pinned checkout after updating upstream; it intentionally rejects source layouts that do not match the pin.
+The installer refuses a different commit. It adds university and Modal TRELLIS services under the upstream TRELLIS package, selects them through the production registry, and patches reconstruction-stage cache validation and backend-sensitive stage identity. It upgrades the existing university-only patch in place and remains repeatable. Automatic chair-quality repair remains disabled: standard `run` and `stage` commands do not enable it, `--chair-qc` fails clearly, and direct `repair_scan` cannot submit work. Upstream GroundingDINO/DINOv2 behavior and scan conversion are preserved.
 
 ### Standalone image-to-GLB smoke test
 
@@ -307,11 +331,19 @@ The sidecar is written atomically. Completed outputs are reused only if the univ
 
 For `outcome_unknown`, first check the university service or ask the lab operator whether a job was accepted. Only after confirming that no duplicate GPU job is active, deliberately remove that asset's `.trellis.json` sidecar to allow a fresh submission. For a `lost` job, confirm it is no longer available, then remove the sidecar if regeneration is intended. An explicitly rejected submission is recorded as `rejected` and may be retried on a later run; an inference job that reached `failed` is not automatically repeated. Inspect a failed job before deliberately clearing its sidecar to regenerate. Corrupt or unreadable metadata also stops before a new submission. Do not clear a sidecar merely to bypass a failure. No job-management CLI is included.
 
-The lab machine and reverse proxy may be unavailable or disconnect during inference. The observed FRP 404 page, including its linked `frp` text, is distinguished from application JSON 404 responses. Explicit busy responses can be retried, while generic 503 gateway responses and exhausted FRP submission outages are treated as ambiguous and cannot trigger an automatic duplicate. Unrecognized HTML, empty responses, and malformed JSON are handled as bounded errors. Streamed downloads enforce the asset deadline between chunks and close responses on success, failure, and retry. Server-provided diagnostics are redacted before they enter reports or sidecars. The service reports cost as unknown because direct API charges are not specified. Client elapsed time and server generation/export timings remain separate.
+The lab machine and reverse proxy may be unavailable or disconnect during inference. The observed FRP 404 page, including its linked `frp` text, is distinguished from application JSON 404 responses. Explicit busy responses can be retried, while generic 503 gateway responses and exhausted FRP submission outages are treated as ambiguous and cannot trigger an automatic duplicate. Unrecognized HTML, empty responses, and malformed JSON are handled as bounded errors. Streamed downloads enforce the asset deadline between chunks and close responses on success, failure, and retry. Server-provided diagnostics are redacted before they enter reports or sidecars. University charges remain unknown because direct API charges are not specified. Client elapsed time and server generation/export timings remain separate.
+
+Both services persist per-attempt usage to `TRELLIS_USAGE_LOG` when configured. Modal records include the FunctionCall ID and an explicitly estimated GPU-equivalent amount based on client elapsed wait and `MODAL_GPU_USD_PER_SECOND`; this is not confirmed GPU billing. Failed, ambiguous, cached and resumed work stays distinguishable. Use the #30 aggregation hook to deduplicate and produce a report:
+
+```powershell
+python experiments/litereality-agent-poc/trellis_usage.py outputs/trellis-usage.jsonl --output outputs/cost-report.trellis.json
+```
+
+See the [sample structured report](trellis-usage-cost.example.json). Modal CPU/RAM, startup and idle charges are unknown unless later telemetry makes them attributable; university monetary charges also remain unknown. The reference GPU rate is $0.000206 per second and does not imply actual invoiced cost.
 
 Automatic chair-quality repair is temporarily unsupported in this PoC; ordinary TRELLIS chair reconstruction continues to work. A pre-existing pending repair job from an earlier branch version is left untouched and stops ordinary reconstruction with a manual-recovery diagnostic. Do not delete or edit its sidecar or reference until the accepted job has been deliberately recovered. Findings **M** (repeated repair interruptions can overwrite repair references/backups) and **N** (a resumed repair can use a mode different from the current configuration) are deferred because the automatic repair paths are disabled. They are not claims of implemented repair recovery. Track safe re-enablement in [issue #35](https://github.com/Jonas-Maihoefer/room-twin/issues/35); it is not required for the first end-to-end pipeline run.
 
-At the upstream pipeline boundary, the runner records the effective TRELLIS mode in the reconstruction stage cache identity. Stage reuse establishes the scan and roots from `RunContext`, reuses upstream `_expected_by_branch`, `_asset_is_built`, and `_missing_assets` semantics for TRELLIS, procedural objects, and openings, then validates every expected TRELLIS reference, sidecar, configured mode, and GLB. Procedural-only output remains reusable when its required artifacts exist. A changed input or inference mode invalidates incompatible TRELLIS results, and rebuilding reconstruction continues to invalidate downstream stages. Completion checks do not submit inference or load generation models.
+At the upstream pipeline boundary, the runner records the effective TRELLIS mode and backend in the reconstruction stage cache identity. Stage reuse establishes the scan and roots from `RunContext`, reuses upstream `_expected_by_branch`, `_asset_is_built`, and `_missing_assets` semantics for TRELLIS, procedural objects, and openings, then validates every expected TRELLIS reference, provider provenance, sidecar, configured mode, and GLB. Auto mode can reuse validated results from either approved provider; explicit modes match provider provenance. Procedural-only output remains reusable when its required artifacts exist. A changed input, seed, quality mode, provider identity or deployment identity invalidates affected TRELLIS results, and rebuilding reconstruction continues to invalidate downstream stages. Completion checks do not submit inference or load generation models.
 
 ### Automated tests and live verification
 
@@ -328,9 +360,8 @@ py -3.12 -m pip install -e "${upstream}[modal]"
 py -3.12 -m pip install -r experiments/litereality-agent-poc/requirements-physics.txt
 py -3.12 experiments/litereality-agent-poc/install_upstream.py $upstream
 $env:LITEREALITY_UPSTREAM_CHECKOUT = $upstream
-$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 py -3.12 -m compileall -q experiments/litereality-agent-poc
-py -3.12 -m pytest experiments/litereality-agent-poc/tests -q
+py -3.12 -m pytest experiments/litereality-agent-poc/tests experiments/litereality-agent-poc/model_gateway/tests experiments/litereality-agent-poc/deepagents_harness/tests -q
 ```
 
 The suite exercises the actual settings parser, production model registry, CPU worker service, real
