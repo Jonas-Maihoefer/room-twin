@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from pipeline_inspector.artifacts import Inspector
+from pipeline_inspector.runs import RunCatalog
+
+
+def glb(path: Path, payload: bytes = b"{}") -> None:
+    data = b"JSON" + len(payload).to_bytes(4, "little") + payload
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"glTF" + (2).to_bytes(4, "little") + (12 + len(data)).to_bytes(4, "little") + data)
+
+
+class InspectorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.inspector = Inspector(self.root)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def snapshot(self):
+        return self.inspector.snapshot()
+
+    def test_empty_run(self):
+        d = self.snapshot()
+        self.assertEqual(d["objects"], [])
+        self.assertIsNone(d["room"])
+        self.assertIsNone(d["pipeline"])
+
+    def test_partial_run_and_new_object_appears(self):
+        crop = self.root / "scene_init/obj_stage/object_init/input/parsed_images/Scan/Chair0/crop.jpg"
+        crop.parent.mkdir(parents=True)
+        crop.write_bytes(b"jpeg")
+        self.assertIn("Chair0", [x["id"] for x in self.snapshot()["objects"]])
+        (self.root / "scene_init/obj_stage/object_init/input/parsed_images/Scan/Table0").mkdir()
+        d = self.snapshot()
+        self.assertIn("Table0", [x["id"] for x in d["objects"]])
+
+    def test_correlates_crops_prompts_and_reference(self):
+        base = self.root / "scene_init/obj_stage/object_init"
+        crop = base / "input/parsed_images/Scan/Refrigerator0/frame_0.jpg"
+        prompt = base / "object_refs/Scan/Refrigerator0/prompt.txt"
+        ref = base / "object_refs/Scan/Refrigerator0/reference_1024.png"
+        for p in (crop, prompt, ref):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"data")
+        o = self.snapshot()["objects"][0]
+        self.assertEqual(o["id"], "Refrigerator0")
+        self.assertTrue(o["availability"]["crops"])
+        self.assertTrue(o["availability"]["prompt"])
+        self.assertTrue(o["availability"]["reference"])
+
+    def test_flat_trellis_glb(self):
+        glb(self.root / "scene_init/obj_stage/reconstructed_objs/Chair0.glb")
+        o = self.snapshot()["objects"][0]
+        self.assertTrue(o["availability"]["glb"])
+        self.assertEqual(o["route"], "TRELLIS")
+
+    def test_nested_procedural_assets(self):
+        base = self.root / "realism_authoring/objects/Table0/generated"
+        base.mkdir(parents=True)
+        (base / "object.py").write_text("raise RuntimeError('must never execute')", encoding="utf-8")
+        (base / "object.md").write_text("fixture", encoding="utf-8")
+        (base / "preview_render.png").write_bytes(b"image")
+        glb(base / "builds/validated.glb")
+        o = self.snapshot()["objects"][0]
+        self.assertEqual(o["route"], "procedural")
+        self.assertTrue(o["availability"]["code"])
+        self.assertTrue(o["availability"]["glb"])
+        self.assertEqual(o["stages"]["validation"], "unknown")
+
+    def test_shared_chair_cluster_links_members(self):
+        base = self.root / "scene_init/obj_stage/object_init"
+        for name in ("Chair0", "Chair1"):
+            p = base / f"input/parsed_images/Scan/{name}/crop.jpg"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"image")
+        p = base / "chair_clusters/input/generated/ChairCluster0.png"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"image")
+        prompt = base / "chair_clusters/input/prompts/ChairCluster0.txt"
+        prompt.parent.mkdir(parents=True, exist_ok=True)
+        prompt.write_text("wood stool reference", encoding="utf-8")
+        c = base / "chair_clusters/input/chair_clusters.json"
+        c.write_text(json.dumps({"clusters": [{"cluster_id":"ChairCluster0", "members":["Chair0","Chair1"]}]}), encoding="utf-8")
+        rows = {x["id"]:x for x in self.snapshot()["objects"]}
+        self.assertEqual(rows["Chair0"]["shared"], ["ChairCluster0"])
+        self.assertTrue(rows["Chair0"]["availability"]["prompt"])
+        self.assertNotIn("ChairCluster0", rows)
+
+    def test_missing_and_malformed_manifests_and_partial_status(self):
+        p = self.root / ".litereality/pipeline.json"
+        p.parent.mkdir()
+        p.write_text('{"stages":', encoding="utf-8")
+        self.assertIsNone(self.snapshot()["pipeline"])
+        p.write_text(json.dumps({"scan":"Kitchen","stages":{"reconstruct":{"status":"failed"}}}), encoding="utf-8")
+        crop = self.root / "scene_init/obj_stage/object_init/input/parsed_images/K/Chair0/crop.jpg"
+        crop.parent.mkdir(parents=True)
+        crop.write_bytes(b"image")
+        o = self.snapshot()["objects"][0]
+        self.assertEqual(o["stages"]["reconstruction"], "failed")
+
+    def test_new_room_glb_discovered_and_replacement(self):
+        p = self.root / "scene_init/scene_stage/room_init/room_preview/Room.glb"
+        glb(p)
+        first = self.snapshot()["room"]
+        self.assertTrue(first["readable"])
+        p.write_bytes(b"glTF\x02\x00\x00\x00\x40\x00\x00\x00short")
+        self.assertIsNone(self.snapshot()["room"])
+        glb(self.root / "realism_authoring/published/room_preview/Room.glb")
+        self.assertIsNotNone(self.snapshot()["room"])
+
+    def test_validation_requires_explicit_completion_and_glb(self):
+        p = self.root / "scene_init/obj_stage/manifest.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"objects":[{"object":"Chair0","category":"chair","status":"ok"}]}), encoding="utf-8")
+        glb(self.root / "scene_init/obj_stage/reconstructed_objs/Chair0.glb")
+        self.assertEqual(self.snapshot()["objects"][0]["stages"]["validation"], "unknown")
+        p.write_text(json.dumps({"objects":[{"object":"Chair0","category":"chair","status":"validated"}]}), encoding="utf-8")
+        d = self.snapshot()
+        self.assertEqual(d["objects"][0]["stages"]["validation"], "confirmed")
+        self.assertEqual(d["counts"]["confirmed"], 1)
+
+    def test_updated_artifact_revision(self):
+        p = self.root / "object_refs/Chair0/prompt.txt"
+        p.parent.mkdir(parents=True)
+        p.write_text("one", encoding="utf-8")
+        first = self.snapshot()["objects"][0]["prompts"][0]["revision"]
+        p.write_text("updated prompt", encoding="utf-8")
+        second = self.snapshot()["objects"][0]["prompts"][0]["revision"]
+        self.assertNotEqual(first, second)
+
+    def test_path_traversal_and_credentials_not_discovered(self):
+        (self.root / ".env").write_text("TOKEN=secret", encoding="utf-8")
+        (self.root / "credentials.json").write_text('{"token":"secret"}', encoding="utf-8")
+        (self.root / "objects/Chair0/prompt.txt").parent.mkdir(parents=True)
+        (self.root / "objects/Chair0/prompt.txt").write_text("safe", encoding="utf-8")
+        d = self.snapshot()
+        paths = {a["path"] for o in d["objects"] for a in o["artifacts"]}
+        self.assertNotIn(".env", paths)
+        self.assertNotIn("credentials.json", paths)
+        self.assertIsNone(self.inspector.artifact("../../credentials"))
+
+    def test_symlink_outside_run_rejected(self):
+        outside = self.root.parent / (self.root.name + "-private")
+        outside.mkdir(exist_ok=True)
+        (outside / "Chair0.png").write_bytes(b"private")
+        link = self.root / "objects/Chair0/private.png"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(outside / "Chair0.png")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation unavailable")
+        self.assertEqual(self.snapshot()["objects"], [])
+        (outside / "Chair0.png").unlink()
+        outside.rmdir()
+
+    def test_inspection_does_not_modify_fixture(self):
+        p = self.root / "objects/Chair0/prompt.txt"
+        p.parent.mkdir(parents=True)
+        p.write_text("unchanged", encoding="utf-8")
+        before = hashlib.sha256(p.read_bytes()).hexdigest()
+        for _ in range(3): self.snapshot()
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), before)
+
+    def test_run_catalog_lists_incomplete_failed_completed_and_new_runs(self):
+        def make_run(name, stages=None, artifacts=False):
+            base = self.root / name / "output" / "Scan"
+            if stages is not None:
+                status = base / ".litereality/pipeline.json"
+                status.parent.mkdir(parents=True, exist_ok=True)
+                status.write_text(json.dumps({"scan":"Scan","stages":stages}), encoding="utf-8")
+            if artifacts:
+                (base / "scene_init").mkdir(parents=True, exist_ok=True)
+            return base
+        complete = {n:{"status":"completed"} for n in ("ingest","reconstruct","seed","author","publish")}
+        make_run("finished", complete)
+        make_run("broken", {"ingest":{"status":"completed"},"reconstruct":{"status":"failed"}})
+        make_run("partial", None, artifacts=True)
+        catalog = RunCatalog(self.root)
+        first = {x["label"].split("/")[0].strip():x["outcome"] for x in catalog.refresh()}
+        self.assertIn("completed", first.values())
+        self.assertIn("failed", first.values())
+        self.assertIn("incomplete", first.values())
+        make_run("later", {"ingest":{"status":"running"}})
+        second = catalog.refresh()
+        self.assertTrue(any(x["outcome"] == "running" for x in second))
+
+    def test_catalog_selects_historical_run_after_completion(self):
+        scan = self.root / "earlier" / "output" / "Kitchen"
+        status = scan / ".litereality/pipeline.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"scan":"Kitchen","stages":{"ingest":{"status":"completed"},"reconstruct":{"status":"failed"}}}), encoding="utf-8")
+        crop = scan / "scene_init/obj_stage/object_init/input/parsed_images/Kitchen/Chair0/crop.jpg"
+        crop.parent.mkdir(parents=True)
+        crop.write_bytes(b"old run")
+        catalog = RunCatalog(self.root)
+        entries = catalog.refresh()
+        selected = next(x for x in entries if x["scan"] == "Kitchen")
+        inspector = catalog.inspector(selected["id"])
+        self.assertIsNotNone(inspector)
+        snapshot = inspector[0].snapshot()
+        self.assertEqual(snapshot["scan"], "Kitchen")
+        self.assertEqual(snapshot["objects"][0]["id"], "Chair0")
+        self.assertEqual(selected["outcome"], "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
