@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# Deliberately skip datasets and operational logs: the inspector is for visual artifacts,
+# not a general filesystem browser or a telemetry/log viewer.
+SKIP_DIRS = {"rgbd", "usdz_files", "_responses", "logs", ".git", "__pycache__", ".live"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_EXTS = IMAGE_EXTS | {".glb", ".txt", ".md", ".py", ".json"}
+DENY_NAMES = {".env", ".env.local", ".env.production", "credentials.json", "secrets.json"}
+MAX_TEXT_BYTES = 2_000_000
+OBJECT_ID = re.compile(r"^(?:[A-Za-z][A-Za-z0-9]*?\d+|Wall\d+_(?:Door|Window)_\d+)$")
+
+
+def _json(path: Path) -> Any:
+    try:
+        if path.stat().st_size > MAX_TEXT_BYTES:
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def _safe_relative(path: Path, root: Path) -> str | None:
+    """Return a root-relative path only when every existing component is non-symlink."""
+    try:
+        rel = path.relative_to(root)
+        cur = root
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return None
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(root)
+        return rel.as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _mtime(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _valid_glb(path: Path) -> bool:
+    try:
+        if path.stat().st_size < 20:
+            return False
+        with path.open("rb") as f:
+            header = f.read(12)
+        magic, version, declared = header[:4], int.from_bytes(header[4:8], "little"), int.from_bytes(header[8:12], "little")
+        return magic == b"glTF" and version == 2 and declared == path.stat().st_size
+    except OSError:
+        return False
+
+
+class Inspector:
+    """Build small snapshots from a run directory. No writes or generated-code execution."""
+
+    def __init__(self, run_dir: str | os.PathLike[str]):
+        self.root = Path(run_dir).expanduser().resolve(strict=True)
+        if not self.root.is_dir():
+            raise ValueError("run directory must be a directory")
+        self._known: dict[str, dict[str, Any]] = {}
+
+    def _walk(self):
+        self._object_dirs = set()
+        for base, dirs, names in os.walk(self.root, followlinks=False):
+            base_path = Path(base)
+            tail = base_path.parts
+            in_object_container = any(x in {"parsed_images", "object_refs", "opening_refs", "references", "objects", "procedural_objs", "generated_objects"} for x in tail[-3:])
+            if in_object_container:
+                self._object_dirs.update(d for d in dirs if OBJECT_ID.fullmatch(d) and not d.startswith("ChairCluster"))
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (base_path / d).is_symlink()]
+            for name in names:
+                path = base_path / name
+                rel = _safe_relative(path, self.root)
+                if rel is None or path.is_dir() or path.suffix.lower() not in ALLOWED_EXTS:
+                    continue
+                if name.lower() in DENY_NAMES or name.startswith(".") or re.search(r"(credential|secret|api.?key|token|request.?record)", name, re.I):
+                    continue
+                try:
+                    s = path.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(s.st_mode):
+                    continue
+                yield path, rel, s.st_size, s.st_mtime_ns
+
+    def snapshot(self) -> dict[str, Any]:
+        files = list(self._walk())
+        self._known = {}
+        by_rel: dict[str, dict[str, Any]] = {}
+        for path, rel, size, mtime in files:
+            token = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:20]
+            item = {"id": token, "path": rel, "name": path.name, "ext": path.suffix.lower(), "size": size, "mtime": mtime, "revision": f"{mtime:x}-{size:x}"}
+            self._known[token] = item
+            by_rel[rel] = item
+
+        pipeline_path = self.root / ".litereality" / "pipeline.json"
+        pipeline = _json(pipeline_path) if _safe_relative(pipeline_path, self.root) else None
+        manifest_path = self.root / "scene_init" / "obj_stage" / "manifest.json"
+        manifest = _json(manifest_path) if _safe_relative(manifest_path, self.root) else None
+        if not isinstance(manifest, dict):
+            manifest = {}
+        stage_map = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
+        stage_map = stage_map if isinstance(stage_map, dict) else {}
+        objects: dict[str, dict[str, Any]] = {}
+        reconstruct_stage = stage_map.get("reconstruct", {})
+        reconstruct_stage = reconstruct_stage if isinstance(reconstruct_stage, dict) else {}
+        reconstruct_options = reconstruct_stage.get("input_options", {})
+        reconstruct_options = reconstruct_options if isinstance(reconstruct_options, dict) else {}
+        for oid in getattr(self, "_object_dirs", set()):
+            objects.setdefault(oid, {"id": oid, "category": self._category(oid), "artifacts": [], "shared": [], "stages": {}})
+        for _, rel, _, _ in files:
+            path = Path(rel)
+            if path.suffix.lower() == ".glb" and path.parent.name in {"reconstructed_objs", "objects", "procedural_objs", "generated_objects"} and OBJECT_ID.fullmatch(path.stem):
+                objects.setdefault(path.stem, {"id": path.stem, "category": self._category(path.stem), "artifacts": [], "shared": [], "stages": {}})["artifacts"].append(rel)
+            for part in path.parts:
+                if part in objects:
+                    objects[part]["artifacts"].append(rel)
+        # Merge reliable per-object metadata when a manifest is present.
+        for group in (manifest.get("objects", []), manifest.get("openings", [])):
+            if not isinstance(group, list):
+                continue
+            for entry in group:
+                if not isinstance(entry, dict):
+                    continue
+                oid = entry.get("object") or entry.get("opening")
+                if isinstance(oid, str) and OBJECT_ID.fullmatch(oid):
+                    o = objects.setdefault(oid, {"id": oid, "category": entry.get("category") or self._category(oid), "artifacts": [], "shared": [], "stages": {}})
+                    o["metadata"] = entry
+                    o["category"] = entry.get("category") or entry.get("type") or o["category"]
+
+        chair_path = self.root / "scene_init/obj_stage/object_init/chair_clusters/input/chair_clusters.json"
+        chairs = _json(chair_path) if _safe_relative(chair_path, self.root) else None
+        if isinstance(chairs, dict):
+            for cluster in chairs.get("clusters", []):
+                if not isinstance(cluster, dict):
+                    continue
+                cid = cluster.get("cluster_id")
+                for member in cluster.get("members", []):
+                    if member in objects:
+                        objects[member]["shared"].append(cid or "chair-cluster")
+                        objects[member]["artifacts"].extend(x[1] for x in files if cid and (cid in Path(x[1]).parts or Path(x[1]).stem == cid))
+
+        object_rows = []
+        for oid, o in sorted(objects.items(), key=lambda pair: pair[0].lower()):
+            paths = sorted(set(o["artifacts"]))
+            rels = [Path(p) for p in paths]
+            refs = [p for p in rels if "object_refs" in p.parts or "opening_refs" in p.parts or "chair_clusters" in p.parts]
+            source_images = [p for p in rels if "object_stage" in p.parts and "images" in p.parts and p.suffix.lower() in IMAGE_EXTS]
+            crops = [p for p in rels if ("parsed_images" in p.parts or "crops" in p.parts) and p.suffix.lower() in IMAGE_EXTS]
+            if not crops and not source_images:
+                crops = [p for p in rels if "images" in p.parts and p.suffix.lower() in IMAGE_EXTS]
+            dino_meta = []
+            for meta_path in rels:
+                if meta_path.suffix.lower() != ".json": continue
+                meta_value = _json(self.root.joinpath(*meta_path.parts))
+                if isinstance(meta_value, dict) and any(k in meta_value for k in ("dino_refined", "dino_iou", "dino_prompt")):
+                    dino_meta.append({"file": meta_path.name, "refined": meta_value.get("dino_refined"), "iou": meta_value.get("dino_iou"), "prompt": meta_value.get("dino_prompt"), "bbox": meta_value.get("bbox")})
+            glbs = [p for p in rels if p.suffix.lower() == ".glb"]
+            code = [p for p in rels if p.name.lower() in {"object.py", "build.py"}]
+            preview = [p for p in rels if p.suffix.lower() in IMAGE_EXTS and any(k in p.name.lower() for k in ("preview", "render", "turntable", "validation"))]
+            prompt = [p for p in rels if p.name.lower() == "prompt.txt" or p.suffix.lower() == ".txt" and "prompt" in p.name.lower()]
+            thumbnails = [p for p in refs + crops if p.suffix.lower() in IMAGE_EXTS]
+            thumbnails.sort(key=lambda p: ("reference_1024" not in p.name and "clean_obj_reference" not in p.name, "stitched" not in p.name, str(p)))
+            meta_status = (o.get("metadata") or {}).get("status")
+            model_metadata = []
+            visible_keys = {"provider", "model", "backend", "mode", "status", "reconstruction_mode", "validation", "validated", "attempt", "seed", "dino_iou"}
+            for meta_path in rels:
+                if meta_path.suffix.lower() != ".json": continue
+                meta_value = _json(self.root.joinpath(*meta_path.parts))
+                if isinstance(meta_value, dict):
+                    visible = {k: v for k, v in meta_value.items() if k.lower() in visible_keys and isinstance(v, (str, int, float, bool))}
+                    if visible: model_metadata.append({"file": meta_path.name, "fields": visible})
+            stages = {
+                "crops": "available" if crops else "unknown",
+                "dino": "available" if dino_meta else "unknown",
+                "prompt": "available" if prompt else "unknown",
+                "reference": "available" if refs else "unknown",
+                "reconstruction": "available" if glbs else ("failed" if reconstruct_stage.get("status") == "failed" else "unknown"),
+                "validation": "confirmed" if meta_status in {"complete", "completed", "validated"} and glbs else ("failed" if meta_status == "failed" else "unknown"),
+            }
+            route_hint = (o.get("metadata") or {}).get("route") or (o.get("metadata") or {}).get("reconstruction_route")
+            route = route_hint or ("opening" if "Door" in oid or "Window" in oid else "shared asset" if o["shared"] else "procedural" if code else "TRELLIS" if glbs or reconstruct_options.get("trellis_backend") else "unknown")
+            def ids(items):
+                return [by_rel[p.as_posix()] for p in items if p.as_posix() in by_rel]
+            object_rows.append({"id": oid, "category": o.get("category") or self._category(oid), "route": route, "shared": sorted(set(o["shared"])), "stages": stages, "availability": {"crops": bool(crops or source_images), "prompt": bool(prompt), "reference": bool(refs), "glb": bool(glbs), "code": bool(code)}, "thumbnail": ids(thumbnails[:1])[0] if thumbnails else None, "sourceImages": ids(source_images), "crops": ids(crops), "dinoMeta": dino_meta, "modelMetadata": model_metadata, "references": ids(refs), "prompts": ids(prompt), "glbs": ids(glbs), "code": ids(code), "previews": ids(preview), "artifacts": [by_rel[p] for p in paths if p in by_rel], "metadata": o.get("metadata", {})})
+
+        rooms = []
+        for path, rel, size, mtime in files:
+            if Path(rel).name.lower() == "room.glb" and any(s in Path(rel).parts for s in ("room_preview", "room", "published", "scene_stage")):
+                item = by_rel[rel].copy()
+                item["readable"] = _valid_glb(path)
+                rooms.append(item)
+        rooms.sort(key=lambda x: x["mtime"], reverse=True)
+        room = next((r for r in rooms if r["readable"]), None)
+        scan = self.root.name
+        if isinstance(pipeline, dict) and isinstance(pipeline.get("scan"), str):
+            scan = pipeline["scan"]
+        completed_refs = sum(x["availability"]["reference"] for x in object_rows)
+        available_glb = sum(x["availability"]["glb"] for x in object_rows)
+        confirmed = sum(x["stages"]["validation"] == "confirmed" for x in object_rows)
+        last_mtime = max((x[2] for x in files), default=0)
+        return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
+
+    @staticmethod
+    def _category(oid: str) -> str:
+        if "Door" in oid: return "door"
+        if "Window" in oid: return "window"
+        if oid.startswith("Chair"): return "chair"
+        match = re.match(r"([A-Za-z]+)", oid)
+        return match.group(1).lower() if match else "object"
+
+    def artifact(self, token: str) -> tuple[Path, dict[str, Any]] | None:
+        item = self._known.get(token)
+        if not item:
+            return None
+        path = self.root.joinpath(*Path(item["path"]).parts)
+        if _safe_relative(path, self.root) != item["path"]:
+            return None
+        try:
+            if path.stat().st_size != item["size"] or path.stat().st_mtime_ns != item["mtime"]:
+                return None
+        except OSError:
+            return None
+        return path, item
+
+
