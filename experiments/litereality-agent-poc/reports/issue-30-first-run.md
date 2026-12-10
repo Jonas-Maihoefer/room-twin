@@ -24,6 +24,7 @@ The ignored run directory contains the converted input, output/checkpoint state,
 - TUDA logged 29 request records: DeepSeek layout/coding 3 (2 completed without usable tool output due to output-length termination; 1 failed with provider 429), Qwen layout vision 5 (3 success, 2 429), chair judge 1 success, and complexity classification 11 (4 success, 7 failed). For successful TUDA calls, 33,901 input and 11,512 output tokens are recorded across roles; 10,239 reasoning tokens were explicitly reported on the two truncated DeepSeek responses. Failed-call token usage is unknown. Direct monetary charge is $0 under the configured student-access policy; request/token use still consumed quota.
 - TRELLIS generation did not begin. University service availability was checked and found unavailable; the configured automatic fallback and deployed Modal function passed lookup. No Modal call, FunctionCall ID, GPU runtime, or invoice cost was created. Actual TRELLIS cost is therefore not applicable to this attempt; Modal invoice data is unknown.
 - No Blender authoring runtime, publish runtime, room-level visual quality, or geometry result is available because those stages did not start.
+- Visual spot-check of the generated `Refrigerator0` reference: it is a clean, isolated, plausible two-compartment refrigerator image on black, with generic surface/detail styling. This only assesses one reference asset; it is not evidence of room appearance, 3D geometry, placement, or material quality.
 
 ## Failures and corrections
 
