@@ -25,17 +25,34 @@ def liegt_in(kind: Path, eltern: Path) -> bool:
 class PathPolicy:
     """Lesen: cwd + read_roots. Schreiben: nur cwd und nicht bei read_only."""
 
-    def __init__(self, cwd, read_roots=(), read_only=False):
+    def __init__(self, cwd, read_roots=(), read_only=False, path_aliases=()):
         self.cwd = echter_pfad(cwd)
         self.read_roots = [echter_pfad(r) for r in read_roots]
         self.read_only = read_only
+        self.path_aliases = [(alias.rstrip("/"), echter_pfad(root)) for alias, root in path_aliases]
 
     # Relativer Pfad -> an cwd hängen, dann echten Pfad bestimmen.
     def _aufloesen(self, pfad) -> Path:
+        raw = str(pfad).replace("\\", "/")
+        for alias, root in self.path_aliases:
+            if raw == alias:
+                return root
+            if raw.startswith(alias + "/"):
+                suffix = raw[len(alias):].lstrip("/")
+                return echter_pfad(root / Path(suffix))
         p = Path(pfad)
         if not p.is_absolute():
             p = self.cwd / p
         return echter_pfad(p)
+
+    def agent_path(self, pfad) -> str:
+        """Return a container alias for authorized host paths in tool responses."""
+        echt = self.readable(pfad)
+        for alias, root in self.path_aliases:
+            if liegt_in(echt, root):
+                suffix = echt.relative_to(root).as_posix()
+                return alias if suffix == "." else f"{alias}/{suffix}"
+        return str(echt)
 
     # Gibt den echten Pfad zurück, wenn Lesen erlaubt ist, sonst PathDenied.
     def readable(self, pfad) -> Path:

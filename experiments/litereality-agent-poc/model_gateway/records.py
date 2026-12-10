@@ -100,6 +100,17 @@ class RequestRecord:
     provider_request_id: str | None = None
     # Concrete model behind an alias, filled by reconciliation from the gateway spend log.
     resolved_model: str | None = None
+    # Bounded response-shape metadata for failed VLM calls; never contains prompt/image/reasoning text.
+    diagnostics: dict[str, Any] | None = None
+    # Deep Agents coding-call diagnostics. These contain counts/status only, never prompts or
+    # chain-of-thought text, and remain optional for existing VLM/image records.
+    model_turn: int | None = None
+    requested_output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    finish_reason: str | None = None
+    valid_tool_calls: int | None = None
+    invalid_tool_calls: int | None = None
+    last_successful_tool: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)

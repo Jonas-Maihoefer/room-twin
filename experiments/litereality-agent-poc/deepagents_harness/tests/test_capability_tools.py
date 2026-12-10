@@ -5,8 +5,10 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from lr_deepagents.capability_tools import make_capability_tools
+from lr_deepagents.execution import DockerExecution
 from lr_deepagents.events import ToolResultBlock
 from lr_deepagents.harness import DeepAgentsHarness
+from lr_deepagents.sandbox import PathPolicy
 from .test_harness import Fake, Spec, aufruf, sammle
 
 
@@ -79,6 +81,47 @@ async def test_failure_and_crash_become_error_text(tmp_path):
     a, b = make_capability_tools(reg, ["a", "b"], tmp_path)
     assert (await a.ainvoke({})).startswith("Error:")
     assert "blender kaputt" in await b.ainvoke({})
+
+
+async def test_procedural_material_paths_are_staged_for_docker_scripts(tmp_path):
+    job = tmp_path / "job output" / "objects" / "door"
+    materials = job / "materials"
+    materials.mkdir(parents=True)
+    originals = {}
+    for kind in ("diff", "rough", "normal"):
+        path = materials / f"oak_{kind}.jpg"
+        path.write_bytes(kind.encode())
+        originals[kind] = str(path)
+
+    class MaterialRegistry(FakeRegistry):
+        async def build_invocation(self, name, params):
+            class MaterialInvocation(FakeInvocation):
+                async def execute(self):
+                    return FakeResult(output={
+                        "files": originals,
+                        "images": {"oak diffuse": originals["diff"]},
+                        "usage": "Room.py material instructions",
+                    })
+            return MaterialInvocation(params, "ok")
+
+    execution = DockerExecution(PathPolicy(job), ())
+    (fetch,) = make_capability_tools(
+        MaterialRegistry(FakeDecl("fetch_material")), ["fetch_material"], job, execution=execution
+    )
+    response = json.loads(await fetch.ainvoke({}))
+    maps = response["result"]["files"]
+
+    assert set(maps) == {"diff", "rough", "normal"}
+    assert all(path.startswith("/workspace/textures/") for path in maps.values())
+    assert (job / "textures" / "oak_diff.jpg").read_bytes() == b"diff"
+    assert response["result"]["images"]["oak diffuse"] == maps["diff"]
+    assert "textures/<filename>" in response["result"]["usage"]
+
+    # This is the exact path a generated Blender script uses inside the /workspace bind mount.
+    command = f"python3 -c \"from pathlib import Path; print(Path('{maps['diff']}').read_bytes())\""
+    argv = execution.command_argv("job", "/workspace", command)
+    assert any("source=" + str(job.resolve()) + ",target=/workspace" in item for item in argv)
+    assert argv[-1] == command
 
 
 async def test_harness_exposes_and_runs_capability_tool(tmp_path):

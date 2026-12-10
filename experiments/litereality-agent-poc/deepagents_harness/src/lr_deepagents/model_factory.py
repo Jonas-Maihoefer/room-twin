@@ -8,10 +8,30 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 CODING_MODEL = "gwdg/deepseek-v4-flash-0731"
+_TOOL_PROGRESS_LOCK = threading.Lock()
+_LAST_SUCCESSFUL_TOOL: dict[str, str] = {}
+
+
+def mark_successful_tool(session_id: str | None, tool_name: str) -> None:
+    """Remember only the most recent successful tool name for request diagnostics."""
+    if not session_id or not tool_name:
+        return
+    with _TOOL_PROGRESS_LOCK:
+        if session_id not in _LAST_SUCCESSFUL_TOOL and len(_LAST_SUCCESSFUL_TOOL) >= 512:
+            _LAST_SUCCESSFUL_TOOL.pop(next(iter(_LAST_SUCCESSFUL_TOOL)))
+        _LAST_SUCCESSFUL_TOOL[session_id] = tool_name[:80]
+
+
+def _last_successful_tool(session_id: str | None) -> str | None:
+    if not session_id:
+        return None
+    with _TOOL_PROGRESS_LOCK:
+        return _LAST_SUCCESSFUL_TOOL.get(session_id)
 ROLE_TO_ALIAS = {
     "author": "coding",
     "materials": "coding",
@@ -33,6 +53,7 @@ def _usage_recorder(role: str):
     class UsageRecorder(BaseCallbackHandler):
         def __init__(self):
             self.started = {}
+            self.model_turn = 0
             self.log = RecordLog(os.environ.get(
                 "LR_REQUEST_RECORDS", str(Path.home() / "litereality-out" / "request_records.jsonl")))
 
@@ -41,19 +62,57 @@ def _usage_recorder(role: str):
 
         def on_llm_end(self, response, *, run_id, **kwargs):
             start, tick = self.started.pop(str(run_id), (utc_now(), time.monotonic()))
+            self.model_turn += 1
             generations = response.generations or []
             candidates = generations[0] if generations else []
             generation = candidates[0] if candidates else None
             message = getattr(generation, "message", None)
             usage = getattr(message, "usage_metadata", None) or {}
             metadata = getattr(message, "response_metadata", None) or {}
-            self._write(start, tick, "ok", None, usage, metadata)
+            output_details = usage.get("output_token_details") or {}
+            input_details = usage.get("input_token_details") or {}
+            tool_calls = getattr(message, "tool_calls", None) or []
+            invalid_tool_calls = getattr(message, "invalid_tool_calls", None) or []
+            requested_limit = int(os.environ.get(
+                "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192"))
+            diagnostics = {
+                "gateway_alias": "coding", "effective_model": CODING_MODEL,
+                "semantic_role": role, "session_id": os.environ.get("LR_SESSION_ID"),
+                "model_turn": self.model_turn, "requested_output_limit": requested_limit,
+                "finish_reason": metadata.get("finish_reason") or metadata.get("stop_reason"),
+                "reasoning_tokens": output_details.get("reasoning") or usage.get("reasoning_tokens"),
+                "cached_tokens": input_details.get("cache_read") or input_details.get("cached_tokens"),
+                "valid_tool_calls": len(tool_calls), "invalid_tool_calls": len(invalid_tool_calls),
+                "tool_names": [str(call.get("name", ""))[:80] for call in tool_calls[:20]],
+                "last_successful_tool": _last_successful_tool(os.environ.get("LR_SESSION_ID")),
+                "has_text": bool(getattr(message, "content", None)),
+            }
+            self._write(start, tick, "ok", None, usage, metadata, diagnostics)
 
         def on_llm_error(self, error, *, run_id, **kwargs):
             start, tick = self.started.pop(str(run_id), (utc_now(), time.monotonic()))
-            self._write(start, tick, "error", redact(error), {}, {})
+            self.model_turn += 1
+            response = getattr(error, "response", None)
+            headers = getattr(response, "headers", {}) or {}
+            retry_after = headers.get("retry-after") or headers.get("Retry-After")
+            try:
+                retry_after = float(retry_after) if retry_after is not None else None
+            except (TypeError, ValueError):
+                retry_after = redact(retry_after)
+            diagnostics = {
+                "gateway_alias": "coding", "effective_model": CODING_MODEL,
+                "semantic_role": role, "session_id": os.environ.get("LR_SESSION_ID"),
+                "model_turn": self.model_turn,
+                "requested_output_limit": int(os.environ.get(
+                    "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192")),
+                "http_status": getattr(response, "status_code", None),
+                "retry_after": retry_after,
+                "rate_limit_headers": {k: redact(v, 120) for k, v in headers.items()
+                                       if "rate" in k.lower() or k.lower() == "retry-after"},
+            }
+            self._write(start, tick, "error", redact(error), {}, {}, diagnostics)
 
-        def _write(self, start, tick, status, error, usage, metadata):
+        def _write(self, start, tick, status, error, usage, metadata, diagnostics=None):
             model = metadata.get("model_name") or metadata.get("model") or CODING_MODEL
             if str(model).lower() in {"coding", "author", "materials", "critic", "refine", "procedural"}:
                 model = CODING_MODEL
@@ -64,12 +123,22 @@ def _usage_recorder(role: str):
                 request_id=new_id("req"), attempt_id=new_id("att"), attempt=1, is_fallback=False,
                 alias="coding", provider="tudagpt2", model=model,
                 endpoint="gateway:/v1/chat/completions", started_utc=start, finished_utc=utc_now(),
-                duration_s=round(time.monotonic() - tick, 3), status=status, http_status=None,
+                duration_s=round(time.monotonic() - tick, 3), status=status,
+                http_status=(diagnostics or {}).get("http_status"),
                 input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"),
-                cached_tokens=None, image_tokens=None, images_generated=0, cost_usd=0.0,
+                cached_tokens=((usage.get("input_token_details") or {}).get("cache_read")
+                               or (usage.get("input_token_details") or {}).get("cached_tokens")),
+                image_tokens=None, images_generated=0, cost_usd=0.0,
                 cost_kind="none", cost_status="known",
                 pricing_source="TUDA GPT student-access policy (user-configured)", pricing_date=utc_now()[:10],
-                error=redact(error),
+                error=redact(error), diagnostics=diagnostics,
+                model_turn=(diagnostics or {}).get("model_turn"),
+                requested_output_tokens=(diagnostics or {}).get("requested_output_limit"),
+                reasoning_tokens=(diagnostics or {}).get("reasoning_tokens"),
+                finish_reason=(diagnostics or {}).get("finish_reason"),
+                valid_tool_calls=(diagnostics or {}).get("valid_tool_calls"),
+                invalid_tool_calls=(diagnostics or {}).get("invalid_tool_calls"),
+                last_successful_tool=(diagnostics or {}).get("last_successful_tool"),
             ))
 
     return UsageRecorder()
@@ -111,7 +180,19 @@ def make_model(spec, *, role: str | None = None):
         raise RuntimeError("install lr-deepagents with its langchain-openai dependency") from exc
 
     timeout = float(os.environ.get("LR_GATEWAY_TIMEOUT_SECONDS", getattr(spec, "timeout_seconds", 180) or 180))
-    token_limit = int(os.environ.get("LR_GATEWAY_MAX_TOKENS", "8192"))
+    # Full procedural Blender recipes can exceed the standard coding response ceiling. The
+    # first pinned-upstream run reached exactly 8,192 completion tokens and produced no build
+    # recipe; raise only this role. An explicit operator setting still overrides the defaults.
+    default_token_limit = 16384 if selected_role == "procedural" else 8192
+    token_limit = int(os.environ.get("LR_GATEWAY_MAX_TOKENS", str(default_token_limit)))
+    # Live issue-44 runs showed the provider default spending most of long procedural turns on
+    # hidden reasoning before the first recipe. The tested `low` setting retained tool use and
+    # produced the first Blender script/GLB quickly; keep higher settings operator-selectable.
+    reasoning_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
+    if not reasoning_effort and selected_role == "procedural":
+        reasoning_effort = "low"
+    if reasoning_effort and reasoning_effort not in {"none", "low", "high", "max"}:
+        raise ValueError("LR_DEEPSEEK_REASONING_EFFORT must be one of: none, low, high, max")
     return ChatOpenAI(
         model="coding",
         base_url=f"{base}/v1",
@@ -121,6 +202,9 @@ def make_model(spec, *, role: str | None = None):
         # retry layer for DeepSeek coding calls and honors provider Retry-After headers.
         max_retries=2,
         max_tokens=token_limit,
+        # DeepSeek V4 supports reasoning_effort. Procedural uses tested low effort by default;
+        # operators can choose none, high, or max when a task needs a different tradeoff.
+        reasoning_effort=reasoning_effort or None,
         streaming=True,
         stream_usage=True,
         use_responses_api=False,

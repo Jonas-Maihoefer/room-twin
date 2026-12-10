@@ -95,6 +95,7 @@ the existing university TRELLIS adapter):
 git clone https://github.com/LiteReality/LiteReality-Agent.git
 git -C LiteReality-Agent checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
 python experiments/litereality-agent-poc/install_upstream.py LiteReality-Agent
+python -m pip install -r experiments/litereality-agent-poc/requirements-physics.txt
 ```
 
 The first smoke run downloads the public checkpoints from Hugging Face into the normal Hugging Face
@@ -324,6 +325,7 @@ py -3.12 -m pip install -r experiments/litereality-agent-poc/requirements-test.t
 git clone https://github.com/LiteReality/LiteReality-Agent.git $upstream
 git -C $upstream checkout 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1
 py -3.12 -m pip install -e "${upstream}[modal]"
+py -3.12 -m pip install -r experiments/litereality-agent-poc/requirements-physics.txt
 py -3.12 experiments/litereality-agent-poc/install_upstream.py $upstream
 $env:LITEREALITY_UPSTREAM_CHECKOUT = $upstream
 $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"

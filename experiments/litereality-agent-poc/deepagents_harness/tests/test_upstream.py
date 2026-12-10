@@ -38,6 +38,8 @@ def test_install_makes_deepagents_selectable(monkeypatch):
     original = providers.resolve
     monkeypatch.setattr(base, "PROVIDERS", base.PROVIDERS)
     monkeypatch.setattr(providers, "resolve", original)
+    for role in ("AUTHOR", "PROCEDURAL", "MATERIALS", "QUALITY", "REFINE"):
+        monkeypatch.delenv(f"LR_{role}_PROVIDER", raising=False)
     install(lambda spec: None)
     monkeypatch.setenv("LR_AGENT_PROVIDER", NAME)
     harness = providers.resolve("author")

@@ -421,6 +421,10 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     install_vlm_patches.install(checkout, gateway)
     install_image_provider.install(checkout)
     _install_cli_provider_choices(package)
+    _install_procedural_workspace(package)
+    _install_procedural_preview_framing(package)
+    _install_procedural_validation_fail_closed(package)
+
 
     settings = package / "settings.py"
     models_env = checkout / "models.env"
@@ -487,6 +491,278 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
                  + 'from lr_deepagents.register import install as _room_twin_install\n'
                  + '_room_twin_install(_room_twin_model_factory)\n')
         providers_init.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_workspace(package: Path) -> None:
+    """Give each procedural job its own writable directory and keep the skill read-only."""
+    path = package / "models" / "object_generation" / "generate.py"
+    if not path.is_file():
+        raise RuntimeError(f"Pinned upstream procedural generator is missing: {path}")
+    text = path.read_text(encoding="utf-8")
+    fixed = (
+        "cwd=job.glb.parent,\n"
+        "        read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME),\n"
+        "        capability_tools=(\"fetch_material\",),\n"
+        "        capability_scene=job.glb.parent,"
+    )
+    old = "cwd=AGENT_PKG,\n        read_roots=(job.image.parent, job.glb.parent),\n"
+    legacy_fixed = (
+        "cwd=job.glb.parent,\n"
+        "        read_roots=(job.image.parent, AGENT_PKG),\n"
+        "        capability_tools=(\"fetch_material\",),\n"
+        "        capability_scene=job.glb.parent,"
+    )
+    if old in text:
+        text = text.replace(
+            old,
+            "cwd=job.glb.parent,\n"
+            "        read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME),\n"
+            "        capability_tools=(\"fetch_material\",),\n"
+            "        capability_scene=job.glb.parent,\n",
+            1,
+        )
+    elif legacy_fixed in text:
+        text = text.replace(legacy_fixed, fixed, 1)
+    elif fixed not in text:
+        raise RuntimeError(
+            "Expected one pinned procedural SessionSpec workspace block; refusing to patch "
+            "an incompatible upstream layout."
+        )
+    texture_note = "# room-twin: controlled PBR texture retrieval"
+    if texture_note not in text:
+        text = _replace_once(
+            text,
+            path.name,
+            "    spec = providers.SessionSpec(\n        prompt=prompt,",
+            "    " + texture_note + "\n"
+            '    prompt += ("\\n\\nFor PBR textures, call mcp__cap__fetch_material. "\n'
+            '                "The tool stages diffuse, roughness and normal maps in textures/ and returns container paths. "\n'
+            '                "Command execution has no network access; do not use curl or direct downloads.")\n'
+            "    spec = providers.SessionSpec(\n        prompt=prompt,",
+        )
+    path.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_validation_fail_closed(package: Path) -> None:
+    """Keep procedural verification from treating missing checks or exceptions as success."""
+    path = package / "models" / "object_generation" / "generate.py"
+    text = path.read_text(encoding="utf-8")
+    marker = "# room-twin: procedural validation fails closed"
+    if marker not in text:
+        text = text.replace(
+            '"""Run the semantic QC probe on a built GLB → its report dict. Never hard-gate on our own\n'
+            '    tooling breaking: if the probe itself errors, return a pass-through report with a note."""',
+            '"""Run the semantic QC probe on a built GLB; probe failures fail validation."""',
+        )
+        text = text.replace(
+            '"""VLM check: does the render capture every salient feature of the reference? (probe_glb is\n'
+            '    geometry-only and blind to missing hooks/handles/trim.) Never hard-fails on VLM errors."""',
+            '"""Check reference completeness; unavailable or failed checks do not pass validation."""',
+        )
+        text = _replace_once(
+            text,
+            path.name,
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": True, "violations": [], "probe_error": f"{type(e).__name__}: {e}"}',
+            '        if proc.returncode != 0:\n'
+            '            raise RuntimeError(f"probe exited {proc.returncode}: {proc.stderr[-1000:]}")\n'
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": False, "violations": [{"severity": "hard", '
+            '"check": "probe-execution", "part": glb.name, "detail": f"{type(e).__name__}: {e}"}], '
+            '"probe_error": f"{type(e).__name__}: {e}"}',
+        )
+        text = _replace_once(
+            text,
+            path.name,
+            '    if not job.image or not Path(job.image).is_file() or not renders:\n'
+            '        return {"pass": True, "missing": [], "notes": "no reference or renders"}',
+            '    if not job.image or not Path(job.image).is_file() or not renders:\n'
+            '        return {"pass": False, "missing": ["reference image or rendered previews unavailable"]}',
+        )
+        text = _replace_once(
+            text,
+            path.name,
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": True, "missing": [], "notes": f"completeness error: {type(e).__name__}"}',
+            '        if proc.returncode != 0:\n'
+            '            raise RuntimeError(f"completeness check exited {proc.returncode}: {proc.stderr[-1000:]}")\n'
+            '        return json.loads(proc.stdout)\n'
+            '    except Exception as e:  # noqa: BLE001\n'
+            '        return {"pass": False, "missing": ["completeness check failed"], '
+            '"notes": f"completeness error: {type(e).__name__}: {e}"}',
+        )
+        if text.count('report.get("pass", True)') != 2:
+            raise RuntimeError("Expected two procedural validation pass defaults in pinned generator")
+        text = text.replace('report.get("pass", True)', 'report.get("pass", False)')
+        text = text.replace(
+            'PROBE_SCRIPT = AGENT_PKG / ".claude"',
+            marker + '\nPROBE_SCRIPT = AGENT_PKG / ".claude"',
+            1,
+        )
+        path.write_text(text, encoding="utf-8")
+
+    elif 'report.get("pass", False)' not in text or '"probe-execution"' not in text:
+        raise RuntimeError("Procedural validation patch marker found with incompatible source layout")
+
+    # The upstream VLM script historically treated parse errors, absent renders, and VLM errors
+    # as a successful completeness result. Preserve its prompt and Qwen integration, but fail
+    # closed unless it returns the required structured schema.
+    completeness = (package / "models" / "object_generation" / "articulated-glb-agent" / ".claude"
+                    / "skills" / "image-to-articulated-glb" / "scripts" / "completeness_check.py")
+    if not completeness.is_file():
+        raise RuntimeError(f"Pinned upstream completeness checker is missing: {completeness}")
+    # Keep the independent post-agent completeness gate blocking, even when older code expected
+    # optional keys to mean success.
+    cgate_marker = "# room-twin: final completeness gate fails closed"
+    if cgate_marker not in text:
+        text = _replace_once(
+            text, path.name, 'if comp.get("pass", True):', 'if comp.get("pass", False):'
+        )
+        text = text.replace("COMPLETENESS_SCRIPT = AGENT_PKG", cgate_marker + "\nCOMPLETENESS_SCRIPT = AGENT_PKG", 1)
+        path.write_text(text, encoding="utf-8")
+    elif 'if comp.get("pass", False):' not in text:
+        raise RuntimeError("Final completeness gate marker found with incompatible process check")
+    physics_marker = "# room-twin: upstream physics gate"
+    physics_code = '''# room-twin: upstream physics gate
+def physics_report(job: Job) -> dict:
+    """Run the pinned upstream MuJoCo gate; unavailable tools never count as a pass."""
+    if not job.glb.is_file():
+        return {"pass": False, "error": "GLB not produced"}
+    cmd = [sys.executable, "-m", "litereality_agent.models.object_generation.sim", "check", str(job.glb)]
+    try:
+        child_env = {k: v for k, v in os.environ.items()
+                     if not any(secret in k.upper() for secret in
+                                ("API_KEY", "VIRTUAL_KEY", "MASTER_KEY", "TOKEN_SECRET"))}
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=child_env)
+        sim_dir = job.glb.parent / "sim"
+        sim_dir.mkdir(parents=True, exist_ok=True)
+        (sim_dir / "physics-check.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        report_path = sim_dir / f"{job.glb.stem}.sim_check.json"
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else None
+        passed = proc.returncode == 0 and isinstance(report, dict) and report.get("pass") is True
+        return {"pass": bool(passed), "report": report,
+                "error": None if passed else f"physics check exited {proc.returncode}: {proc.stderr[-1200:]}",
+                "log": str(sim_dir / "physics-check.log")}
+    except Exception as e:  # noqa: BLE001
+        return {"pass": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def physics_feedback(report: dict) -> str:
+    return ("\\n\\n## PHYSICS SIMULATION FAILED — fix the build and rerun the upstream check:\\n"
+            + str(report.get("error") or report.get("report") or "no passing physics report")[:2000]
+            + "\\nUse check_physics for focused feedback; preserve the existing recipe and rebuild.")
+'''
+    if physics_marker not in text:
+        if '    completeness: dict = field(default_factory=dict)  # last reference-vs-render VLM report' not in text:
+            raise RuntimeError("Expected Job completeness field for physics report integration")
+        text = text.replace(
+            '    completeness: dict = field(default_factory=dict)  # last reference-vs-render VLM report',
+            '    completeness: dict = field(default_factory=dict)  # last reference-vs-render VLM report\n'
+            '    physics: dict = field(default_factory=dict)  # pinned upstream MuJoCo simulation report',
+            1,
+        )
+        text = text.replace("COMPLETENESS_SCRIPT = AGENT_PKG", physics_code + "\nCOMPLETENESS_SCRIPT = AGENT_PKG", 1)
+        text = _replace_once(
+            text, path.name,
+            '            if await asyncio.to_thread(verify, job):\n'
+            '                # Passed geometry; now the completeness gate (VLM: does it match the reference?).\n'
+            '                comp = (',
+            '            if await asyncio.to_thread(verify, job):\n'
+            '                physics = await asyncio.to_thread(physics_report, job)\n'
+            '                job.physics = physics\n'
+            '                if not physics.get("pass", False):\n'
+            '                    job.status = "failed"\n'
+            '                    job.error = "physics simulation failed: " + str(physics.get("error") or "no pass")[:180]\n'
+            '                    feedback = resume_note(job) + physics_feedback(physics)\n'
+            '                    print(f"[fail] {job.scan}/{job.name}: {job.error}", file=sys.stderr)\n'
+            '                    continue\n'
+            '                # Passed geometry and physics; now check visual completeness.\n'
+            '                comp = (',
+        )
+        text = _replace_once(
+            text, path.name,
+            '                comp = (\n'
+            '                    {"pass": True}\n'
+            '                    if getattr(args, "no_completeness", False)\n'
+            '                    else await asyncio.to_thread(completeness_report, job)\n'
+            '                )',
+            '                comp = await asyncio.to_thread(completeness_report, job)',
+        )
+        path.write_text(text, encoding="utf-8")
+    elif 'physics simulation failed:' not in text or 'job.physics = physics' not in text:
+        raise RuntimeError("Physics gate marker found with incompatible process integration")
+    fixed_cli_help = re.sub(
+        r'help="skip the reference-vs-render completeness VLM gate.*?geometry probe only"\)',
+        'help="deprecated; the final completeness gate always runs")',
+        text,
+        count=1,
+        flags=re.S,
+    )
+    if fixed_cli_help != text:
+        text = fixed_cli_help
+        path.write_text(text, encoding="utf-8")
+    ctext = completeness.read_text(encoding="utf-8")
+    cmarker = "# room-twin: completeness fails closed"
+    if cmarker not in ctext:
+        ctext = _replace_once(
+            ctext, completeness.name,
+            'if m else {"pass": True, "missing": [], "notes": "unparsed"}',
+            'if m else {"pass": False, "missing": ["unparseable completeness response"], "notes": "unparsed"}',
+        )
+        ctext = _replace_once(
+            ctext, completeness.name,
+            'return {"pass": True, "missing": [], "notes": "no renders to compare", "error": "no_renders"}',
+            'return {"pass": False, "missing": ["render previews unavailable"], "notes": "no renders to compare", "error": "no_renders"}',
+        )
+        fail_open_vlm = 'return {"pass": True, "missing": [], "notes": f"vlm error: {type(e).__name__}", "error": str(e)}'
+        if fail_open_vlm in ctext:
+            ctext = ctext.replace(
+                fail_open_vlm,
+                'return {"pass": False, "missing": ["completeness visual analysis failed"], "notes": f"vlm error: {type(e).__name__}", "error": str(e)}',
+                1,
+            )
+        elif 'raise RuntimeError(f"completeness visual analysis failed:' not in ctext:
+            raise RuntimeError(f"{completeness.name} has an unrecognized visual-analysis failure path")
+        ctext = _replace_once(
+            ctext, completeness.name,
+            '    data.setdefault("pass", True)\n'
+            '    data.setdefault("missing", [])\n'
+            '    data.setdefault("notes", "")\n'
+            '    return data',
+            '    data.setdefault("pass", False)\n'
+            '    data.setdefault("missing", [])\n'
+            '    data.setdefault("notes", "")\n'
+            '    if type(data.get("pass")) is not bool or not isinstance(data.get("missing"), list):\n'
+            '        return {"pass": False, "missing": ["invalid completeness response schema"], "notes": "invalid schema"}\n'
+            '    return data',
+        )
+        ctext = cmarker + "\n" + ctext
+        completeness.write_text(ctext, encoding="utf-8")
+    elif '"pass": False' not in ctext or 'setdefault("pass", False)' not in ctext:
+        raise RuntimeError("Completeness fail-closed marker found with incompatible checker source")
+
+
+def _install_procedural_preview_framing(package: Path) -> None:
+    """Keep the upstream Cycles preview camera far enough back to show the full object."""
+    path = (package / "models" / "object_generation" / "articulated-glb-agent" / ".claude"
+            / "skills" / "image-to-articulated-glb" / "scripts" / "render_glb_preview.py")
+    if not path.is_file():
+        raise RuntimeError(f"Pinned upstream preview renderer is missing: {path}")
+    text = path.read_text(encoding="utf-8")
+    marker = "# room-twin: camera framing fits object height"
+    if marker not in text:
+        text = _replace_once(
+            text, path.name,
+            "    cam.location = center + direction * radius * 2.6",
+            "    # Leave vertical FOV margin for tall, narrow assets such as refrigerators.\n"
+            "    cam.location = center + direction * radius * 4.2  " + marker,
+        )
+        path.write_text(text, encoding="utf-8")
+    elif "radius * 4.2" not in text:
+        raise RuntimeError("Preview framing marker found with incompatible camera placement")
 
 
 def _install_cli_provider_choices(package: Path) -> None:
