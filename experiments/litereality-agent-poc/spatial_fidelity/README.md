@@ -36,7 +36,7 @@ Approved corrections are records with `correction_id`, `source_identity`, `previ
 
 Object/opening rows include horizontal, vertical and total displacement, per-axis absolute/relative dimension deltas when local dimensions exist, orientation difference when recoverable, and parent-wall change. Architecture comparisons match wall endpoints independent of reversed order and report endpoint, length, orientation and thickness changes. Openings compare absolute centers as well as parent wall and wall-relative offset, so moving a wall and its opening together does not preserve the source comparison. Floor elevation is checked when both snapshots expose it. Missing, duplicate, nonfinite and unavailable geometry becomes a blocking diagnostic or an explicit unresolved-evidence entry.
 
-Attachment classification is only meaningful when the source explicitly declares the fixture-to-wall relationship. Freestanding objects are never classified as fixtures from proximity. Current face-clearance support is partial: the source/candidate APIs preserve declarations, test parent identity, and report when oriented face geometry is insufficient. Integration should supply attachment face, normal, wall thickness and uncertainty metadata to enable a robust gap check; this module does not claim that center-to-wall proximity proves attachment.
+Attachment classification is only meaningful when the source explicitly declares the fixture-to-wall relationship. Freestanding objects are never classified as fixtures from proximity. When that relationship, oriented local dimensions, transforms and wall endpoints are available, the validator computes the nearest oriented object-face gap to the wall plane, accounts for wall thickness, and compares baseline/candidate gap and axis alignment independently of center displacement. With only AABBs or no parent wall geometry it reports unresolved evidence. The configurable 0.15 m default attachment gap allows measured wall thickness and scan uncertainty; integration can supply a tighter or looser diagnostic policy. The fixture relationship itself is never inferred from proximity.
 
 ## CLI
 
@@ -73,7 +73,7 @@ Agent C can call `compare(original_baseline, declared_recipe_snapshot, policy, c
 
 Agent A's corrected seed extraction should expose original UUID -> stable instance mapping, source category and confidence, local dimensions, source coordinate frame and matrix ordering, full world transform including parent transforms, wall/opening UUID and offset, floor elevation, merged-member mapping, and whether values came from RoomPlan JSON or USDZ/RGB-D extraction. Persist the original source fingerprint and never use the repair result as the immutable baseline.
 
-Known limitations: merged entities without individual geometry cannot prove member placement; photo-derived additions are warnings pending provenance review; compiled AABB input lacks oriented geometry; fixture face-clearance classification requires explicit richer metadata; USDA/USDZ is not parsed by this package. The standalone contract reports these gaps rather than treating them as passed measurements.
+Known limitations: merged entities without individual geometry cannot prove member placement; photo-derived additions are warnings pending provenance review; compiled AABB input lacks oriented geometry; attachment checks require an explicit source relationship and oriented geometry; USDA/USDZ is not parsed by this package. The standalone contract reports these gaps rather than treating them as passed measurements.
 
 ## Kitchen investigation run
 
