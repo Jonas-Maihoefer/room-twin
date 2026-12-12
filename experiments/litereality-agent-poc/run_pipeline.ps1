@@ -27,6 +27,15 @@ if ($actualRevision -ne $expectedRevision) {
     throw "Pinned upstream revision mismatch: expected $expectedRevision, found $actualRevision"
 }
 
+# Fail before invoking agents or model APIs when the Blender engine is unavailable.
+# Use an empty CLI config path because this sandbox cannot read the user's Docker config;
+# no registry credentials are needed to render from the already installed local image.
+$dockerConfig = Join-Path $env:TEMP 'room-twin-docker-empty-config'
+$dockerInfo = & docker --config $dockerConfig info --format '{{.ServerVersion}}' 2>&1
+if ($LASTEXITCODE -ne 0 -or -not (($dockerInfo -join ' ').Trim())) {
+    throw "Docker Engine preflight failed; start Docker Desktop and verify 'docker info'. $($dockerInfo -join ' ')"
+}
+
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:BLENDER_PATH = $blenderProxy
