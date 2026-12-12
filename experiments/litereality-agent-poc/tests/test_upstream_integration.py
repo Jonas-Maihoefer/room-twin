@@ -2164,3 +2164,59 @@ def test_scene_reconstruction_worker_limit_can_be_set_for_gateway_capacity(
     finally:
         monkeypatch.setenv("LR_MAX_PARALLEL_OBJECTS", str(default_limit))
         importlib.reload(scene_flow)
+
+
+def test_pinned_upstream_rejects_excessive_repair_and_migrates_install(upstream):
+    converge_path = upstream.checkout / "src/litereality_agent/pipeline/scene_init/layout/converge.py"
+    converge_source = converge_path.read_text(encoding="utf-8")
+    assert "_room_twin_clamp_fidelity" not in converge_source
+    converge = importlib.import_module("litereality_agent.pipeline.scene_init.layout.converge")
+    baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    proposed = {"objects": {"Storage0": {"category": "storage", "center": [0.6008, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(proposed, baseline) == ["Storage0"]
+
+    legacy_clamp = '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
+    return shell
+
+
+'''
+    patched = converge_source.replace("def solve(shell, baseline, *, use_agent, max_rounds=6):\n",
+                                     legacy_clamp + "def solve(shell, baseline, *, use_agent, max_rounds=6):\n", 1)
+    patched = patched.replace("    current, moves, log = repair(shell)\n",
+                              "    current, moves, log = repair(shell)\n"
+                              "    current = _room_twin_clamp_fidelity(current, baseline)\n", 1)
+    converge_path.write_text(patched, encoding="utf-8")
+    install(upstream.checkout)
+    migrated = converge_path.read_text(encoding="utf-8")
+    assert "_room_twin_clamp_fidelity" not in migrated
+    install(upstream.checkout)
+    assert converge_path.read_text(encoding="utf-8") == migrated
+
+
+def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_numeric(
+    monkeypatch, upstream
+):
+    import copy
+
+    converge = importlib.import_module("litereality_agent.pipeline.scene_init.layout.converge")
+    repair_module = importlib.import_module("litereality_agent.pipeline.scene_init.layout.repair")
+    baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    shell = copy.deepcopy(baseline)
+    proposed = copy.deepcopy(baseline)
+    proposed["objects"]["Storage0"]["center"] = [0.6008, 0, 0]
+    monkeypatch.setattr(repair_module, "repair", lambda _shell: (copy.deepcopy(proposed), [], []))
+    monkeypatch.setattr(converge, "check", lambda _shell: [])
+
+    accepted, _moves, decisions, progress = converge.solve(shell, baseline, use_agent=False)
+    assert accepted["objects"] == shell["objects"]
+    assert any(item.get("action") == "fidelity_rejected" for item in decisions)
+    assert progress["fidelity_errors"] == []
+    assert progress["raw_deterministic_candidate"]["objects"]["Storage0"]["center"] == [0.6008, 0, 0]
+
+    stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    repaired = copy.deepcopy(baseline)
+    repaired["objects"]["Storage0"]["center"] = [0.59, 0, 0]
+    repaired["objects"]["Storage0"]["size"] = [1, 0.679, 1]
+    delta = stage._geometry_delta(baseline, repaired)["Storage0"]
+    assert delta["horizontal_displacement_m"] == 0.59
+    assert delta["dimension_delta_m"] == [0, -0.321, 0]

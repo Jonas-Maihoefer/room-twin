@@ -477,6 +477,27 @@ def _replace_idempotently(source: str, filename: str, old: str, new: str) -> str
     raise RuntimeError(f"Expected one known source block in {filename}; refusing an ambiguous patch.")
 
 
+def _remove_layout_fidelity_clamp(source: str, filename: str) -> str:
+    """Migrate the PR #47 clamp out of an already patched pinned checkout."""
+    marker = "def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):\n"
+    if marker not in source:
+        return source
+    pattern = re.compile(
+        r"^def _room_twin_clamp_fidelity\(shell, baseline, max_horizontal=0\.59\):\n"
+        r"(?:^[ \t].*\n|^\n)*?"
+        r"(?=^def solve\(shell, baseline, \*, use_agent, max_rounds=6\):\n)",
+        re.MULTILINE,
+    )
+    source, count = pattern.subn("", source, count=1)
+    if count != 1:
+        raise RuntimeError(f"Found an ambiguous layout clamp block in {filename}; refusing migration.")
+    invocation = "    current, moves, log = repair(shell)\n    current = _room_twin_clamp_fidelity(current, baseline)\n"
+    if source.count(invocation) != 1:
+        raise RuntimeError(f"Expected one layout clamp invocation in {filename}; refusing migration.")
+    source = source.replace(invocation, "    current, moves, log = repair(shell)\n", 1)
+    return source
+
+
 def _install_layout_fixes(package: Path) -> None:
     """Fix the observed slab-height and legacy layout-review integration failures."""
     scene_flow = package / "pipeline" / "scene_init" / "flow.py"
@@ -495,6 +516,8 @@ def _install_layout_fixes(package: Path) -> None:
     validation = layout / "validation.py"
     agent = layout / "agent.py"
     converge = layout / "converge.py"
+
+    _install_shell_geometry_fix(package)
 
     text = adapter.read_text(encoding="utf-8")
     text = _replace_idempotently(
@@ -540,6 +563,116 @@ def _install_layout_fixes(package: Path) -> None:
     text = _replace_idempotently(text, stage.name, old_baseline_guard, new_baseline_guard)
     stage.write_text(text, encoding="utf-8")
 
+    text = stage.read_text(encoding="utf-8")
+    if "def _geometry_snapshot(shell):" not in text:
+        text = _replace_idempotently(
+        text, stage.name,
+        "def run_layout(scan: str, *, scene_data_dir: str | Path | None = None,\n",
+        '''def _geometry_snapshot(shell):
+    return {key: {name: list(obj[name]) if name in {"center", "size"} else obj.get(name)
+                  for name in ("center", "size", "yaw", "category") if name in obj}
+            for key, obj in shell.get("objects", {}).items()}
+
+
+def _geometry_delta(original, current):
+    import math
+    before, after = _geometry_snapshot(original), _geometry_snapshot(current)
+    result = {}
+    for key in sorted(set(before) | set(after)):
+        old, new = before.get(key), after.get(key)
+        if old is None or new is None:
+            result[key] = {"status": "added" if old is None else "dropped",
+                           "original": old, "final": new}
+            continue
+        center = new.get("center", [])
+        source_center = old.get("center", [])
+        size = new.get("size", [])
+        source_size = old.get("size", [])
+        result[key] = {
+            "horizontal_displacement_m": round(math.dist(center[:2], source_center[:2]), 6),
+            "vertical_displacement_m": round(center[2] - source_center[2], 6),
+            "dimension_delta_m": [round(a - b, 6) for a, b in zip(size, source_size)],
+            "original": old, "final": new,
+        }
+    return result
+
+
+def _cumulative_geometry_changes(original, current):
+    deltas = _geometry_delta(original, current)
+    moved = [key for key, value in deltas.items()
+             if value.get("status") in {"added", "dropped"}
+             or value.get("horizontal_displacement_m", 0) > 1e-6
+             or abs(value.get("vertical_displacement_m", 0)) > 1e-6]
+    resized = [key for key, value in deltas.items()
+               if value.get("status") in {"added", "dropped"}
+               or any(abs(v) > 1e-6 for v in value.get("dimension_delta_m", []))]
+    return {"moved": moved, "resized": resized, "details": deltas}
+
+
+def run_layout(scan: str, *, scene_data_dir: str | Path | None = None,
+''',
+        )
+    if "def _cumulative_geometry_changes(original, current):" not in text:
+        cumulative = '''\n\ndef _cumulative_geometry_changes(original, current):
+    deltas = _geometry_delta(original, current)
+    moved = [key for key, value in deltas.items()
+             if value.get("status") in {"added", "dropped"}
+             or value.get("horizontal_displacement_m", 0) > 1e-6
+             or abs(value.get("vertical_displacement_m", 0)) > 1e-6]
+    resized = [key for key, value in deltas.items()
+               if value.get("status") in {"added", "dropped"}
+               or any(abs(v) > 1e-6 for v in value.get("dimension_delta_m", []))]
+    return {"moved": moved, "resized": resized, "details": deltas}
+'''
+        anchor = "    return result\n\n\ndef run_layout(scan: str, *, scene_data_dir: str | Path | None = None,\n"
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"Expected layout diagnostics anchor once in {stage.name}; refusing migration.")
+        text = text.replace(anchor, "    return result" + cumulative + "\n\ndef run_layout(scan: str, *, scene_data_dir: str | Path | None = None,\n", 1)
+    text = text.replace('"cumulative_from_original": _geometry_delta(baseline, shell)',
+                        '"cumulative_from_original": _cumulative_geometry_changes(baseline, shell)')
+    text = text.replace('"cumulative_from_original": _geometry_delta(baseline, repaired)',
+                        '"cumulative_from_original": _cumulative_geometry_changes(baseline, repaired)')
+    text = _replace_idempotently(
+        text, stage.name,
+        '            summary = {"before": 0, "after": 0, "moved": [], "resized": [], "dropped": []}\n',
+        '''            snapshot = _geometry_snapshot(shell)
+            summary = {"before": 0, "after": 0, "moved": [], "resized": [], "dropped": [],
+                       "repair_decision": "not_needed",
+                       "geometry": {"original_extracted": _geometry_snapshot(baseline),
+                                    "invocation_input": snapshot, "raw_proposed": snapshot,
+                                    "accepted_repaired": snapshot, "final": snapshot,
+                                    "cumulative_from_original": _cumulative_geometry_changes(baseline, shell)}}
+''',
+    )
+    text = _replace_idempotently(
+        text, stage.name,
+        '                  "remaining": [str(v) for v in after], **progress, "decisions": actions}\n',
+        '''                  "remaining": [str(v) for v in after], **progress, "decisions": actions}
+        proposed = progress.get("raw_deterministic_candidate", repaired)
+        report["repair_decision"] = ("rejected" if any(
+            item.get("action") == "fidelity_rejected" for item in actions) else "accepted")
+        report["geometry"] = {"original_extracted": _geometry_snapshot(baseline),
+                              "invocation_input": _geometry_snapshot(shell),
+                              "raw_proposed": _geometry_snapshot(proposed),
+                              "accepted_repaired": _geometry_snapshot(repaired),
+                              "final": _geometry_snapshot(repaired),
+                              "cumulative_from_original": _cumulative_geometry_changes(baseline, repaired)}
+''',
+    )
+    text = _replace_idempotently(
+        text, stage.name,
+        '''            drawn = _visualize(scan, shell, shell, scene_data_dir, violations_before=found,
+                               violations_after=found, actions=[], mode="nothing to repair")
+''',
+        '''            baseline_violations = check(baseline)
+            drawn = _visualize(scan, baseline, shell, scene_data_dir,
+                               violations_before=baseline_violations,
+                               violations_after=found, actions=[],
+                               mode="cumulative from original extraction")
+''',
+    )
+    stage.write_text(text, encoding="utf-8")
+
     text = validation.read_text(encoding="utf-8")
     text = _replace_idempotently(
         text, validation.name,
@@ -576,35 +709,19 @@ def _install_layout_fixes(package: Path) -> None:
 
     # One bounded review per object per layout pass avoids repeating unchanged provider calls.
     text = converge.read_text(encoding="utf-8")
-    text = _replace_idempotently(
-        text, converge.name,
-        "def solve(shell, baseline, *, use_agent, max_rounds=6):\n",
-        '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
-    """Keep deterministic repairs inside the existing 0.6 m scan-fidelity gate."""
-    originals = dict(baseline["objects"])
-    for obj in baseline["objects"].values():
-        originals.update(obj.get("merged_members", {}))
-    for object_id, obj in shell["objects"].items():
-        original = originals.get(object_id)
-        if original is None:
-            continue
-        dx = obj["center"][0] - original["center"][0]
-        dy = obj["center"][1] - original["center"][1]
-        distance = math.hypot(dx, dy)
-        if distance > max_horizontal:
-            scale = max_horizontal / distance
-            obj["center"][0] = round(original["center"][0] + dx * scale, 4)
-            obj["center"][1] = round(original["center"][1] + dy * scale, 4)
-    return shell
-
-
-def solve(shell, baseline, *, use_agent, max_rounds=6):
-''',
-    )
+    text = _remove_layout_fidelity_clamp(text, converge.name)
     text = _replace_idempotently(
         text, converge.name,
         "    current, moves, log = repair(shell)\n",
-        "    current, moves, log = repair(shell)\n    current = _room_twin_clamp_fidelity(current, baseline)\n",
+        "    current, moves, log = repair(shell)\n    raw_deterministic_candidate = copy.deepcopy(current)\n",
+    )
+    text = _replace_idempotently(
+        text, converge.name,
+        "    return current, moves, log, {'agent_calls': calls, 'stop_reason': stop,\n"
+        "                                'fidelity_errors': fidelity_errors(current, baseline)}\n",
+        "    return current, moves, log, {'agent_calls': calls, 'stop_reason': stop,\n"
+        "                                'fidelity_errors': fidelity_errors(current, baseline),\n"
+        "                                'raw_deterministic_candidate': raw_deterministic_candidate}\n",
     )
     text = _replace_idempotently(
         text, converge.name,
@@ -618,6 +735,85 @@ def solve(shell, baseline, *, use_agent, max_rounds=6):
         "            calls += 1\n            proposal = propose(current, violation, root, suspicion='remaining geometry/fidelity violation')\n",
     )
     converge.write_text(text, encoding="utf-8")
+
+
+def _install_shell_geometry_fix(package: Path) -> None:
+    """Use mesh-local bounds as well as transforms when extracting semantic boxes."""
+    extract = package / "room_ops" / "export" / "extract_shell.py"
+    source = extract.read_text(encoding="utf-8")
+    old = '''def box_frame(o, prefer_long=True):
+    cols = [o.matrix_world.to_3x3().col[i] for i in range(3)]
+    L = [c.length for c in cols]
+    vert = max(range(3), key=lambda i: abs(cols[i].normalized().z))
+    horis = [i for i in range(3) if i != vert]
+    if prefer_long:
+        # walls: the long horizontal axis IS the wall direction — pick it.
+        wi, di = horis if L[horis[0]] >= L[horis[1]] else horis[::-1]
+    else:
+        # objects: keep the object's OWN local axes (local X = wi). Picking by length
+        # rotates objects whose local-Y is longer by 90° — that is the chair-orientation
+        # bug. The local frame already carries the RoomPlan rotation; don't re-derive it.
+        wi, di = horis[0], horis[1]
+    up = cols[vert].normalized()
+    if up.z < 0:
+        up = -up
+    wdir = Vector((cols[wi].x, cols[wi].y, 0.0))
+    if wdir.length < 1e-6:
+        wdir = Vector((1.0, 0.0, 0.0))
+    wdir.normalize()
+    return o.matrix_world.translation.copy(), up, wdir, up.cross(wdir), L[wi], L[di], L[vert]
+'''
+    new = '''def box_frame(o, prefer_long=True, center_on_plane=False):
+    # RoomPlan USDZ meshes may carry their measured dimensions in vertices, with an
+    # unscaled transform. Others use a unit box and encode size in transform scale.
+    # Combine both so either representation, including parent transforms, is preserved.
+    coords = [v.co for v in o.data.vertices]
+    if coords:
+        lo = [min(float(v[i]) for v in coords) for i in range(3)]
+        hi = [max(float(v[i]) for v in coords) for i in range(3)]
+        local_size = [hi[i] - lo[i] for i in range(3)]
+        local_center = Vector(tuple((lo[i] + hi[i]) / 2 for i in range(3)))
+    else:
+        local_size = [1.0, 1.0, 1.0]
+        local_center = Vector((0.0, 0.0, 0.0))
+    cols = [o.matrix_world.to_3x3().col[i] for i in range(3)]
+    L = [cols[i].length * local_size[i] for i in range(3)]
+    vert = max(range(3), key=lambda i: abs(cols[i].normalized().z))
+    horis = [i for i in range(3) if i != vert]
+    if prefer_long:
+        wi, di = horis if L[horis[0]] >= L[horis[1]] else horis[::-1]
+    else:
+        wi, di = horis[0], horis[1]
+    if center_on_plane:
+        # Wall mesh bounds can be asymmetric around their RoomPlan transform origin,
+        # including around openings. Preserve the measured transform for plan endpoints.
+        local_center[wi] = 0.0
+        local_center[di] = 0.0
+    up = cols[vert].normalized()
+    if up.z < 0:
+        up = -up
+    wdir = Vector((cols[wi].x, cols[wi].y, 0.0))
+    if wdir.length < 1e-6:
+        wdir = Vector((1.0, 0.0, 0.0))
+    wdir.normalize()
+    center = o.matrix_world @ local_center
+    return center, up, wdir, up.cross(wdir), L[wi], L[di], L[vert]
+'''
+    source = _replace_idempotently(source, extract.name, old, new)
+    old_call = '    c, up, wdir, ddir, W, D, H = box_frame(o)\n'
+    new_call = ('    center_on_plane = bool(re.match(r"Wall\\d+$", name))\n'
+                '    c, up, wdir, ddir, W, D, H = box_frame(o, center_on_plane=center_on_plane)\n')
+    source = _replace_idempotently(source, extract.name, old_call, new_call)
+    extract.write_text(source, encoding="utf-8")
+
+    export = package / "room_ops" / "export" / "export_room.py"
+    source = export.read_text(encoding="utf-8")
+    old = "    shell = extract_shell_json(usdz)\n"
+    new = ("    shell = extract_shell_json(usdz)\n"
+           "    (roomdir / \"semantic_shell.json\").write_text(\n"
+           "        json.dumps(shell, indent=2), encoding=\"utf-8\")\n")
+    source = _replace_idempotently(source, export.name, old, new)
+    export.write_text(source, encoding="utf-8")
 
 
 def _patch_reconstruction_completion(source: str) -> str:
