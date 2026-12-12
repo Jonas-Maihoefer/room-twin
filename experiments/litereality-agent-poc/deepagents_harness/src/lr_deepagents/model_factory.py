@@ -32,6 +32,16 @@ def _last_successful_tool(session_id: str | None) -> str | None:
         return None
     with _TOOL_PROGRESS_LOCK:
         return _LAST_SUCCESSFUL_TOOL.get(session_id)
+
+
+def _token_limit(role: str) -> int:
+    default = "16384" if role == "procedural" else "8192"
+    configured = int(os.environ.get("LR_GATEWAY_MAX_TOKENS") or default)
+    if role == "layout":
+        # Layout proposals are short JSON decisions. Keep that role bounded even when the
+        # established global allowance is larger; the global setting remains an upper ceiling.
+        return min(configured, int(os.environ.get("LR_LAYOUT_GATEWAY_MAX_TOKENS") or "2048"))
+    return configured
 ROLE_TO_ALIAS = {
     "author": "coding",
     "materials": "coding",
@@ -39,6 +49,7 @@ ROLE_TO_ALIAS = {
     "critic": "coding",
     "refine": "coding",
     "procedural": "coding",
+    "layout": "coding",
 }
 HERE = Path(__file__).resolve()
 GATEWAY_DIR = HERE.parents[3] / "model_gateway"
@@ -73,8 +84,7 @@ def _usage_recorder(role: str):
             input_details = usage.get("input_token_details") or {}
             tool_calls = getattr(message, "tool_calls", None) or []
             invalid_tool_calls = getattr(message, "invalid_tool_calls", None) or []
-            requested_limit = int(os.environ.get(
-                "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192"))
+            requested_limit = _token_limit(role)
             diagnostics = {
                 "gateway_alias": "coding", "effective_model": CODING_MODEL,
                 "semantic_role": role, "session_id": os.environ.get("LR_SESSION_ID"),
@@ -103,8 +113,7 @@ def _usage_recorder(role: str):
                 "gateway_alias": "coding", "effective_model": CODING_MODEL,
                 "semantic_role": role, "session_id": os.environ.get("LR_SESSION_ID"),
                 "model_turn": self.model_turn,
-                "requested_output_limit": int(os.environ.get(
-                    "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192")),
+                "requested_output_limit": _token_limit(role),
                 "http_status": getattr(response, "status_code", None),
                 "retry_after": retry_after,
                 "rate_limit_headers": {k: redact(v, 120) for k, v in headers.items()
@@ -183,14 +192,18 @@ def make_model(spec, *, role: str | None = None):
     # Full procedural Blender recipes can exceed the standard coding response ceiling. The
     # first pinned-upstream run reached exactly 8,192 completion tokens and produced no build
     # recipe; raise only this role. An explicit operator setting still overrides the defaults.
-    default_token_limit = 16384 if selected_role == "procedural" else 8192
-    token_limit = int(os.environ.get("LR_GATEWAY_MAX_TOKENS", str(default_token_limit)))
+    token_limit = _token_limit(selected_role)
     # Live issue-44 runs showed the provider default spending most of long procedural turns on
     # hidden reasoning before the first recipe. The tested `low` setting retained tool use and
     # produced the first Blender script/GLB quickly; keep higher settings operator-selectable.
-    reasoning_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
-    if not reasoning_effort and selected_role == "procedural":
-        reasoning_effort = "low"
+    if selected_role == "layout":
+        # Live layout requests consumed their full output allowance on hidden reasoning. This
+        # narrow role defaults to no hidden reasoning while existing roles keep their setting.
+        reasoning_effort = os.environ.get("LR_LAYOUT_DEEPSEEK_REASONING_EFFORT", "none").strip().lower()
+    else:
+        reasoning_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
+        if not reasoning_effort and selected_role == "procedural":
+            reasoning_effort = "low"
     if reasoning_effort and reasoning_effort not in {"none", "low", "high", "max"}:
         raise ValueError("LR_DEEPSEEK_REASONING_EFFORT must be one of: none, low, high, max")
     return ChatOpenAI(

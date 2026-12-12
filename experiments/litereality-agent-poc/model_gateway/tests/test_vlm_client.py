@@ -245,6 +245,19 @@ def test_retry_delay_from_provider_error_message(env):
     assert sleeps == [1.0] and len(fake.calls) == 2
 
 
+def test_explicit_hourly_quota_limit_is_not_retried(env):
+    img, log, ctx = env
+    sleeps = []
+    fake = Fake((429, {"retry-after": "1"}, {
+        "error": {"message": "Rate limit exceeded: user hourly request limit reached (3000 of 3000). Retry after 1 seconds."}
+    }))
+    with pytest.raises(vc.VLMError, match="hourly request limit reached"):
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake,
+               sleep=sleeps.append, min_request_interval_s=0)
+    assert len(fake.calls) == 1 and sleeps == []
+    assert len(log.read()) == 1 and log.read()[0]["attempt"] == 1
+
+
 def test_transient_retry_exhaustion_is_bounded_and_recorded(env):
     img, log, ctx = env
     retry = (429, {}, {"error": {"message": "rate limit"}})

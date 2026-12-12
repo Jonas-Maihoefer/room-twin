@@ -35,7 +35,7 @@ class FakeInvocation:
             raise RuntimeError("blender kaputt")
         if self.verhalten == "fail":
             return FakeResult(error="kein Bild")
-        return FakeResult(output={"echo": self.params, "scene": self.scene})
+        return FakeResult(output={"echo": self.params, "scene": self.scene, "images": {"test": "test.png"}})
 
 
 class FakeDecl:
@@ -76,11 +76,132 @@ async def test_success_returns_json_and_binds_scene(tmp_path):
     assert out["result"]["echo"] == {"views": 4} and out["result"]["scene"] == str(tmp_path)
 
 
+async def test_room_render_defaults_to_one_full_resolution_view(tmp_path):
+    decl = FakeDecl("render")
+    decl.schema["function"]["parameters"]["properties"] = {
+        "target": {"type": "string"}, "frames": {"type": ["array", "null"]},
+        "n": {"type": "integer", "default": 4},
+    }
+    (render,) = make_capability_tools(FakeRegistry(decl), ["render"], tmp_path)
+    out = json.loads(await render.ainvoke({"target": "room"}))
+    assert out["result"]["echo"] == {"target": "room", "n": 1}
+
+
+async def test_room_render_caps_explicit_view_list_to_one_frame(tmp_path):
+    decl = FakeDecl("render")
+    decl.schema["function"]["parameters"]["properties"] = {
+        "target": {"type": "string"}, "frames": {"type": ["array", "null"]},
+        "n": {"type": "integer", "default": 4},
+    }
+    (render,) = make_capability_tools(FakeRegistry(decl), ["render"], tmp_path)
+    out = json.loads(await render.ainvoke({"target": "room", "frames": [33, 86, 14, 68]}))
+    assert out["result"]["echo"]["target"] == "room"
+    assert out["result"]["echo"]["frames"] == [33]
+
+
+def test_author_preview_quality_is_part_of_render_checkpoint_fingerprint(tmp_path, monkeypatch):
+    from lr_deepagents.capability_tools import _render_failure_key
+
+    room = tmp_path / "room"
+    room.mkdir()
+    (room / "Room.py").write_text("scene = 1", encoding="utf-8")
+    monkeypatch.setenv("LR_AUTHOR_RENDER_RES_DIV", "4")
+    low_res = _render_failure_key({"target": "room"}, room)
+    monkeypatch.setenv("LR_AUTHOR_RENDER_RES_DIV", "2")
+    higher_res = _render_failure_key({"target": "room"}, room)
+
+    assert low_res != higher_res
+
+
 async def test_failure_and_crash_become_error_text(tmp_path):
     reg = FakeRegistry(FakeDecl("a", "fail"), FakeDecl("b", "crash"))
     a, b = make_capability_tools(reg, ["a", "b"], tmp_path)
     assert (await a.ainvoke({})).startswith("Error:")
     assert "blender kaputt" in await b.ainvoke({})
+
+
+async def test_unchanged_failed_render_is_checkpointed_and_not_retried(tmp_path):
+    room = tmp_path / "room"
+    room.mkdir()
+    (room / "Room.py").write_text("scene = 1", encoding="utf-8")
+
+    class CountingRegistry(FakeRegistry):
+        calls = 0
+
+        async def build_invocation(self, name, params):
+            self.calls += 1
+            return await super().build_invocation(name, params)
+
+    registry = CountingRegistry(FakeDecl("render", "fail"))
+    (render,) = make_capability_tools(registry, ["render"], room)
+    assert (await render.ainvoke({"target": "room"})).startswith("Error:")
+    assert "identical render already failed" in await render.ainvoke({"target": "room"})
+    assert registry.calls == 1
+    (room / "Room.py").write_text("scene = 2", encoding="utf-8")
+    assert (await render.ainvoke({"target": "room"})).startswith("Error:")
+    assert registry.calls == 2
+    assert (room.parent / ".render_failures.json").is_file()
+
+
+async def test_successful_render_with_no_inline_images_is_not_marked_failed(tmp_path):
+    decl = FakeDecl("render")
+    decl.schema["function"]["parameters"]["properties"] = {
+        "target": {"type": "string"}, "frames": {"type": ["array", "null"]},
+        "n": {"type": "integer", "default": 4},
+    }
+
+    class RenderRegistry(FakeRegistry):
+        async def build_invocation(self, name, params):
+            class RenderInvocation(FakeInvocation):
+                async def execute(self):
+                    return FakeResult(output={"frames": [33], "images": {}})
+            return RenderInvocation(params, "ok")
+
+    room = tmp_path / "room"
+    room.mkdir()
+    (room / "Room.py").write_text("scene = 1", encoding="utf-8")
+    (render,) = make_capability_tools(RenderRegistry(decl), ["render"], room)
+    response = await render.ainvoke({"target": "room"})
+    assert json.loads(response)["result"]["images"] == {}
+    assert not (room.parent / ".render_failures.json").exists()
+
+
+async def test_rendered_png_is_checkpointed_and_reused_after_tool_rebuild(tmp_path):
+    decl = FakeDecl("render")
+    decl.schema["function"]["parameters"]["properties"] = {
+        "target": {"type": "string"}, "frames": {"type": ["array", "null"]},
+        "n": {"type": "integer", "default": 4},
+    }
+
+    class RenderRegistry(FakeRegistry):
+        calls = 0
+
+        async def build_invocation(self, name, params):
+            self.calls += 1
+
+            class RenderInvocation(FakeInvocation):
+                async def execute(self):
+                    render_dir = Path(self.scene).parent / "_image_render_tool" / "scene" / "_renders"
+                    render_dir.mkdir(parents=True, exist_ok=True)
+                    (render_dir / "frame_00033.png").write_bytes(b"\x89PNG\r\n\x1a\nrendered")
+                    return FakeResult(output={"frames": [33], "images": {}})
+            return RenderInvocation(params, "ok")
+
+    room = tmp_path / "room"
+    room.mkdir()
+    (room / "Room.py").write_text("scene = 1", encoding="utf-8")
+    registry = RenderRegistry(decl)
+    (render,) = make_capability_tools(registry, ["render"], room)
+    first = json.loads(await render.ainvoke({"target": "room"}))
+    image_path = first["result"]["images"]["render frame 1"]
+    assert Path(image_path).is_file()
+    assert (room.parent / ".render_successes.json").is_file()
+
+    # Rebuilding the tool simulates a process restart; the verified PNG is reused.
+    (render_after_restart,) = make_capability_tools(registry, ["render"], room)
+    second = json.loads(await render_after_restart.ainvoke({"target": "room"}))
+    assert second["result"]["images"]["render frame 1"] == image_path
+    assert registry.calls == 1
 
 
 async def test_procedural_material_paths_are_staged_for_docker_scripts(tmp_path):

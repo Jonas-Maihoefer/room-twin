@@ -68,6 +68,60 @@ async def test_model_only_sees_allowed_tools(tmp_path):
     }
 
 
+async def test_authoring_session_gets_sandboxed_grep_for_large_room_recipe(tmp_path):
+    h, modell = harness_mit(AIMessage(content="ok"))
+    await sammle(h, Spec(cwd=tmp_path, capability_tools=("render",)))
+    assert "Grep" in modell.gesehen[0]
+    assert "Grep" not in Spec.file_tools
+
+
+async def test_saved_room_resume_hides_directory_discovery_tools(tmp_path):
+    h, modell = harness_mit(AIMessage(content="resume complete"))
+    spec = Spec(
+        cwd=tmp_path,
+        capability_tools=("render",),
+        prompt="Continue the saved room from author_resume_summary.md",
+    )
+
+    await sammle(h, spec)
+
+    visible = set(modell.gesehen[0])
+    assert "Grep" in visible
+    assert "Glob" not in visible
+    assert "ls" not in visible
+
+
+async def test_focused_acceptance_repair_hides_directory_discovery_tools(tmp_path):
+    h, model = harness_mit(AIMessage(content="repair complete"))
+    spec = Spec(
+        cwd=tmp_path,
+        capability_tools=("render",),
+        prompt="Repair the saved assessment. ROOM TWIN RECOVERY: focused acceptance repair",
+    )
+
+    await sammle(h, spec)
+
+    visible = set(model.gesehen[0])
+    assert "Glob" not in visible
+    assert "ls" not in visible
+
+
+async def test_saved_room_resume_gets_one_bounded_truncation_retry(tmp_path):
+    truncated = AIMessage(content="", response_metadata={"finish_reason": "length"})
+    h, _ = harness_mit(truncated, AIMessage(content="continued from saved evidence"))
+    spec = Spec(
+        cwd=tmp_path,
+        capability_tools=("render",),
+        prompt="Continue the saved room from author_resume_summary.md",
+    )
+
+    out = await sammle(h, spec)
+
+    assert not out[-1].is_error
+    assert out[-1].result == "continued from saved evidence"
+    assert out[-1].num_turns == 2
+
+
 async def test_procedural_execution_exposes_trusted_upstream_validation_tools(tmp_path):
     h, modell = harness_mit(AIMessage(content="done"))
     spec = Spec(cwd=tmp_path, file_tools=("Read", "Write", "Edit", "Glob", "Grep", "Bash"))
@@ -75,14 +129,48 @@ async def test_procedural_execution_exposes_trusted_upstream_validation_tools(tm
     assert {"Bash", "check_physics", "check_completeness"}.issubset(modell.gesehen[0])
 
 
-async def test_escape_attempt_is_blocked_and_reported_as_error_result_block(tmp_path):
+async def test_escape_attempt_is_blocked_without_becoming_a_fatal_tool_error(tmp_path):
     raum = tmp_path / "raum"
     raum.mkdir()
     h, _ = harness_mit(aufruf("Write", {"file_path": "../boese.txt", "content": "x"}, "c1"), AIMessage(content="ende"))
     out = await sammle(h, Spec(cwd=raum))
     assert not (tmp_path / "boese.txt").exists()
     ergebnis = [b for m in out[:-1] for b in m.content if isinstance(b, ToolResultBlock)][0]
-    assert ergebnis.is_error
+    assert not ergebnis.is_error and ergebnis.content.startswith("BLOCKED:")
+
+
+async def test_repeated_sandbox_denial_does_not_abort_room_authoring(tmp_path):
+    room = tmp_path / "room"
+    sibling = tmp_path / "outside"
+    room.mkdir()
+    sibling.mkdir()
+    h, _ = harness_mit(
+        aufruf("ls", {"path": str(sibling)}, "blocked-1"),
+        aufruf("ls", {"path": str(sibling)}, "blocked-2"),
+        AIMessage(content="continued from the room workspace"),
+    )
+
+    out = await sammle(h, Spec(cwd=room))
+
+    assert not out[-1].is_error and out[-1].result == "continued from the room workspace"
+    blocked = [block for message in out[:-1] for block in message.content if isinstance(block, ToolResultBlock)]
+    assert len(blocked) == 2 and all(not item.is_error and item.content.startswith("BLOCKED:") for item in blocked)
+
+
+async def test_repeated_missing_folder_does_not_abort_room_authoring(tmp_path):
+    room = tmp_path / "room"
+    room.mkdir()
+    h, _ = harness_mit(
+        aufruf("ls", {"path": "output"}, "missing-1"),
+        aufruf("ls", {"path": "output"}, "missing-2"),
+        AIMessage(content="continued from the room workspace"),
+    )
+
+    out = await sammle(h, Spec(cwd=room))
+
+    assert not out[-1].is_error and out[-1].result == "continued from the room workspace"
+    results = [block for message in out[:-1] for block in message.content if isinstance(block, ToolResultBlock)]
+    assert len(results) == 2 and all(not item.is_error and item.content.startswith("NOT_FOUND:") for item in results)
 
 
 async def test_builtin_tool_name_is_refused(tmp_path):
@@ -96,7 +184,8 @@ async def test_read_only_blocks_write(tmp_path):
     h, _ = harness_mit(aufruf("Write", {"file_path": "a.txt", "content": "x"}, "c1"), AIMessage(content="ende"))
     out = await sammle(h, Spec(cwd=tmp_path, read_only=True))
     assert not (tmp_path / "a.txt").exists()
-    assert [b for m in out[:-1] for b in m.content if isinstance(b, ToolResultBlock)][0].is_error
+    result = [b for m in out[:-1] for b in m.content if isinstance(b, ToolResultBlock)][0]
+    assert not result.is_error and result.content.startswith("BLOCKED:")
 
 
 async def test_max_turns_is_an_error_result(tmp_path):
@@ -106,6 +195,35 @@ async def test_max_turns_is_an_error_result(tmp_path):
     out = await sammle(h, Spec(cwd=tmp_path, max_turns=3))
     assert out[-1].is_error and "max_turns 3" in out[-1].result
     assert out[-1].num_turns == 3
+
+
+async def test_repeated_identical_transient_tool_failure_stops_session(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    image = tmp_path / "frame.jpg"
+    image.write_bytes(b"valid test image")
+
+    class BrokenVision:
+        def ask(self, *args, **kwargs):
+            raise RuntimeError("temporary vision provider failure")
+
+    module = types.ModuleType("litereality_agent.models.gateway_vlm")
+    module.vlm = BrokenVision()
+    monkeypatch.setitem(sys.modules, "litereality_agent.models.gateway_vlm", module)
+    args = {"image_paths": [str(image)], "question": "review frame"}
+    h, _ = harness_mit(
+        aufruf("analyze_images", args, "bad-1"),
+        aufruf("analyze_images", args, "bad-2"),
+        AIMessage(content="this must not be reached"),
+    )
+
+    out = await sammle(h, Spec(cwd=tmp_path))
+
+    assert out[-1].is_error
+    assert "identical failed tool call repeated (analyze_images)" in out[-1].result
+    results = [b for m in out[:-1] for b in m.content if isinstance(b, ToolResultBlock)]
+    assert len(results) == 2 and all(result.is_error for result in results)
 
 
 async def test_timeout_ends_gracefully_with_stopped(tmp_path):
@@ -186,7 +304,7 @@ async def test_ls_lists_real_disk_inside_sandbox_and_denies_outside(tmp_path):
     out = await sammle(h, Spec(cwd=raum))
     r = [b for m in out[:-1] for b in m.content if isinstance(b, ToolResultBlock)]
     assert r[0].content == "a.txt\nsub/" and not r[0].is_error
-    assert r[1].is_error
+    assert not r[1].is_error and r[1].content.startswith("BLOCKED:")
 
 
 async def test_write_todos_is_allowed(tmp_path):
