@@ -35,12 +35,12 @@ def _last_successful_tool(session_id: str | None) -> str | None:
 
 
 def _token_limit(role: str) -> int:
-    configured = int(os.environ.get(
-        "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192"))
+    default = "16384" if role == "procedural" else "8192"
+    configured = int(os.environ.get("LR_GATEWAY_MAX_TOKENS") or default)
     if role == "layout":
         # Layout proposals are short JSON decisions. Keep that role bounded even when the
         # established global allowance is larger; the global setting remains an upper ceiling.
-        return min(configured, int(os.environ.get("LR_LAYOUT_GATEWAY_MAX_TOKENS", "2048")))
+        return min(configured, int(os.environ.get("LR_LAYOUT_GATEWAY_MAX_TOKENS") or "2048"))
     return configured
 ROLE_TO_ALIAS = {
     "author": "coding",

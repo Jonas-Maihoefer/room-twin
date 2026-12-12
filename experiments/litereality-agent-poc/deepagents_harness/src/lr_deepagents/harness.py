@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack
@@ -81,36 +82,56 @@ class DeepAgentsHarness:
 
         policy = PathPolicy(spec.cwd, spec.read_roots, spec.read_only)
         erlaubt = set(spec.file_tools) | set(spec.extra_allowed) | IMMER_ERLAUBT
+        authoring_session = "render" in spec.capability_tools
+        resume_authoring = authoring_session and "author_resume_summary.md" in spec.prompt
+        focused_repair = authoring_session and "ROOM TWIN RECOVERY: focused acceptance repair" in spec.prompt
+        if resume_authoring or focused_repair:
+            # Resume mode has a complete saved finding summary and a known room root.
+            # Directory discovery repeatedly wasted model calls without finding acceptance artifacts.
+            erlaubt.discard("Glob")
+            erlaubt.discard("ls")
+        if authoring_session:
+            erlaubt.add("Grep")
         execution = None
         if "Bash" in erlaubt:
             execution = DockerExecution(policy, spec.read_roots)
             policy.path_aliases = execution.path_aliases
-        tools = [t for t in make_file_tools(policy)
-                 if t.name in erlaubt or (t.name == "analyze_images" and "Read" in erlaubt)]
-        if execution:
-            tools.append(make_execution_tool(execution))
-            if "Read" in erlaubt:
-                # Only fixed upstream checks run with the trusted host integration; agent-authored
-                # code stays offline in Docker and never receives gateway credentials.
-                tools.extend(make_validation_tools(policy))
-        if spec.capability_tools:
-            tools += make_capability_tools(
-                self._registry_factory(), spec.capability_tools, spec.scene(), execution=execution
-            )
-        async with AsyncExitStack() as stack:
-            tools += await make_mcp_tools(stack, spec.extra_mcp)
-            async for nachricht in self._lauf(spec, tools, execution):
-                yield nachricht
+        try:
+            tools = [t for t in make_file_tools(policy)
+                     if t.name in erlaubt or (t.name == "analyze_images" and "Read" in erlaubt)]
+            if execution:
+                tools.append(make_execution_tool(execution))
+                if "Read" in erlaubt:
+                    # Only fixed upstream checks run with the trusted host integration; agent-authored
+                    # code stays offline in Docker and never receives gateway credentials.
+                    tools.extend(make_validation_tools(policy))
+            if spec.capability_tools:
+                tools += make_capability_tools(
+                    self._registry_factory(), spec.capability_tools, spec.scene(), execution=execution
+                )
+            async with AsyncExitStack() as stack:
+                tools += await make_mcp_tools(stack, spec.extra_mcp)
+                async for nachricht in self._lauf(spec, tools, execution):
+                    yield nachricht
+        finally:
+            if execution:
+                execution.close()
 
     # Der eigentliche Lauf (Agent bauen, streamen, Ergebnis); die MCP-Verbindungen bleiben dafür offen.
     async def _lauf(self, spec, tools, execution=None):
 
         ergebnis = SessionResult()
+        authoring_session = "render" in spec.capability_tools
+        resume_authoring = authoring_session and "author_resume_summary.md" in spec.prompt
+        focused_repair = authoring_session and "ROOM TWIN RECOVERY: focused acceptance repair" in spec.prompt
         turns = 0
         zu_viele_runden = False
         agent_failure = None
         first_failure = None
         continuations = 0
+        tool_call_signatures = {}
+        failed_tool_calls = set()
+        terminal_tool_failure = False
         letzter_text = ""
         stream = None
         loop = asyncio.get_running_loop()
@@ -124,14 +145,63 @@ class DeepAgentsHarness:
                 )
                 config = {"recursion_limit": spec.max_turns * SCHRITTE_PRO_RUNDE + RESERVE_SCHRITTE}
                 recovery = (
-                    "\n\nContinuation after an incomplete model turn: the previous response was truncated or "
-                    "contained an invalid tool call. That incomplete call was discarded and was not executed. "
-                    "The same job workspace persists. Inspect its current files, preserve completed work, and "
-                    "continue from there. Use smaller, complete Write/Edit calls and produce the initial build "
-                    "recipe early if it is still missing. Do not repeat completed analysis or restart completed work."
+                    (
+                        "\n\nContinuation of focused acceptance repair after a truncated model response. "
+                        "Directory browsing tools are intentionally unavailable. Use the exact saved assessment "
+                        "path already named in the task and one bounded Room.py range for a single reported ID. "
+                        "Keep manifest identities, do not delete or hide objects, and make one small Edit. "
+                        "If the assessment or relevant source cannot be read, return a concise blocker instead "
+                        "of probing paths."
+                        if focused_repair else
+                        "\n\nSaved-room continuation after a truncated response: tool calls from the incomplete "
+                        "turn were not executed. Use the already gathered summary and evidence; do not repeat "
+                        "Read or Grep calls. Make one small Room.py edit now, or return a concise reason if the "
+                        "finding cannot be addressed safely."
+                        if resume_authoring else
+                        "\n\nContinuation after an incomplete model turn: the previous response was truncated or "
+                        "contained an invalid tool call. That incomplete call was discarded and was not executed. "
+                        "The same job workspace persists. Inspect its current files, preserve completed work, and "
+                        "continue from there. Use smaller, complete Write/Edit calls and produce the initial build "
+                        "recipe early if it is still missing. Do not repeat completed analysis or restart completed work."
+                    )
                     if continuations else ""
                 )
                 prompt = execution.rewrite_prompt(spec.prompt) if execution else spec.prompt
+                if resume_authoring:
+                    prompt += (
+                        "\n\nRoom-twin saved-room continuation: your current workspace is the room directory "
+                        "mounted as `/workspace`. Use only the workspace-relative filenames "
+                        "`author_resume_summary.md`, `Room.md`, and `Room.py`; never use a host absolute path "
+                        "or prepend `output/input/realism_authoring/room`. Read the saved summary once, then "
+                        "inspect only a bounded relevant range of `Room.py`. If any tool returns `BLOCKED` or "
+                        "`NOT_FOUND`, do not retry that path; stop with a concise reason. Do not repeat a "
+                        "successful Read or Grep, search directories, or inspect `validation.json`; the "
+                        "external pipeline runs strict validation after this session. Address one evidence-"
+                        "supported finding, make one compiling Room.py edit, then use the existing render, "
+                        "critic, and collision tools. Preserve all prior assets and scene identities."
+                    )
+                elif focused_repair:
+                    prompt += (
+                        "\n\nRoom-twin focused repair: resolve the saved assessment, including structural and "
+                        "visual blockers, without changing its manifest identities or validators. Use only the "
+                        "exact assessment path and current room workspace. Directory browsing and Bash are not "
+                        "available; use one bounded Read of the relevant report and at most two bounded ranges "
+                        "from Room.py. Make at most one evidence-backed edit, then run one collision check or "
+                        "targeted render. If visual and structural findings conflict, preserve the stricter "
+                        "identity/completeness requirement and report the conflict for independent review."
+                    )
+                elif authoring_session:
+                    prompt += (
+                        "\n\nRoom-twin authoring recovery: use Grep to locate relevant definitions in long files, "
+                        "then read only bounded line ranges. Room.py is a large assembler; do not read it end to "
+                        "end or repeat ranges already inspected. Inspect Room.md, the existing preview and the "
+                        "surface references before making a focused Room.py change. Save that change early, then "
+                        "compile, render and run the required validation tools. Keep model replies and visual "
+                        "analysis questions concise, and reuse existing previews and evidence. Never repeat an "
+                        "identical tool call after it returns an error. For a missing image path, use Glob with "
+                        "the explicit scan root and copy an exact returned path; if no valid path is available, "
+                        "stop that analysis and report the missing evidence."
+                    )
                 if execution:
                     prompt += (
                     "\n\nExecution runs in an isolated Docker container. The writable job directory is /workspace; "
@@ -169,6 +239,23 @@ class DeepAgentsHarness:
                         ergebnis.stopped = f"wall time budget {spec.timeout_seconds:g}s reached"
                         break
                     for nachricht in uebersetze_update(update):
+                        if isinstance(nachricht.raw, AIMessage):
+                            for call in nachricht.raw.tool_calls or []:
+                                args_key = json.dumps(call.get("args") or {}, sort_keys=True,
+                                                       ensure_ascii=False, default=str)
+                                tool_call_signatures[call.get("id") or ""] = (
+                                    call.get("name") or "tool", args_key,
+                                )
+                        if isinstance(nachricht.raw, ToolMessage) and ist_fehler(nachricht.raw):
+                            signature = tool_call_signatures.get(nachricht.raw.tool_call_id)
+                            if signature is not None:
+                                if signature in failed_tool_calls:
+                                    terminal_tool_failure = True
+                                    agent_failure = (
+                                        f"identical failed tool call repeated ({signature[0]}); "
+                                        "stopping this session to preserve the workspace"
+                                    )
+                                failed_tool_calls.add(signature)
                         if (isinstance(nachricht.raw, ToolMessage)
                                 and not ist_fehler(nachricht.raw)):
                             mark_successful_tool(
@@ -193,6 +280,8 @@ class DeepAgentsHarness:
                                 if isinstance(block, TextBlock) and block.text.strip():
                                     letzter_text = block.text
                         if agent_failure:
+                            if terminal_tool_failure and isinstance(nachricht.raw, ToolMessage):
+                                yield nachricht
                             break
                         yield nachricht
                         if isinstance(nachricht.raw, AIMessage) and nachricht.raw.tool_calls and turns >= spec.max_turns:
@@ -219,7 +308,9 @@ class DeepAgentsHarness:
                 if stream is not None:
                     await stream.aclose()
                     stream = None
-            if agent_failure and continuations == 0 and not ergebnis.stopped and not ergebnis.is_error and turns < spec.max_turns:
+            max_continuations = 1
+            if (agent_failure and not terminal_tool_failure and continuations < max_continuations
+                    and not ergebnis.stopped and not ergebnis.is_error and turns < spec.max_turns):
                 continuations += 1
                 first_failure = agent_failure
                 agent_failure = None

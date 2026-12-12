@@ -25,7 +25,12 @@ def test_combined_installation_contains_gateway_patches(monkeypatch, tmp_path):
         pytest.fail("LITEREALITY_UPSTREAM_CHECKOUT is required for pinned install regression checks")
     checkout = tmp_path / "clean-pinned-upstream"
     git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
-    subprocess.run(["git", "clone", "-q", checkout_value, str(checkout)], check=True, env=git_env)
+    # The pinned upstream has deeply nested skills; enable Windows long paths.
+    subprocess.run(
+        ["git", "-c", "core.longpaths=true", "clone", "-q", checkout_value, str(checkout)],
+        check=True,
+        env=git_env,
+    )
     subprocess.run(["git", "-C", str(checkout), "checkout", "-q", "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"], check=True, env=git_env)
     from install_upstream import install
     install(checkout)

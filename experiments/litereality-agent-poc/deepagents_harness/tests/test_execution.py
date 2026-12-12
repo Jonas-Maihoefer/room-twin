@@ -36,6 +36,39 @@ def test_job_workspace_and_read_roots_have_separate_mounts(tmp_path):
         policy.writable("/inputs/1/scripts/validate.py")
 
 
+def test_single_file_read_root_uses_private_read_only_directory_mount(tmp_path):
+    workspace = tmp_path / "job"
+    source_dir = tmp_path / "private references"
+    workspace.mkdir()
+    source_dir.mkdir()
+    image = source_dir / "reference image.png"
+    image.write_bytes(b"reference image")
+    sibling = source_dir / "unapproved.txt"
+    sibling.write_text("private sibling", encoding="utf-8")
+
+    policy = PathPolicy(workspace, (image,))
+    execution = DockerExecution(policy, (image,))
+    staged_dir = execution._mounts()[1][0]
+    try:
+        assert staged_dir.is_dir()
+        assert sorted(path.name for path in staged_dir.iterdir()) == [image.name]
+        assert (staged_dir / image.name).read_bytes() == image.read_bytes()
+        assert execution._mounts() == [
+            (workspace.resolve(), "/workspace", "rw"),
+            (staged_dir.resolve(), "/inputs/0", "ro"),
+        ]
+        assert execution.translate_path(image) == f"/inputs/0/{image.name}"
+        assert f"/inputs/0/{image.name}" in execution.rewrite_prompt(str(image))
+
+        policy.path_aliases = execution.path_aliases
+        assert policy.readable(f"/inputs/0/{image.name}") == image.resolve()
+        with pytest.raises(PathDenied):
+            policy.readable(f"/inputs/0/{sibling.name}")
+    finally:
+        execution.close()
+    assert not staged_dir.exists()
+
+
 def test_prompt_paths_are_translated_to_container_mounts(tmp_path):
     workspace = tmp_path / "job"
     image_dir = tmp_path / "references"

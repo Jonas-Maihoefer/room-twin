@@ -56,6 +56,21 @@ def test_procedural_model_gets_higher_response_budget_only_by_default(tmp_path, 
     assert layout_override.max_tokens == 1200
 
 
+def test_empty_token_budget_settings_use_role_defaults(tmp_path, monkeypatch):
+    client_env = tmp_path / ".env.client"
+    client_env.write_text("LITELLM_BASE_URL=http://127.0.0.1:4999\nLITELLM_VIRTUAL_KEY=sk-scoped-test\n")
+    monkeypatch.setenv("LITELLM_CLIENT_ENV", str(client_env))
+    monkeypatch.setenv("LR_GATEWAY_MAX_TOKENS", "")
+    monkeypatch.setenv("LR_LAYOUT_GATEWAY_MAX_TOKENS", "")
+
+    author = make_model(SimpleNamespace(timeout_seconds=10), role="author")
+    layout = make_model(SimpleNamespace(timeout_seconds=10), role="layout")
+    procedural = make_model(SimpleNamespace(timeout_seconds=10), role="procedural")
+    assert author.max_tokens == 8192
+    assert layout.max_tokens == 2048
+    assert procedural.max_tokens == 16384
+
+
 def test_deepseek_reasoning_effort_is_configurable_from_observed_procedural_default(tmp_path, monkeypatch):
     client_env = tmp_path / ".env.client"
     client_env.write_text("LITELLM_BASE_URL=http://127.0.0.1:4999\nLITELLM_VIRTUAL_KEY=sk-scoped-test\n")
@@ -67,6 +82,7 @@ def test_deepseek_reasoning_effort_is_configurable_from_observed_procedural_defa
     assert make_model(SimpleNamespace(timeout_seconds=10), role="procedural").reasoning_effort == "high"
     monkeypatch.setenv("LR_DEEPSEEK_REASONING_EFFORT", "low")
     assert make_model(SimpleNamespace(timeout_seconds=10), role="procedural").reasoning_effort == "low"
+    assert make_model(SimpleNamespace(timeout_seconds=10), role="author").reasoning_effort == "low"
     monkeypatch.setenv("LR_DEEPSEEK_REASONING_EFFORT", "unsupported")
     with pytest.raises(ValueError, match="LR_DEEPSEEK_REASONING_EFFORT"):
         make_model(SimpleNamespace(timeout_seconds=10), role="procedural")

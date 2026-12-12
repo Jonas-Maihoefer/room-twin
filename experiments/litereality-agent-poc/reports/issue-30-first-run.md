@@ -1,8 +1,42 @@
 # Issue #30: first LiteReality-Agent run
 
+## Latest continuation (2026-12-11)
+
+The provider quota reset, and the saved custom-kitchen run resumed without repeating ingest, reconstruction, or seed. The run still does **not** meet Issue #30 acceptance: authoring ended `needs_repair`, and publish did not start. The current pipeline record is `ca5a2ea204ce4984855aa59d9ddf7d9c`.
+
+| Stage | Latest status | Evidence |
+|---|---|---|
+| Preflight | Passed | Pinned checkout, Docker/Blender proxy and configured services were available through `run_pipeline.ps1`. |
+| Ingest | Reused | 8.0 s; no new scan conversion, DINO inference or reference generation in the latest attempt. |
+| Reconstruct | Reused | 108.4 s checkpoint; existing assets retained. |
+| Seed | Reused | 76.6 s checkpoint; existing room recipe retained. |
+| Author | Failed / needs repair | Latest attempt 903.0 s; an intermediate edit removed two required source instances, so strict validation rejected it. The working recipe and preview were restored from the preceding source-instance-complete snapshot. |
+| Publish | Not started | No accepted room was produced. |
+
+### Continuation failures and corrections
+
+1. **Blender lookup failure (author preview).** The first direct CLI restart omitted the runner’s `BLENDER_PATH`, `LR_BLENDER_RUN_ROOT`, and pinned-upstream environment. The author tool searched Linux defaults and returned “Blender not found”; that attempt failed after 232.3 s. Restarting with `run_pipeline.ps1` restored the configured Docker Blender proxy and `--author-profile resume`. Ingest, reconstruction, and seed were reused.
+2. **Slow/repeated agent exploration.** One saved-room author session used 32 tool calls, including 21 Reads, and ended when DeepSeek used its full 8,192-token output for reasoning without a tool call. A focused later author session completed in 8 calls / 229.7 s. The harness now treats focused acceptance repairs as saved-room sessions, hides directory-discovery tools, allows one bounded continuation, and gives recovery-specific instructions. File-tool tests also now protect the large room source against short rewrites and use atomic replacement.
+3. **Visual acceptance failed.** At 320×240, six views and 16 EEVEE samples took 255.1 s. Support passed, but the visual review scored 3/10. The prior 64-sample pass at the same resolution took about 257 s, so lowering sample count alone did not speed this scene.
+4. **Chair/stool identity conflict.** The visual reviewer called `Chair0` and `Chair1` phantom chairs. Their saved crop sheets show two small wooden stools, including stands for the kitchen appliances; the saved clustering result also describes them as stools. Removing them from `Room.py` made the visual finding look better locally but strict completeness then failed with `source_instance_missing_or_ambiguous` for both IDs. That repair was rejected. The last source/build snapshot with both identities was restored (Room.py SHA-256 `9a0c72f40485a6c75341cf80da20585327ac73d6479f2b6e3e19dfb61ab74712`), and the resume summary now clarifies that these objects must be represented as stools and retained.
+5. **Preview quality/speed adjustment.** Author previews already use 240×180, ray tracing disabled, and 16 EEVEE samples. Strict acceptance was changed from 320×240 to 240×180 while keeping all six views and all validation thresholds. The latest strict attempt stopped at the source-instance check before rendering, so the 240×180 strict-render speedup has **not yet been measured**. A 240×180 author preview took 36.2 s, but its scene differed from the earlier preview, so this is not a controlled comparison.
+
+### Runtime and usage snapshot
+
+- The three additional CLI attempts took 232.3 s, 1,359.8 s, and 903.0 s (about 41 min 35 s combined). Ingest, reconstruction and seed checkpoints were reused on each resume.
+- Across the cumulative append-only request ledger: 3,220 records, 3,173 successful and 47 failed; 147,842,222 input tokens, 2,480,526 output tokens, and 1,155,323 explicitly reported reasoning tokens. TUDA direct monetary cost is recorded as $0 under the configured student-access policy. The ledger contains 18 successful reference-image generations at $0.009 each ($0.162 total); the first report recorded nine ($0.081), so an additional $0.081 was spent across later attempts. No new reference images were generated in the latest attempt.
+- CPU DINO did not rerun in the latest attempts; its existing run evidence remains 47 successful detections (647.8 s summed model time) and one embedding call (21.3 s).
+- The 8× strict-render scale was installed in the pinned checkout but has not reached a completed strict render. TRELLIS/Modal invoice cost remains unknown wherever provider usage is absent from the log; no new TRELLIS job is attributable to the latest attempts.
+
+### Last valid checkpoint and remaining blocker
+
+The latest editable source and preview were restored from acceptance attempt `attempt-i4or6qzl/round_00`. That checkpoint compiled and passed support/finite-contact checks, but visual acceptance was 3/10 with ten findings. The current `Room.py`, `Room.glb`, layout, manifest and Blender scene were restored as a matching set. The latest failure is not a provider quota: the visual reviewer’s “phantom chair” wording conflicts with the scan’s two stool identities, and the author must represent the stools correctly while preserving source completeness. Storage, kitchen shelf, appliance identity/placement, and dish-rack fidelity findings also remain. No successful publish, final accepted room, or GLB is claimed.
+
+No pipeline Python or Blender process remains. The shared model gateway and database containers remain running. A separate Testcontainers-labelled ParadeDB container was observed during cleanup and was not identified as a pipeline worker.
+
 ## Result
 
-The first full pipeline run did **not** complete. The selected input was the converted Room Twin custom kitchen scan (`scan_2026-11-18_13-00-43`, 106 frames). Ingest completed, but reconstruction stopped during complexity classification because TUDA GPT2 explicitly reported its user hourly request limit at `3000 of 3000`. The response supplied a one-second retry hint; this is a provider quota window, not the LiteLLM virtual key's local RPM/TPM limit. The reset time is unknown. No more provider requests were made after that checkpoint.
+The initial run stopped during complexity classification when TUDA GPT2 reported its hourly request limit at `3000 of 3000`. After the quota became available, the continuation advanced through reconstruction and seed, but later stopped in authoring for the reasons documented above. Thus, the initial quota blocker was resolved; the complete pipeline remains unsuccessful.
 
 ## Stage status
 
@@ -67,3 +101,58 @@ $env:LR_DINO_USAGE_LOG='C:\Users\Jonas\code-repos\room-twin\experiments\litereal
 ```
 
 The retry uses no `--force` option. Issue #30 remains open. Next improvements should follow new execution evidence: first determine why TUDA classified this account at its hourly cap; then evaluate the generated TRELLIS/procedural objects and author/publish stages after a complete room exists.
+
+## Continuation and Blender rendering update — 2026-12-12
+
+The resumed CLI used the existing custom kitchen input/output roots and no `--force`. Ingest, reconstruction and seed were reused from their completed checkpoints (8.0 s, 108.4 s and 76.6 s as recorded stage durations). The author stage stopped after 66.3 s; publish did not start. No new reference images were requested and the usage ledger records no additional cost.
+
+### Rendering performance
+
+The saved successful six-view measurement improved from 479.8 s to 34.48 s (92.8% lower elapsed time across the measured attempts). The fast comparison path uses EEVEE Next at 240x180, 4 samples, with ray tracing and shadows off. It still renders all six acceptance views and leaves strict geometry, support and physics thresholds unchanged. The images are flatter and blurrier, so this setting trades preview quality for speed. The latest resumed attempt did not produce a new render measurement because Docker became unavailable.
+
+The long authoring stage remains a larger elapsed-time cost than the tuned six-view render: the preceding author pass took 1,085.8 s. The author agent/provider interaction and repair cycle, not the current render settings, is now the main observed time cost. Ingest/reconstruction/seed reuse prevents repeating the already-completed expensive input work.
+
+### Latest failure and recovery
+
+| Information | Description |
+|---|---|
+| Pipeline stage | Author, on the first resumed repair/render cycle |
+| Error | Docker reported `permission denied while trying to connect to the docker API at npipe:////./pipe/docker_engine`; the identical render retry was then stopped by the harness. |
+| Root cause | `com.docker.service` was stopped. Separately, the linked `visual_review.json` was unreadable, so the existing resume helper kept a stale summary and the author agent followed an obsolete Table1 correction. |
+| Correction | `run_pipeline.ps1` now writes a safe summary from the current acceptance status and refuses evidence-free edits when the linked visual review is unreadable. The accidentally changed `Room.py` was restored from the saved `room_preview/build_room.py`; its SHA-256 exactly matches the last acceptance source fingerprint (`8ebbf37304546d141fa4b337b8b74e4b68bb7de80fb3145d7274930342d869dc`). The failed-attempt recipe was preserved as `Room.py.failed_author_resume_20261212.py`. |
+| Verification | The restored source and saved build recipe hashes match. Docker probes confirm the engine is unavailable; `Start-Service` and `sc.exe start com.docker.service` both return access denied. |
+| Checkpoint | Resumed from the last accepted room recipe; ingest, reconstruction and seed were reused. |
+| Reused work | Converted scan, layout, crops, DINO results, reference images, reconstructed assets, seed room and last accepted author recipe. |
+| Remaining limitation | Docker Desktop must be started with sufficient local rights, and the linked acceptance review must be readable before targeted visual repair can continue. |
+
+No Python, Blender or Docker CLI worker remained after the failed attempt. Docker Desktop UI/backend processes remain, but the Windows service is stopped; these are not pipeline workers.
+
+### Current state
+
+- Preflight: inputs, pinned checkout and Python environment passed; Docker service check is blocked.
+- Ingest: reused/completed.
+- Reconstruct: reused/completed.
+- Seed: reused/completed.
+- Author: failed on unavailable Docker engine; last strict acceptance remains `needs_repair` (round 2, geometry/support pass, visual score 4/10 and visual pass false).
+- Publish: not started.
+
+The cumulative request ledger now contains 3,406 records: 3,359 successful and 47 failed; 151,783,459 known input tokens, 2,685,755 known output tokens, 1,287,882 reported reasoning tokens, and $0.162 confirmed model/reference-image cost. No new paid requests were made by the latest attempt. Failed-request token use remains unknown where the provider omitted it.
+
+### Resume after Docker is available
+
+In elevated PowerShell, start Docker Desktop's service (or start Docker Desktop normally and wait for its engine), then verify `docker info` returns server details. Resume from the existing checkpoint with:
+
+```powershell
+& ".\experiments\litereality-agent-poc\run_pipeline.ps1" `
+  -Scan ".\experiments\litereality-agent-poc\runs\issue-30-custom-kitchen\input" `
+  -OutputRoot ".\experiments\litereality-agent-poc\runs\issue-30-custom-kitchen\output" `
+  -AuthorRenderResolutionDiv 8
+```
+
+This continuation is not a complete reconstruction: strict visual acceptance and publish remain outstanding.
+
+### Regression verification and follow-up corrections
+
+The first expanded offline test run exposed stale expectations for the new path-policy result and resume prompt; those assertions now check the intended `BLOCKED:` contract and one-finding budget. Its combined pinned-install test also exposed Windows long-path checkout failures and an installer mismatch between the acceptance render divisor and checkpoint patch. The test clone now enables Git long paths, and the installer recognizes the configured 8x acceptance render while preserving idempotence. A separate install edge case now handles the upstream gateway's `raise RuntimeError` path when deferring duplicate VLM work to the mandatory host-side gate.
+
+Final relevant offline suites: **193 passed, 9 skipped** across `deepagents_harness/tests`, `model_gateway/tests`, `tests/test_upstream_integration.py`, and `tests/test_docker_blender_proxy.py`. A targeted PowerShell parser check also passed; `git diff --check` passed. The skipped tests are marked offline/environment dependent. Pytest emitted an existing `pytest-asyncio` default-loop-scope deprecation warning.

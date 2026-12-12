@@ -75,6 +75,11 @@ def patched(tmp_path_factory):
     sys.path.insert(0, str(GATEWAY_DIR))
     import install_vlm_patches
     install_vlm_patches.install(dst, GATEWAY_DIR)
+    vision_source = (dst / "src" / "litereality_agent" / "agent" / "tools" / "_vlm.py").read_text(
+        encoding="utf-8"
+    )
+    compile(vision_source, "_vlm.py", "exec")
+    assert r"\n\nReply with only JSON." in vision_source
     sys.path.insert(0, str(dst / "src"))
     return dst
 
