@@ -520,6 +520,24 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
         if base.get("floor_bounds_xy") is not None and base.get("floor_polygon") is None:
             unresolved.append({"entity_id":"floor","limitation":"source exposes only floor bounds; full boundary fidelity is unverified"})
     correction_map={}; correction_ids=set(); authorized_by_entity={}
+    export_omissions={}; omission_ids=set()
+    raw_omissions=candidate.get("source_export_omissions",[])
+    if not isinstance(raw_omissions,list):
+        finding("invalid_source_export_omission",None,"source_export_omissions must be a list of explicit records")
+        raw_omissions=[]
+    fingerprints={x for x in (base.get("source_fingerprints") or {}).values() if isinstance(x,str)} if isinstance(base.get("source_fingerprints"),dict) else set()
+    known_identities={alias for collection in ("objects","walls","openings","floors") for oid,item in base.get(collection,{}).items() for alias in (oid,item.get("id"),item.get("source_uuid")) if isinstance(alias,str) and alias}
+    for record in raw_omissions:
+        if not isinstance(record,dict):
+            finding("invalid_source_export_omission",None,"source export omission record must be a mapping"); continue
+        identity=record.get("source_identity"); artifact_fp=record.get("artifact_fingerprint")
+        if not all(isinstance(record.get(k),str) and record[k].strip() for k in ("source_identity","artifact_fingerprint","reason","evidence_ref")):
+            finding("invalid_source_export_omission",identity,"omission requires source_identity, artifact_fingerprint, reason, and evidence_ref"); continue
+        if identity not in known_identities or artifact_fp not in fingerprints:
+            finding("invalid_source_export_omission",identity,"omission identity or source artifact fingerprint does not match the trusted baseline"); continue
+        if identity in omission_ids:
+            finding("duplicate_source_export_omission",identity,"source identity has multiple omission records"); continue
+        omission_ids.add(identity); export_omissions[identity]=record
     for corr in corrections or []:
         if not isinstance(corr,dict) or not corr.get("source_identity"):
             finding("invalid_correction_record",None,"correction record must be a mapping with source_identity"); continue
@@ -545,7 +563,10 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
             if c is None:
                 # Merged many-to-one assets can cover members only with an explicit reverse map.
                 rep=next((x for x in new.values() if oid in (x.get("merged_members") or {})),None)
-                if rep is None: finding("missing_identity",oid,f"baseline {coll[:-1]} has no candidate geometry")
+                omission=next((export_omissions[k] for k in (oid,b.get("id"),b.get("source_uuid")) if k in export_omissions),None)
+                if omission is not None:
+                    unresolved.append({"entity_id":oid,"limitation":f"explicit source-export omission ({omission['reason']}); identity remains in the baseline, but this entity has no geometry to compare"})
+                elif rep is None: finding("missing_identity",oid,f"baseline {coll[:-1]} has no candidate geometry")
                 else: unresolved.append({"entity_id":oid,"limitation":"merged representation lacks per-member geometry; identity retained but spatial fidelity cannot be independently checked"})
                 continue
             if coll in ("objects","openings","floors"):
@@ -661,7 +682,7 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
     informational=[w for w in warnings if w["code"] in {"additional_candidate_entity","category_refined"}]
     passed=not violations and (policy.name!="strict" or not unresolved)
     upstream_codes={"horizontal_displacement","vertical_displacement","dimension_change","missing_identity"}
-    return {"passed":passed,"verification_coverage":"incomplete" if bg or cg or unresolved else "complete","comparison_scope":"upstream object thresholds plus additional Room Twin architectural and attachment requirements" if policy.name=="upstream-layout" else "strict Room Twin spatial and architectural preservation","evidence_gaps":{"baseline":bg,"candidate":cg},"policy":{"name":policy.name,"thresholds":{"horizontal_m":policy.horizontal_m,"vertical_m":policy.vertical_m,"dimension_relative":({"furniture":0.15,"other":0.35} if policy.name=="upstream-layout" else policy.dimension_relative),"rotation_deg":policy.rotation_deg,"wall_endpoint_m":policy.wall_endpoint_m,"attachment_gap_m":policy.attachment_gap_m}},"checkpoint":checkpoint,"source_id":base.get("source_id"),"source_fingerprints":baseline.get("source_fingerprints",base.get("source_fingerprints",{})),"candidate_source_fingerprints":candidate.get("source_fingerprints",{}),"baseline_fingerprint":fp,"candidate_fingerprint":_canonical_hash(candidate),"checked_counts":{k:len(base.get(k,{}) or {}) for k in ("objects","walls","openings","floors")},"measurements":rows,"blocking_violations":violations,"upstream_object_findings":[x for x in violations if x["code"] in upstream_codes],"additional_room_twin_findings":[x for x in violations if x["code"] not in upstream_codes],"warnings":warnings,"informational_findings":informational,"unresolved_mappings":unresolved,"approved_corrections":approved,"asset_mapping_discrepancies":[x for x in violations if x["code"].startswith("asset_")],"insufficient_evidence":unresolved}
+    return {"passed":passed,"verification_coverage":"incomplete" if bg or cg or unresolved else "complete","comparison_scope":"upstream object thresholds plus additional Room Twin architectural and attachment requirements" if policy.name=="upstream-layout" else "strict Room Twin spatial and architectural preservation","evidence_gaps":{"baseline":bg,"candidate":cg},"known_source_export_omissions":list(export_omissions.values()),"policy":{"name":policy.name,"thresholds":{"horizontal_m":policy.horizontal_m,"vertical_m":policy.vertical_m,"dimension_relative":({"furniture":0.15,"other":0.35} if policy.name=="upstream-layout" else policy.dimension_relative),"rotation_deg":policy.rotation_deg,"wall_endpoint_m":policy.wall_endpoint_m,"attachment_gap_m":policy.attachment_gap_m}},"checkpoint":checkpoint,"source_id":base.get("source_id"),"source_fingerprints":baseline.get("source_fingerprints",base.get("source_fingerprints",{})),"candidate_source_fingerprints":candidate.get("source_fingerprints",{}),"baseline_fingerprint":fp,"candidate_fingerprint":_canonical_hash(candidate),"checked_counts":{k:len(base.get(k,{}) or {}) for k in ("objects","walls","openings","floors")},"measurements":rows,"blocking_violations":violations,"upstream_object_findings":[x for x in violations if x["code"] in upstream_codes],"additional_room_twin_findings":[x for x in violations if x["code"] not in upstream_codes],"warnings":warnings,"informational_findings":informational,"unresolved_mappings":unresolved,"approved_corrections":approved,"asset_mapping_discrepancies":[x for x in violations if x["code"].startswith("asset_")],"insufficient_evidence":unresolved}
 
 
 def _approved_match(corr,b,c,fp,policy):

@@ -91,6 +91,20 @@ def test_missing_identity_invalid_numbers_and_duplicate_ids():
     assert from_room_layout(layout)["diagnostics"][0]["code"]=="missing_or_duplicate_candidate_identity"
 
 
+def test_source_export_omission_keeps_identity_and_is_incomplete_not_a_pass():
+    base=from_roomplan(source(objects=[item("x")]),source_id="s")
+    base["source_fingerprints"]={"room.usdz":"sha256:abc"}
+    candidate={"objects":{},"walls":{},"openings":{},"floors":{},
+        "source_export_omissions":[{"source_identity":"x","artifact_fingerprint":"sha256:abc","reason":"source USDZ has no matching asset","evidence_ref":"investigation://export-check"}]}
+    result=compare(base,candidate)
+    assert not result["passed"]
+    assert not any(v["code"]=="missing_identity" for v in result["blocking_violations"])
+    assert any("source-export omission" in x["limitation"] for x in result["insufficient_evidence"])
+    assert len(result["known_source_export_omissions"])==1
+    stale={**candidate,"source_export_omissions":[{**candidate["source_export_omissions"][0],"artifact_fingerprint":"sha256:wrong"}]}
+    assert any(v["code"]=="invalid_source_export_omission" for v in compare(base,stale)["blocking_violations"])
+
+
 def test_merge_additional_entity_and_compiled_aabb_limitations():
     base=from_roomplan(source(objects=[item("chair1",category="chair"),item("chair2",category="chair")]),source_id="s")
     cand={"objects":{"cluster":{"id":"cluster","merged_members":{"chair1":{},"chair2":{}},"position":[0,-0,0],"world_aabb_size":[2,1,1],"geometry_quality":"world_aabb"},"photo":{"id":"photo","position":[0,0,0],"world_aabb_size":[1,1,1],"geometry_quality":"world_aabb"}},"walls":{},"openings":{},"floors":{}}
