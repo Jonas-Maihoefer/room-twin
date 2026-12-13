@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from spatial_fidelity.core import BaselineError, Policy, compare, from_room_layout, from_roomplan, from_shell, load_baseline, normalize_transform, save_baseline
+from spatial_fidelity.core import BaselineError, Policy, _canonical_hash, compare, from_room_layout, from_roomplan, from_shell, load_baseline, normalize_transform, save_baseline
 
 
 def item(uid="u1", pos=(1, 2, 3), dims=(2, 1, 0), category="door", parent=None):
@@ -19,10 +19,11 @@ def source(objects=None, walls=None, doors=None):
 def test_arkit_mapping_dimensions_and_yaw_equivalence():
     room=source(objects=[item("table",(1,2,3),(1,2,3),"table")])
     base=from_roomplan(room,source_id="s")
+    base.update({"floor_elevation":0,"ceiling_elevation":2.5,"floor_polygon":[[0,0],[4,0],[4,3],[0,3]]})
     obj=base["objects"]["table"]
     assert obj["position"]==[1,-3,2]
     assert obj["dimensions"]==[1,3,2]
-    candidate={"objects":{"table":{**obj,"yaw_deg":-180,"rotation_matrix":[[-1,0,0],[0,-1,0],[0,0,1]]}},"walls":{},"openings":{},"floors":{}}
+    candidate={"objects":{"table":{**obj,"yaw_deg":-180,"rotation_matrix":[[-1,0,0],[0,-1,0],[0,0,1]]}},"walls":{},"openings":{},"floors":{},"floor_elevation":0,"ceiling_elevation":2.5,"floor_polygon":[[0,0],[4,0],[4,3],[0,3]]}
     obj["yaw_deg"]=180; obj["rotation_matrix"]=[[-1,0,0],[0,-1,0],[0,0,1]]
     assert compare(base,candidate)["passed"]
 
@@ -37,8 +38,9 @@ def test_row_and_column_major_parent_transform_normalization():
 
 
 def test_yaw_wraparound_and_small_serialization_rounding_pass():
-    original={"floor_z":0,"walls":{},"openings":{},"objects":{"x":{"category":"chair","center":[0,0,0],"size":[1,.5,.75],"yaw":359.9}}}
-    candidate=from_shell({"floor_z":.0002,"walls":{},"openings":{},"objects":{"x":{"category":"chair","center":[.0004,-.0002,.0003],"size":[1.0003,.5002,.7499],"yaw":-.1}}})
+    floor={"verts":[[0,0,0],[4,0,0],[4,3,0],[0,3,0]]}
+    original={"floor_z":0,"ceiling_z":2.5,"floor":floor,"walls":{},"openings":{},"objects":{"x":{"category":"chair","center":[0,0,0],"size":[1,.5,.75],"yaw":359.9}}}
+    candidate=from_shell({"floor_z":.0002,"ceiling_z":2.5002,"floor":floor,"walls":{},"openings":{},"objects":{"x":{"category":"chair","center":[.0004,-.0002,.0003],"size":[1.0003,.5002,.7499],"yaw":-.1}}})
     base=from_shell(original)
     assert compare(base,candidate,Policy.strict())["passed"]
 
@@ -99,7 +101,8 @@ def test_merge_additional_entity_and_compiled_aabb_limitations():
 
 def test_compiled_mesh_can_disagree_with_unchanged_recipe():
     base=from_roomplan(source(objects=[item("table",(0,0,0),(1,.8,.75),"table")]),source_id="s")
-    recipe=from_shell({"walls":{},"openings":{},"objects":{"table":{"category":"table","center":[0,0,0],"size":[1,.75,.8],"yaw":0}}})
+    base.update({"floor_elevation":0,"ceiling_elevation":2.5,"floor_polygon":[[0,0],[4,0],[4,3],[0,3]]})
+    recipe=from_shell({"floor_z":0,"ceiling_z":2.5,"floor":{"verts":[[0,0,0],[4,0,0],[4,3,0],[0,3,0]]},"walls":{},"openings":{},"objects":{"table":{"category":"table","center":[0,0,0],"size":[1,.75,.8],"yaw":0}}})
     assert compare(base,recipe)["passed"]
     # Compiled artifact is independently extracted and reports a moved mesh despite unchanged SHELL.
     compiled=from_room_layout({"objects":[{"id":"table","category":"table","center":[3,0,0],"size":[1.4,1.4,.75]}]})
@@ -136,13 +139,161 @@ def test_baseline_is_versioned_fingerprinted_and_immutable(tmp_path):
 
 
 def test_correction_requires_approval_baseline_evidence_and_exact_geometry():
-    base=from_roomplan(source(objects=[item("x")]),source_id="s"); fp="f"*64; base["baseline_fingerprint"]=fp
+    base=from_roomplan(source(objects=[item("x")]),source_id="s")
+    base.update({"floor_elevation":0,"ceiling_elevation":2.5,"floor_polygon":[[0,0],[4,0],[4,3],[0,3]]})
+    fp=_canonical_hash(base); base["baseline_fingerprint"]=fp
     old=base["objects"]["x"]; new={**old,"position":[.1,-0,0]}; candidate={"objects":{"x":new},"walls":{},"openings":{},"floors":{}}
-    correction={"correction_id":"c1","source_identity":"x","approved":True,"previous_geometry":old,"proposed_geometry":{"position":new["position"]},"reason":"measured again","evidence_ref":"scan://rescan","approval_provenance":{"approver_id":"human-17","approval_id":"ticket-88","approved_at":"2026-12-12T10:00:00Z"},"baseline_fingerprint":fp,"policy":"strict"}
+    candidate.update({"floor_elevation":0,"ceiling_elevation":2.5,"floor_polygon":[[0,0],[4,0],[4,3],[0,3]]})
+    correction={"correction_id":"c1","source_identity":"x","authorized_fields":["position"],"approved":True,"previous_geometry":{"position":old["position"]},"proposed_geometry":{"position":new["position"]},"reason":"measured again","evidence_ref":"scan://rescan","approval_provenance":{"approver_id":"human-17","approval_id":"ticket-88","approved_at":"2026-12-12T10:00:00Z"},"baseline_fingerprint":fp,"policy":"strict"}
     accepted=compare(base,candidate,corrections=[correction])
     assert accepted["passed"] and accepted["approved_corrections"][0]["correction_id"]=="c1"
     rejected={**correction,"approval_provenance":{"agent_explanation":"looks safe"}}
     assert not compare(base,candidate,corrections=[rejected])["passed"]
+
+
+def _approval(base, old, new, fields=("position",), **changes):
+    return {"correction_id":"approval-1","source_identity":old.get("id"),"authorized_fields":list(fields),"approved":True,
+        "previous_geometry":{k:old[k] for k in fields},"proposed_geometry":{k:new[k] for k in fields},
+        "reason":"verified resurvey","evidence_ref":"evidence://survey-4",
+        "approval_provenance":{"approver_id":"supervisor-1","approval_id":"ticket-3","approved_at":"2026-12-12T10:00:00Z"},
+        "baseline_fingerprint":base.get("baseline_fingerprint"),"policy":"strict",**changes}
+
+
+def test_approval_is_field_scoped_and_rejects_empty_unsupported_conflicting_or_wrong_baseline():
+    base=from_roomplan(source(objects=[item("x",(0,0,0),(1,1,1),"table")]),source_id="s"); old=base["objects"]["x"]
+    fp=_canonical_hash(base); base["baseline_fingerprint"]=fp
+    new={**old,"position":[2,0,0],"dimensions":[.5,.5,.5],"rotation_matrix":[[0,-1,0],[1,0,0],[0,0,1]]}
+    candidate={"objects":{"x":new},"walls":{},"openings":{},"floors":{}}
+    valid=_approval(base,old,new)
+    result=compare(base,candidate,corrections=[valid])
+    codes={x["code"] for x in result["blocking_violations"]}
+    assert "horizontal_displacement" not in codes
+    assert "dimension_change" in codes
+    assert "rotation_change" in codes
+    for bad in (
+        {**valid,"previous_geometry":{},"proposed_geometry":{}},
+        {**valid,"authorized_fields":["position","made_up"],"previous_geometry":{"position":old["position"],"made_up":1},"proposed_geometry":{"position":new["position"],"made_up":2}},
+        {**valid,"baseline_fingerprint":"wrong"},
+        {**valid,"source_identity":"wrong"},
+        {**valid,"proposed_geometry":{"position":old["position"]}},
+    ):
+        assert not compare(base,candidate,corrections=[bad])["passed"]
+    tampered={**base,"baseline_fingerprint":"0"*64}
+    assert any(v["code"]=="invalid_baseline_fingerprint" for v in compare(tampered,candidate)["blocking_violations"])
+    assert any(v["code"]=="duplicate_or_conflicting_correction" for v in compare(base,candidate,corrections=[valid,{**valid,"correction_id":"approval-2"}])["blocking_violations"])
+
+
+def test_approved_position_does_not_authorize_rotation_only():
+    base=from_roomplan(source(objects=[item("x",(0,0,0),(1,1,1),"chair")]),source_id="s"); old=base["objects"]["x"]
+    base["baseline_fingerprint"]=_canonical_hash(base)
+    new={**old,"position":[.1,0,0],"rotation_matrix":[[0,-1,0],[1,0,0],[0,0,1]]}
+    approval=_approval(base,old,new)
+    result=compare(base,{"objects":{"x":new},"walls":{},"openings":{},"floors":{}},corrections=[approval])
+    assert any(v["code"]=="rotation_change" for v in result["blocking_violations"])
+
+
+def test_approved_resize_does_not_authorize_displacement():
+    base=from_roomplan(source(objects=[item("x",(0,0,0),(1,1,1),"chair")]),source_id="s"); old=base["objects"]["x"]
+    base["baseline_fingerprint"]=_canonical_hash(base)
+    new={**old,"position":[.2,0,0],"dimensions":[1.02,1,1]}
+    approval=_approval(base,old,new,fields=("dimensions",))
+    result=compare(base,{"objects":{"x":new},"walls":{},"openings":{},"floors":{}},corrections=[approval])
+    assert any(v["code"]=="horizontal_displacement" for v in result["blocking_violations"])
+
+
+def test_source_category_controls_upstream_threshold_despite_refinement():
+    base=from_roomplan(source(objects=[item("table",(0,0,0),(1,1,1),"table")]),source_id="s"); old=base["objects"]["table"]
+    candidate={"objects":{"table":{**old,"category":"storage","dimensions":[.8,.8,1]}},"walls":{},"openings":{},"floors":{}}
+    r=compare(base,candidate,Policy.upstream())
+    assert any(v["code"]=="dimension_change" for v in r["blocking_violations"])
+    assert any(v["code"]=="category_refined" for v in r["warnings"])
+
+
+def test_floor_polygon_order_equivalence_and_shape_change():
+    base={"objects":{},"walls":{},"openings":{},"floors":{},"floor_polygon":[[0,0],[4,0],[4,3],[0,3]],"floor_elevation":0}
+    equivalent={**base,"floor_polygon":[[4,3],[4,0],[0,0],[0,3]]}
+    differently_tessellated={**base,"floor_polygon":[[0,0],[2,0],[4,0],[4,3],[0,3]]}
+    changed={**base,"floor_polygon":[[0,0],[4,0],[3,2],[0,3]]}
+    assert not any(v["code"]=="floor_boundary_change" for v in compare(base,equivalent)["blocking_violations"])
+    assert not any(v["code"]=="floor_boundary_change" for v in compare(base,differently_tessellated)["blocking_violations"])
+    assert any(v["code"]=="floor_boundary_change" for v in compare(base,changed)["blocking_violations"])
+
+
+def test_missing_orientation_and_malformed_canonical_collections_fail_closed():
+    base=from_roomplan(source(objects=[item("x",category="chair")]),source_id="s"); obj=base["objects"]["x"]
+    candidate={"objects":{"x":{k:v for k,v in obj.items() if k!="rotation_matrix"}},"walls":{},"openings":{},"floors":{}}
+    result=compare(base,candidate)
+    assert not result["passed"] and result["insufficient_evidence"]
+    malformed=compare({"objects":{}},{"objects":{}})
+    assert not malformed["passed"] and any(v["code"]=="invalid_collection" for v in malformed["blocking_violations"])
+
+
+def test_wall_height_ceiling_and_opening_parent_motion_are_protected():
+    base={"objects":{},"openings":{},"floors":{},"floor_elevation":0,"ceiling_elevation":2.5,
+          "walls":{"w":{"id":"w","start":[0,0,0],"end":[4,0,0],"height":2.5,"thickness":.1}},
+          "openings":{"d":{"id":"d","position":[1,0,1],"width":1,"height":2,"sill":0,"parent_wall":"w","wall_offset":1}}}
+    changed={**base,"ceiling_elevation":2.7,"walls":{"w":{**base["walls"]["w"],"height":2.2}},
+             "openings":{"d":{**base["openings"]["d"],"position":[3,0,1],"wall_offset":3}}}
+    codes={x["code"] for x in compare(base,changed)["blocking_violations"]}
+    assert {"ceiling_elevation_change","wall_height_change","horizontal_displacement","opening_wall_offset_changed"} <= codes
+
+
+def test_reversed_wall_endpoints_reverse_opening_offset_without_false_alarm():
+    base={"objects":{},"floors":{},"floor_elevation":0,
+          "walls":{"w":{"id":"w","start":[0,0,0],"end":[4,0,0],"height":2.5,"thickness":.1}},
+          "openings":{"d":{"id":"d","position":[1,0,1],"width":1,"height":2,"sill":0,"parent_wall":"w","wall_offset":1}}}
+    candidate={**base,"walls":{"w":{**base["walls"]["w"],"start":[4,0,0],"end":[0,0,0]}},
+               "openings":{"d":{**base["openings"]["d"],"wall_offset":3}}}
+    result=compare(base,candidate)
+    assert not any(v["code"] in {"opening_wall_offset_changed","wall_endpoint_displacement"} for v in result["blocking_violations"])
+
+
+def test_fixture_outside_finite_wall_extent_is_reported():
+    wall={"id":"w","start":[0,0],"end":[2,0],"thickness":.1,"height":2.5}
+    obj={"id":"fixture","category":"storage","position":[1,0,0],"dimensions":[.5,.4,.7],
+         "rotation_matrix":[[1,0,0],[0,1,0],[0,0,1]],"parent_wall":"w","geometry_quality":"oriented_local",
+         "attachment":{"wall_id":"w"}}
+    base={"objects":{"fixture":obj},"walls":{"w":wall},"openings":{},"floors":{}}
+    moved={**obj,"position":[2.4,0,0]}
+    result=compare(base,{"objects":{"fixture":moved},"walls":{"w":wall},"openings":{},"floors":{}})
+    assert any(v["code"]=="wall_attachment_outside_extent" for v in result["blocking_violations"])
+
+
+@pytest.mark.parametrize("bad", [
+    {"position":[0,0],"dimensions":[1,1,1]},
+    {"position":[0,float("nan"),0],"dimensions":[1,1,1]},
+    {"position":[0,0,0],"dimensions":[1,float("inf"),1]},
+    {"position":[0,0,0],"dimensions":[1,1,1],"rotation_matrix":[[1,0,0],[0,2,0],[0,0,1]]},
+])
+def test_malformed_canonical_geometry_fails_closed(bad):
+    base={"objects":{"x":{"id":"x","category":"chair","geometry_quality":"oriented_local",**bad}},"walls":{},"openings":{},"floors":{}}
+    result=compare(base,base)
+    assert not result["passed"] and result["blocking_violations"]
+
+
+def test_missing_required_floor_elevation_and_opening_parent_are_insufficient():
+    base={"objects":{},"walls":{"w":{"id":"w","start":[0,0],"end":[4,0],"height":2.5,"thickness":.1}},
+          "openings":{"d":{"id":"d","position":[1,0,1],"width":1,"height":2,"sill":0,"parent_wall":"w","wall_offset":1}},
+          "floors":{},"floor_elevation":0,"floor_polygon":[[0,0],[4,0],[4,3],[0,3]]}
+    candidate={k:v for k,v in base.items() if k!="floor_elevation"}
+    candidate={**candidate,"openings":{"d":{k:v for k,v in base["openings"]["d"].items() if k not in {"width","parent_wall"}}}}
+    result=compare(base,candidate)
+    assert not result["passed"]
+    assert any("floor_elevation" in x["limitation"] or "parent_wall" in x["limitation"] for x in result["insufficient_evidence"])
+
+
+def test_duplicate_architectural_source_ids_are_reported():
+    duplicate_wall={"identifier":"w","category":{"wall":{}},"dimensions":[4,2.4,.1],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+    duplicate_floor={"identifier":"f","category":{"floor":{}},"dimensions":[4,.1,3],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+    room=source(walls=[duplicate_wall,duplicate_wall],doors=[item("d"),item("d")])
+    room["floors"]=[duplicate_floor,duplicate_floor]
+    snap=from_roomplan(room,source_id="s")
+    codes=[x["code"] for x in snap["diagnostics"]]
+    assert codes.count("duplicate_identity")>=3
+
+
+def test_malformed_transform_matrix_is_rejected():
+    with pytest.raises(ValueError): normalize_transform([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,2],axes="blender_z_up")
 
 
 def test_cumulative_changes_are_always_compared_to_original_baseline():

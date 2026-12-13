@@ -21,7 +21,7 @@ def _shell_from_recipe(path):
     raise ValueError("no top-level SHELL literal found")
 
 def _markdown(r):
-    lines=[f"# Spatial fidelity: {'PASS' if r['passed'] else 'FAIL / INCOMPLETE'}", "",f"- Policy: `{r['policy']['name']}`",f"- Thresholds: `{json.dumps(r['policy']['thresholds'],sort_keys=True)}`",f"- Checkpoint: `{r['checkpoint']}`",f"- Baseline SHA-256: `{r['baseline_fingerprint']}`",f"- Candidate SHA-256: `{r['candidate_fingerprint']}`",f"- Checked: {r['checked_counts']}","", "## Measurements", "", "| Entity | Type | Horizontal (m) | Vertical (m) | Total (m) | Rotation (°) |", "|---|---|---:|---:|---:|---:|"]
+    lines=[f"# Spatial fidelity: {'PASS' if r['passed'] else 'FAIL / INCOMPLETE'}", "",f"- Policy: `{r['policy']['name']}`",f"- Scope: {r.get('comparison_scope','')}",f"- Verification coverage: **{r.get('verification_coverage','unknown')}**",f"- Thresholds: `{json.dumps(r['policy']['thresholds'],sort_keys=True)}`",f"- Checkpoint: `{r['checkpoint']}`",f"- Baseline SHA-256: `{r['baseline_fingerprint']}`",f"- Candidate SHA-256: `{r['candidate_fingerprint']}`",f"- Checked: {r['checked_counts']}","", "## Measurements", "", "| Entity | Type | Horizontal (m) | Vertical (m) | Total (m) | Rotation (°) |", "|---|---|---:|---:|---:|---:|"]
     for x in r["measurements"]:
         if "horizontal_displacement_m" in x:
             lines.append(f"| {x['entity_id']} | {x.get('kind','')} | {x['horizontal_displacement_m']:.4f} | {x['vertical_displacement_m']:.4f} | {x['total_displacement_m']:.4f} | {x.get('rotation_difference_deg') if x.get('rotation_difference_deg') is not None else 'unavailable'} |")
@@ -34,6 +34,11 @@ def _markdown(r):
     lines += [f"- **{x['code']}** `{x.get('entity_id')}`: {x['detail']}" for x in r["warnings"]] or ["- None"]
     lines += ["", "## Informational findings", ""]
     lines += [f"- **{x['code']}** `{x.get('entity_id')}`: {x['detail']}" for x in r["informational_findings"]] or ["- None"]
+    lines += ["", "## Evidence coverage gaps", ""]
+    evidence_gaps=r.get("evidence_gaps",{})
+    for side in ("baseline","candidate"):
+        for x in evidence_gaps.get(side,[]): lines.append(f"- {side}: `{x.get('entity_id',x.get('entity'))}`: {x['limitation']}")
+    if not any(evidence_gaps.get(side) for side in ("baseline","candidate")): lines.append("- None")
     lines += ["", "## Unresolved evidence", ""]
     lines += [f"- `{x['entity_id']}`: {x['limitation']}" for x in r["unresolved_mappings"]] or ["- None"]
     return "\n".join(lines)+"\n"
