@@ -1,8 +1,18 @@
+import hashlib
+import json
 import math
+import subprocess
+import sys
+import types
 
 import pytest
 
-from install_upstream import _install_shell_geometry_fix, _remove_layout_fidelity_clamp
+from install_upstream import (
+    _install_layout_checkpoint_policy,
+    _install_shell_geometry_fix,
+    _remove_layout_fidelity_clamp,
+)
+from migrate_layout_checkpoint import FLOOR_POLICY, migrate
 
 
 def _legacy_clamp_source():
@@ -51,6 +61,157 @@ def test_excessive_deterministic_candidate_is_not_clamped():
     assert math.dist(baseline, proposed) > 0.6
     # The upstream fidelity gate retains its pinned 0.6 m limit and will reject this
     # candidate; the Room Twin installer no longer rewrites it to 0.59 m.
+
+
+def _migration_modules(monkeypatch, compatible=False):
+    def module(name, **attrs):
+        value = types.ModuleType(name)
+        for key, item in attrs.items():
+            setattr(value, key, item)
+        monkeypatch.setitem(sys.modules, name, value)
+        return value
+
+    module("litereality_agent")
+    module("litereality_agent.pipeline")
+    module("litereality_agent.pipeline.scene_init")
+    module("litereality_agent.pipeline.scene_init.layout")
+    module("litereality_agent.pipeline.scene_init.layout.stage",
+           layout_checkpoint_current=lambda scene: compatible)
+    module("litereality_agent.pipeline.scene_init.ingest")
+    module("litereality_agent.pipeline.scene_init.ingest.merge_boxes",
+           policy_current=lambda scene: True)
+    def shell_from_scene_data(probe):
+        return {"objects": {"Storage0": {"center": [0, 0, 0], "size": [1, 1, 1], "yaw": 0}}}
+    module("litereality_agent.pipeline.scene_init.layout.adapter",
+           shell_from_scene_data=shell_from_scene_data)
+
+
+def _legacy_migration_scene(tmp_path):
+    scene = tmp_path / "scene"
+    scene.mkdir()
+    upstream = tmp_path / "upstream"
+    (upstream / ".git").mkdir(parents=True)
+    extracted = scene / "objects.extracted.pkl"
+    extracted.write_bytes(b"original-extraction")
+    pre_layout = scene / "objects.pre_layout.pkl"
+    pre_layout.write_bytes(b"merged-original-layout-input")
+    (scene / "objects.pkl").write_bytes(b"legacy-clamped-layout")
+    baseline = {"source_key": hashlib.sha256(extracted.read_bytes() + FLOOR_POLICY).hexdigest(),
+                "shell": {"objects": {"Storage0": {"center": [0, 0, 0],
+                                                            "size": [1, 1, 1], "yaw": 0}}}}
+    (scene / "layout_baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
+    (scene / "merge_review.json").write_text("{}", encoding="utf-8")
+    (scene / "layout_report.json").write_text('{"after": 0}', encoding="utf-8")
+    state = {"run_id": "synthetic", "stages": {name: {"status": "completed"}
+             for name in ("ingest", "reconstruct", "seed", "author", "publish", "simulate", "extra")}}
+    (scene / ".litereality").mkdir()
+    (scene / ".litereality" / "pipeline.json").write_text(json.dumps(state), encoding="utf-8")
+    (scene / "scene_init" / "scene_stage" / "room_init").mkdir(parents=True)
+    (scene / "scene_init" / "scene_stage" / "room_init" / "Room.py").write_text("seed", encoding="utf-8")
+    (scene / "realism_authoring" / "room").mkdir(parents=True)
+    (scene / "realism_authoring" / "room" / "Room.py").write_text("authored", encoding="utf-8")
+    (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / "Chair0").mkdir(parents=True)
+    (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / "Chair0" / "reference.png").write_bytes(b"unaffected-reference")
+    (scene / "scene_init" / "obj_stage" / "reconstructed_objs").mkdir(parents=True)
+    (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Chair0.glb").write_bytes(b"unaffected-asset")
+    (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Storage0.glb").write_bytes(b"geometry-dependent-asset")
+    return scene, upstream, baseline
+
+
+def test_legacy_clamped_checkpoint_restores_immutable_baseline_and_invalidates_dependents(
+        tmp_path, monkeypatch):
+    scene, upstream, baseline = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    baseline_bytes = (scene / "layout_baseline.json").read_bytes()
+
+    assert migrate(scene, upstream) == "migrated"
+    assert (scene / "objects.pkl").read_bytes() == (scene / "objects.pre_layout.pkl").read_bytes()
+    assert (scene / "layout_baseline.json").read_bytes() == baseline_bytes
+    assert not (scene / "layout_report.json").exists()
+    state = json.loads((scene / ".litereality" / "pipeline.json").read_text())
+    assert set(state["stages"]) == {"extra"}
+    migration_dirs = list((scene / ".layout-migrations").iterdir())
+    assert len(migration_dirs) == 1
+    assert (migration_dirs[0] / "realism_authoring" / "room" / "Room.py").is_file()
+    assert (migration_dirs[0] / "scene_init" / "scene_stage" / "room_init" / "Room.py").is_file()
+    assert (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / "Chair0" / "reference.png").read_bytes() == b"unaffected-reference"
+    assert (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Chair0.glb").read_bytes() == b"unaffected-asset"
+    assert (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Storage0.glb").read_bytes() == b"geometry-dependent-asset"
+    assert migrate(scene, upstream) == "migrated"  # stable, idempotent resume
+
+
+def test_current_compatible_layout_checkpoint_is_reused_without_mutation(tmp_path, monkeypatch):
+    scene, upstream, _ = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch, compatible=True)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    before = (scene / "objects.pkl").read_bytes()
+    assert migrate(scene, upstream) == "current"
+    assert (scene / "objects.pkl").read_bytes() == before
+    assert (scene / "layout_report.json").is_file()
+
+
+def test_unknown_layout_provenance_fails_closed_without_mutation(tmp_path, monkeypatch):
+    scene, upstream, _ = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    (scene / "objects.pre_layout.pkl").unlink()
+    before = (scene / "objects.pkl").read_bytes()
+    with pytest.raises(RuntimeError, match="Cannot establish original layout input"):
+        migrate(scene, upstream)
+    assert (scene / "objects.pkl").read_bytes() == before
+    assert (scene / "layout_baseline.json").is_file()
+
+
+def test_installed_layout_policy_guards_all_downstream_completion_checks(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    layout = package / "pipeline" / "scene_init" / "layout"
+    layout.mkdir(parents=True)
+    (layout / "stage.py").write_text(
+        'import json\ndef run_layout(scan, scene_data_dir=None):\n'
+        '    if not before and not fidelity_errors:\n'
+        '            _publish_shell(shell, scene_data_dir, [])\n'
+        '            baseline_violations = check(baseline)\n'
+        '            drawn = _visualize(scan, baseline, shell, scene_data_dir)\n'
+        '        _publish_shell(repaired, scene_data_dir, changed["dropped"])\n'
+        '        drawn = _visualize(scan, shell, repaired, scene_data_dir)\n'
+        'def _publish_shell(shell, scene_data_dir, dropped): pass\n', encoding="utf-8")
+    ingest = package / "pipeline" / "scene_init" / "ingest"
+    ingest.mkdir(parents=True)
+    (ingest / "__init__.py").write_text(
+        'from litereality_agent.pipeline.context import RunContext\n'
+        'def complete(context: RunContext) -> bool:\n    return True\n'
+        '\ndef run(context: RunContext, options: dict): pass\n', encoding="utf-8")
+    for relative in (
+        "pipeline/scene_init/reconstruct/__init__.py",
+        "pipeline/scene_init/seed.py",
+        "pipeline/realism_authoring/author/__init__.py",
+        "pipeline/room_qc/publish/__init__.py",
+    ):
+        path = package / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            'from litereality_agent.pipeline.context import RunContext\n'
+            'def complete(context: RunContext) -> bool:\n    return True\n'
+            '\ndef run(context, options): pass\n', encoding="utf-8")
+
+    _install_layout_checkpoint_policy(package)
+    installed = {path: path.read_text(encoding="utf-8") for path in package.rglob("*.py")}
+    _install_layout_checkpoint_policy(package)
+    assert {path: path.read_text(encoding="utf-8") for path in installed} == installed
+    assert "layout_checkpoint_current" in installed[layout / "stage.py"]
+    assert "layout_checkpoint_current" in installed[ingest / "__init__.py"]
+    for relative in (
+        "pipeline/scene_init/reconstruct/__init__.py",
+        "pipeline/scene_init/seed.py",
+        "pipeline/realism_authoring/author/__init__.py",
+        "pipeline/room_qc/publish/__init__.py",
+    ):
+        path = package / relative
+        source = path.read_text(encoding="utf-8")
+        compile(source, str(path), "exec")
+        assert "_room_twin_original_complete" in source
+        assert "if not layout_checkpoint_current" in source
 
 
 def test_mesh_vertex_bounds_are_combined_with_transform_scale_and_center(tmp_path):

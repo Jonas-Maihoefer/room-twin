@@ -110,6 +110,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"Refreshed installed TRELLIS backend router in {checkout}")
         return
@@ -120,6 +121,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"Migrated existing university TRELLIS checkout in {checkout}")
         return
@@ -132,6 +134,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
@@ -140,6 +143,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
@@ -459,9 +463,13 @@ def install(checkout: Path) -> None:
     runner.write_text(runner_text, encoding="utf-8")
     cli.write_text(cli_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
+    # Bring a fresh install to the same effective router and stage-cache policy as
+    # the upgrade path. Otherwise the next install changes runner.py and cache checks.
+    _upgrade_trellis_router(package, checkout)
     _install_cpu_backend(package)
     _install_model_integrations(package, checkout)
     _install_layout_fixes(package)
+    _install_layout_checkpoint_policy(package)
     _install_pipeline_resume_recovery(package)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
@@ -814,6 +822,130 @@ def _install_shell_geometry_fix(package: Path) -> None:
            "        json.dumps(shell, indent=2), encoding=\"utf-8\")\n")
     source = _replace_idempotently(source, export.name, old, new)
     export.write_text(source, encoding="utf-8")
+
+
+def _install_layout_checkpoint_policy(package: Path) -> None:
+    """Fingerprint accepted layouts and fail closed on legacy layout checkpoints."""
+    stage = package / "pipeline" / "scene_init" / "layout" / "stage.py"
+    text = stage.read_text(encoding="utf-8")
+    marker = "# room-twin: corrected layout checkpoint provenance v1"
+    if marker not in text:
+        helper = '''\n\n# room-twin: corrected layout checkpoint provenance v1
+LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v1"
+
+def _checkpoint_hash(path):
+    import hashlib
+    from pathlib import Path
+    path = Path(path)
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+def _record_layout_checkpoint(scene_data_dir, report):
+    from pathlib import Path
+    root = Path(scene_data_dir)
+    baseline_path = root / "layout_baseline.json"
+    try:
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        report["layout_checkpoint"] = {
+            "policy": LAYOUT_CHECKPOINT_POLICY,
+            "baseline_source_key": baseline["source_key"],
+            "baseline_sha256": _checkpoint_hash(baseline_path),
+            "extraction_sha256": _checkpoint_hash(root / "objects.extracted.pkl"),
+            "pre_layout_sha256": _checkpoint_hash(root / "objects.pre_layout.pkl"),
+            "accepted_objects_sha256": _checkpoint_hash(root / "objects.pkl"),
+            "accepted_shell_sha256": _checkpoint_hash(root / "layout_shell.json"),
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        report.pop("layout_checkpoint", None)
+
+def layout_checkpoint_current(scene_data_dir):
+    from pathlib import Path
+    root = Path(scene_data_dir)
+    try:
+        record = json.loads((root / "layout_report.json").read_text(encoding="utf-8"))["layout_checkpoint"]
+        baseline = json.loads((root / "layout_baseline.json").read_text(encoding="utf-8"))
+        return (record.get("policy") == LAYOUT_CHECKPOINT_POLICY
+                and record.get("baseline_source_key") == baseline.get("source_key")
+                and record.get("baseline_sha256") == _checkpoint_hash(root / "layout_baseline.json")
+                and record.get("extraction_sha256") == _checkpoint_hash(root / "objects.extracted.pkl")
+                and record.get("pre_layout_sha256") == _checkpoint_hash(root / "objects.pre_layout.pkl")
+                and record.get("accepted_objects_sha256") == _checkpoint_hash(root / "objects.pkl")
+                and record.get("accepted_shell_sha256") == _checkpoint_hash(root / "layout_shell.json"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+'''
+        text += helper
+    # Stamp only successful layout outcomes; reports from failed/rejected repairs stay untrusted.
+    text = _replace_idempotently(text, stage.name,
+        '            _publish_shell(shell, scene_data_dir, [])\n'
+        '            baseline_violations = check(baseline)\n',
+        '            _publish_shell(shell, scene_data_dir, [])\n'
+        '            _record_layout_checkpoint(scene_data_dir, summary)\n'
+        '            baseline_violations = check(baseline)\n')
+    text = _replace_idempotently(text, stage.name,
+        '        _publish_shell(repaired, scene_data_dir, changed["dropped"])\n        drawn = _visualize',
+        '        _publish_shell(repaired, scene_data_dir, changed["dropped"])\n'
+        '        if not after and not progress.get("fidelity_errors"):\n'
+        '            _record_layout_checkpoint(scene_data_dir, report)\n'
+        '        drawn = _visualize')
+    stage.write_text(text, encoding="utf-8")
+
+    ingest = package / "pipeline" / "scene_init" / "ingest" / "__init__.py"
+    text = ingest.read_text(encoding="utf-8")
+    start = text.index("def complete(context: RunContext) -> bool:")
+    end = text.index("\n\ndef run(", start)
+    replacement = '''def complete(context: RunContext) -> bool:
+    root = context.object_root / "object_init"
+    if not ((root / "object_init_summary.json").is_file()
+            and (root / "object_refs" / context.scan).is_dir()):
+        return False
+    from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current
+    from litereality_agent.pipeline.scene_init.layout.validation import inspect_layout
+    from litereality_agent.pipeline.scene_init import paths
+    from litereality_agent.pipeline.scene_init import merge_boxes
+    from unittest.mock import patch
+    with patch.dict(os.environ, context.environment, clear=True):
+        scene = paths.scene_data_dir(context.scan)
+        return (layout_checkpoint_current(scene)
+                and merge_boxes.policy_current(scene)
+                and inspect_layout(scene)["passed"])
+'''
+    if "import os" not in text.split("def complete", 1)[0]:
+        text = text[:start] + replacement.replace("    root =", "    import os\n    root =", 1) + text[end:]
+    else:
+        text = text[:start] + replacement + text[end:]
+    ingest.write_text(text, encoding="utf-8")
+
+    # A caller may start directly at seed/author/publish. Guard each prerequisite's own
+    # completion check too, since PipelineRunner may auto-reuse a complete prerequisite.
+    for relative in (
+        "pipeline/scene_init/reconstruct/__init__.py",
+        "pipeline/scene_init/seed.py",
+        "pipeline/realism_authoring/author/__init__.py",
+        "pipeline/room_qc/publish/__init__.py",
+    ):
+        path = package / relative
+        text = path.read_text(encoding="utf-8")
+        if "_room_twin_original_complete" in text:
+            continue
+        start = text.index("def complete(context: RunContext) -> bool:")
+        end = text.index("\n\ndef run(", start)
+        original = text[start:end].replace(
+            "def complete(context: RunContext) -> bool:",
+            "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
+        wrapper = '''
+
+def complete(context: RunContext) -> bool:
+    import os
+    from unittest.mock import patch
+    from litereality_agent.pipeline.scene_init import paths
+    from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current
+    with patch.dict(os.environ, context.environment, clear=True):
+        if not layout_checkpoint_current(paths.scene_data_dir(context.scan)):
+            return False
+    return _room_twin_original_complete(context)
+'''
+        text = text[:start] + original + wrapper + text[end:]
+        path.write_text(text, encoding="utf-8")
 
 
 def _patch_reconstruction_completion(source: str) -> str:
