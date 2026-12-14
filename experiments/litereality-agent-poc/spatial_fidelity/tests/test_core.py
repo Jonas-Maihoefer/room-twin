@@ -429,6 +429,13 @@ def test_committed_kitchen_displacements_and_opening_dimensions_remain_blocking(
     final_row=next(row for row in compare(storage_base,storage_final)["measurements"] if row["entity_id"]=="Storage0")
     assert final_row["horizontal_displacement_m"]==pytest.approx(storage["final_shift_m"])
     assert {"horizontal_displacement","dimension_change"} <= {v["code"] for v in compare(storage_base,storage_final)["blocking_violations"]}
+    attached_obj={**storage_base["objects"]["Storage0"],"parent_wall":"Wall8","attachment":{"wall_id":"Wall8"}}
+    storage_wall={"id":"Wall8","start":[storage["source_xy_m"][0]-4,storage["source_xy_m"][1]+.42426767,0],
+        "end":[storage["source_xy_m"][0]+4,storage["source_xy_m"][1]+.42426767,0],"height":2.5,"thickness":.1}
+    attached_base={"objects":{"Storage0":attached_obj},"walls":{"Wall8":storage_wall},"openings":{},"floors":{}}
+    attached_candidate={"objects":{"Storage0":{**storage_final["objects"]["Storage0"],"parent_wall":"Wall8","attachment":{"wall_id":"Wall8"}}},
+        "walls":{"Wall8":storage_wall},"openings":{},"floors":{}}
+    assert any(v["code"]=="wall_attachment_lost" and v["entity_id"]=="Storage0" for v in compare(attached_base,attached_candidate)["blocking_violations"])
     for door_id,source_xy,final_xyz,source_dims in (
         ("Door0",items["Door0"]["source_xy_m"],[-2.5841,-.8664,-.3185],[.7351227,2.2353082]),
         ("Door1",items["Door1"]["source_xy_m"],[2.5472,-.6813,-.3185],[.92185014,2.2208018]),
