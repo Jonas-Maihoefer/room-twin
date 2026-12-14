@@ -1,0 +1,2335 @@
+{
+  "upstream_pin": "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1",
+  "coordinate_convention": "ARKit (x,y,z) to Blender (x,-z,y); shell plan is XY and Z is up; metres",
+  "notes": [
+    "Both solver variants receive the same Room Twin mesh-bounds shell as input.",
+    "The only per-variant change is whether the PR #47 clamp is applied immediately after deterministic repair.",
+    "Floor-surface correction is held constant and independent of this solver comparison."
+  ],
+  "scans": {
+    "kitchen": {
+      "upstream": {
+        "solver": "pinned upstream deterministic repair; model-assisted proposals disabled",
+        "clamp_enabled": false,
+        "violations_before": [
+          "Storage0         outside_room           footprint 0.48 m off the floor plate",
+          "Storage0         wall_clash             footprint 0.11 m into Wall8",
+          "Refrigerator0    object_clash           footprint into Storage1 ~0.04 m"
+        ],
+        "violations_after": [
+          "Storage0         outside_room           footprint 0.48 m off the floor plate",
+          "Storage0         wall_clash             footprint 0.11 m into Wall8",
+          "Refrigerator0    object_clash           footprint into Storage1 ~0.04 m"
+        ],
+        "repair_moves": [],
+        "repair_decisions": [
+          {
+            "action": "separate",
+            "detail": "Refrigerator0 away from its neighbour",
+            "defects": 2
+          },
+          {
+            "action": "push",
+            "detail": "Storage0 out of Wall8",
+            "defects": 1
+          },
+          {
+            "action": "snap",
+            "detail": "Storage0 flush to Wall8",
+            "defects": 1
+          },
+          {
+            "action": "return",
+            "detail": "Storage0 back onto the floor plate",
+            "defects": 2
+          },
+          {
+            "action": "separate",
+            "detail": "Table0 away from its neighbour",
+            "defects": 1
+          },
+          {
+            "action": "corner_fit",
+            "detail": "Storage0 fitted into Wall7/Wall8",
+            "defects": 0
+          },
+          {
+            "action": "fidelity_rejected",
+            "objects": [
+              "Storage0"
+            ]
+          }
+        ],
+        "fidelity_errors_after": [],
+        "stop_reason": "agent_disabled",
+        "original_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.8006,
+              -0.803,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              -0.4021,
+              1.6633,
+              -0.9495
+            ],
+            "size": [
+              1.3443,
+              0.7485,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.6509,
+              1.2956,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        },
+        "raw_deterministic_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.772,
+              -0.8325,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              0.0032581687888407485,
+              1.219284691103265,
+              -0.9495
+            ],
+            "size": [
+              1.2605,
+              0.5085,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.786,
+              1.1648,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        },
+        "accepted_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.8006,
+              -0.803,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              -0.4021,
+              1.6633,
+              -0.9495
+            ],
+            "size": [
+              1.3443,
+              0.7485,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.6509,
+              1.2956,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        },
+        "final_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.8006,
+              -0.803,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              -0.4021,
+              1.6633,
+              -0.9495
+            ],
+            "size": [
+              1.3443,
+              0.7485,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.6509,
+              1.2956,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        }
+      },
+      "room_twin_before_fix": {
+        "solver": "pinned upstream deterministic repair; model-assisted proposals disabled",
+        "clamp_enabled": true,
+        "violations_before": [
+          "Storage0         outside_room           footprint 0.48 m off the floor plate",
+          "Storage0         wall_clash             footprint 0.11 m into Wall8",
+          "Refrigerator0    object_clash           footprint into Storage1 ~0.04 m"
+        ],
+        "violations_after": [],
+        "repair_moves": [
+          "Refrigerator0      4.1 cm  (1.801,-0.803) -> (1.772,-0.833)   repaired within the room's own structure",
+          "Storage0          60.1 cm  (-0.402,1.663) -> (0.003,1.219)   trimmed to its measured depth",
+          "Table0            18.8 cm  (0.651,1.296) -> (0.786,1.165)   repaired within the room's own structure"
+        ],
+        "repair_decisions": [
+          {
+            "action": "separate",
+            "detail": "Refrigerator0 away from its neighbour",
+            "defects": 2
+          },
+          {
+            "action": "push",
+            "detail": "Storage0 out of Wall8",
+            "defects": 1
+          },
+          {
+            "action": "snap",
+            "detail": "Storage0 flush to Wall8",
+            "defects": 1
+          },
+          {
+            "action": "return",
+            "detail": "Storage0 back onto the floor plate",
+            "defects": 2
+          },
+          {
+            "action": "separate",
+            "detail": "Table0 away from its neighbour",
+            "defects": 1
+          },
+          {
+            "action": "corner_fit",
+            "detail": "Storage0 fitted into Wall7/Wall8",
+            "defects": 0
+          }
+        ],
+        "fidelity_errors_after": [],
+        "stop_reason": "validated",
+        "original_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.8006,
+              -0.803,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              -0.4021,
+              1.6633,
+              -0.9495
+            ],
+            "size": [
+              1.3443,
+              0.7485,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.6509,
+              1.2956,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        },
+        "raw_deterministic_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.772,
+              -0.8325,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              0.0032581687888407485,
+              1.219284691103265,
+              -0.9495
+            ],
+            "size": [
+              1.2605,
+              0.5085,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.786,
+              1.1648,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        },
+        "accepted_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.772,
+              -0.8325,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              -0.0043,
+              1.2276,
+              -0.9495
+            ],
+            "size": [
+              1.2605,
+              0.5085,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.786,
+              1.1648,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        },
+        "final_objects": {
+          "Chair0": {
+            "center": [
+              0.3289,
+              -0.4079,
+              -1.1825
+            ],
+            "size": [
+              0.3634,
+              0.3491,
+              0.4722
+            ],
+            "yaw": -48.87,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.9121,
+              1.0646,
+              -1.1788
+            ],
+            "size": [
+              0.4114,
+              0.3651,
+              0.4796
+            ],
+            "yaw": -45.93,
+            "category": "chair"
+          },
+          "Refrigerator0": {
+            "center": [
+              1.772,
+              -0.8325,
+              -0.5267
+            ],
+            "size": [
+              0.7141,
+              0.7548,
+              1.7837
+            ],
+            "yaw": -134.08,
+            "category": "refrigerator"
+          },
+          "Storage0": {
+            "center": [
+              -0.0043,
+              1.2276,
+              -0.9495
+            ],
+            "size": [
+              1.2605,
+              0.5085,
+              0.938
+            ],
+            "yaw": 45.92,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2576,
+              -0.387,
+              -1.0102
+            ],
+            "size": [
+              0.5915,
+              0.6771,
+              0.8166
+            ],
+            "yaw": -134.08,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.786,
+              1.1648,
+              -1.1663
+            ],
+            "size": [
+              0.6719,
+              0.4097,
+              0.5046
+            ],
+            "yaw": -44.08,
+            "category": "table"
+          },
+          "Table1": {
+            "center": [
+              1.0974,
+              0.3202,
+              -1.0395
+            ],
+            "size": [
+              1.1898,
+              0.8805,
+              0.7581
+            ],
+            "yaw": -134.08,
+            "category": "table"
+          }
+        }
+      }
+    },
+    "tea_room": {
+      "upstream": {
+        "solver": "pinned upstream deterministic repair; model-assisted proposals disabled",
+        "clamp_enabled": false,
+        "violations_before": [
+          "Dishwasher0      wall_clash             footprint 0.11 m into Wall6",
+          "Storage3         outside_room           footprint 0.10 m off the floor plate",
+          "Storage3         wall_clash             footprint 0.10 m into Wall9"
+        ],
+        "violations_after": [],
+        "repair_moves": [
+          "Dishwasher0        4.7 cm  (0.995,-1.036) -> (1.041,-1.043)   trimmed to its measured depth",
+          "Storage3           6.0 cm  (-1.475,1.085) -> (-1.457,1.028)   trimmed to its measured depth"
+        ],
+        "repair_decisions": [
+          {
+            "action": "shrink",
+            "detail": "Storage3 trimmed to clear Wall9",
+            "defects": 1
+          },
+          {
+            "action": "shrink",
+            "detail": "Dishwasher0 trimmed to clear Wall6",
+            "defects": 0
+          }
+        ],
+        "fidelity_errors_after": [],
+        "stop_reason": "validated",
+        "original_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              0.9947,
+              -1.0355,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.6144,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.475,
+              1.0852,
+              -1.0838
+            ],
+            "size": [
+              1.2314,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        },
+        "raw_deterministic_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              1.0409270608135233,
+              -1.0428945484198457,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.4965,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.4571251922002493,
+              1.0282754630561008,
+              -1.0838
+            ],
+            "size": [
+              1.1221,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        },
+        "accepted_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              1.0409270608135233,
+              -1.0428945484198457,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.4965,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.4571251922002493,
+              1.0282754630561008,
+              -1.0838
+            ],
+            "size": [
+              1.1221,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        },
+        "final_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              1.0409270608135233,
+              -1.0428945484198457,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.4965,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.4571251922002493,
+              1.0282754630561008,
+              -1.0838
+            ],
+            "size": [
+              1.1221,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        }
+      },
+      "room_twin_before_fix": {
+        "solver": "pinned upstream deterministic repair; model-assisted proposals disabled",
+        "clamp_enabled": true,
+        "violations_before": [
+          "Dishwasher0      wall_clash             footprint 0.11 m into Wall6",
+          "Storage3         outside_room           footprint 0.10 m off the floor plate",
+          "Storage3         wall_clash             footprint 0.10 m into Wall9"
+        ],
+        "violations_after": [],
+        "repair_moves": [
+          "Dishwasher0        4.7 cm  (0.995,-1.036) -> (1.041,-1.043)   trimmed to its measured depth",
+          "Storage3           6.0 cm  (-1.475,1.085) -> (-1.457,1.028)   trimmed to its measured depth"
+        ],
+        "repair_decisions": [
+          {
+            "action": "shrink",
+            "detail": "Storage3 trimmed to clear Wall9",
+            "defects": 1
+          },
+          {
+            "action": "shrink",
+            "detail": "Dishwasher0 trimmed to clear Wall6",
+            "defects": 0
+          }
+        ],
+        "fidelity_errors_after": [],
+        "stop_reason": "validated",
+        "original_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              0.9947,
+              -1.0355,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.6144,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.475,
+              1.0852,
+              -1.0838
+            ],
+            "size": [
+              1.2314,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        },
+        "raw_deterministic_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              1.0409270608135233,
+              -1.0428945484198457,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.4965,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.4571251922002493,
+              1.0282754630561008,
+              -1.0838
+            ],
+            "size": [
+              1.1221,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        },
+        "accepted_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              1.0409270608135233,
+              -1.0428945484198457,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.4965,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.4571251922002493,
+              1.0282754630561008,
+              -1.0838
+            ],
+            "size": [
+              1.1221,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        },
+        "final_objects": {
+          "Chair0": {
+            "center": [
+              -0.685,
+              0.6613,
+              -1.0024
+            ],
+            "size": [
+              0.4749,
+              0.5196,
+              0.8277
+            ],
+            "yaw": -28.56,
+            "category": "chair"
+          },
+          "Chair1": {
+            "center": [
+              0.6876,
+              -0.2922,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": 148.96,
+            "category": "chair"
+          },
+          "Chair2": {
+            "center": [
+              1.2032,
+              1.7301,
+              -0.9777
+            ],
+            "size": [
+              0.462,
+              0.528,
+              0.8769
+            ],
+            "yaw": -32.88,
+            "category": "chair"
+          },
+          "Chair3": {
+            "center": [
+              1.025,
+              0.2685,
+              -1.0125
+            ],
+            "size": [
+              0.5039,
+              0.5522,
+              0.8074
+            ],
+            "yaw": -31.06,
+            "category": "chair"
+          },
+          "Dishwasher0": {
+            "center": [
+              1.0409270608135233,
+              -1.0428945484198457,
+              -0.9689
+            ],
+            "size": [
+              0.6285,
+              0.4965,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "dishwasher"
+          },
+          "Sink0": {
+            "center": [
+              0.6155,
+              -1.6917,
+              -0.6378
+            ],
+            "size": [
+              0.4858,
+              0.4093,
+              0.2325
+            ],
+            "yaw": -121.04,
+            "category": "sink"
+          },
+          "Sofa0": {
+            "center": [
+              -1.3891,
+              -0.7878,
+              -0.9893
+            ],
+            "size": [
+              1.3896,
+              0.8353,
+              0.8537
+            ],
+            "yaw": 148.96,
+            "category": "sofa"
+          },
+          "Storage0": {
+            "center": [
+              0.8169,
+              -1.5821,
+              0.3921
+            ],
+            "size": [
+              1.7487,
+              0.3554,
+              0.7827
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage1": {
+            "center": [
+              2.2141,
+              0.8223,
+              -1.1624
+            ],
+            "size": [
+              0.5073,
+              0.608,
+              0.5075
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage2": {
+            "center": [
+              0.5393,
+              -1.7818,
+              -0.9689
+            ],
+            "size": [
+              1.1202,
+              0.6252,
+              0.8946
+            ],
+            "yaw": -121.04,
+            "category": "storage"
+          },
+          "Storage3": {
+            "center": [
+              -1.4571251922002493,
+              1.0282754630561008,
+              -1.0838
+            ],
+            "size": [
+              1.1221,
+              0.6277,
+              0.6648
+            ],
+            "yaw": -31.04,
+            "category": "storage"
+          },
+          "Table0": {
+            "center": [
+              0.8563,
+              -0.0118,
+              -1.0539
+            ],
+            "size": [
+              0.9041,
+              0.8201,
+              0.7246
+            ],
+            "yaw": 148.96,
+            "category": "table"
+          }
+        }
+      }
+    }
+  }
+}

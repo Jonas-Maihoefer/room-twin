@@ -110,6 +110,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"Refreshed installed TRELLIS backend router in {checkout}")
         return
@@ -120,6 +121,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"Migrated existing university TRELLIS checkout in {checkout}")
         return
@@ -132,6 +134,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
@@ -140,6 +143,7 @@ def install(checkout: Path) -> None:
         _install_cpu_backend(package)
         _install_model_integrations(package, checkout)
         _install_layout_fixes(package)
+        _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
@@ -459,9 +463,13 @@ def install(checkout: Path) -> None:
     runner.write_text(runner_text, encoding="utf-8")
     cli.write_text(cli_text, encoding="utf-8")
     chair_repair.write_text(repair_text, encoding="utf-8")
+    # Bring a fresh install to the same effective router and stage-cache policy as
+    # the upgrade path. Otherwise the next install changes runner.py and cache checks.
+    _upgrade_trellis_router(package, checkout)
     _install_cpu_backend(package)
     _install_model_integrations(package, checkout)
     _install_layout_fixes(package)
+    _install_layout_checkpoint_policy(package)
     _install_pipeline_resume_recovery(package)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
@@ -475,6 +483,27 @@ def _replace_idempotently(source: str, filename: str, old: str, new: str) -> str
     if old_count == 1 and new_count == 0:
         return source.replace(old, new, 1)
     raise RuntimeError(f"Expected one known source block in {filename}; refusing an ambiguous patch.")
+
+
+def _remove_layout_fidelity_clamp(source: str, filename: str) -> str:
+    """Migrate the PR #47 clamp out of an already patched pinned checkout."""
+    marker = "def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):\n"
+    if marker not in source:
+        return source
+    pattern = re.compile(
+        r"^def _room_twin_clamp_fidelity\(shell, baseline, max_horizontal=0\.59\):\n"
+        r"(?:^[ \t].*\n|^\n)*?"
+        r"(?=^def solve\(shell, baseline, \*, use_agent, max_rounds=6\):\n)",
+        re.MULTILINE,
+    )
+    source, count = pattern.subn("", source, count=1)
+    if count != 1:
+        raise RuntimeError(f"Found an ambiguous layout clamp block in {filename}; refusing migration.")
+    invocation = "    current, moves, log = repair(shell)\n    current = _room_twin_clamp_fidelity(current, baseline)\n"
+    if source.count(invocation) != 1:
+        raise RuntimeError(f"Expected one layout clamp invocation in {filename}; refusing migration.")
+    source = source.replace(invocation, "    current, moves, log = repair(shell)\n", 1)
+    return source
 
 
 def _install_layout_fixes(package: Path) -> None:
@@ -495,6 +524,8 @@ def _install_layout_fixes(package: Path) -> None:
     validation = layout / "validation.py"
     agent = layout / "agent.py"
     converge = layout / "converge.py"
+
+    _install_shell_geometry_fix(package)
 
     text = adapter.read_text(encoding="utf-8")
     text = _replace_idempotently(
@@ -540,6 +571,116 @@ def _install_layout_fixes(package: Path) -> None:
     text = _replace_idempotently(text, stage.name, old_baseline_guard, new_baseline_guard)
     stage.write_text(text, encoding="utf-8")
 
+    text = stage.read_text(encoding="utf-8")
+    if "def _geometry_snapshot(shell):" not in text:
+        text = _replace_idempotently(
+        text, stage.name,
+        "def run_layout(scan: str, *, scene_data_dir: str | Path | None = None,\n",
+        '''def _geometry_snapshot(shell):
+    return {key: {name: list(obj[name]) if name in {"center", "size"} else obj.get(name)
+                  for name in ("center", "size", "yaw", "category") if name in obj}
+            for key, obj in shell.get("objects", {}).items()}
+
+
+def _geometry_delta(original, current):
+    import math
+    before, after = _geometry_snapshot(original), _geometry_snapshot(current)
+    result = {}
+    for key in sorted(set(before) | set(after)):
+        old, new = before.get(key), after.get(key)
+        if old is None or new is None:
+            result[key] = {"status": "added" if old is None else "dropped",
+                           "original": old, "final": new}
+            continue
+        center = new.get("center", [])
+        source_center = old.get("center", [])
+        size = new.get("size", [])
+        source_size = old.get("size", [])
+        result[key] = {
+            "horizontal_displacement_m": round(math.dist(center[:2], source_center[:2]), 6),
+            "vertical_displacement_m": round(center[2] - source_center[2], 6),
+            "dimension_delta_m": [round(a - b, 6) for a, b in zip(size, source_size)],
+            "original": old, "final": new,
+        }
+    return result
+
+
+def _cumulative_geometry_changes(original, current):
+    deltas = _geometry_delta(original, current)
+    moved = [key for key, value in deltas.items()
+             if value.get("status") in {"added", "dropped"}
+             or value.get("horizontal_displacement_m", 0) > 1e-6
+             or abs(value.get("vertical_displacement_m", 0)) > 1e-6]
+    resized = [key for key, value in deltas.items()
+               if value.get("status") in {"added", "dropped"}
+               or any(abs(v) > 1e-6 for v in value.get("dimension_delta_m", []))]
+    return {"moved": moved, "resized": resized, "details": deltas}
+
+
+def run_layout(scan: str, *, scene_data_dir: str | Path | None = None,
+''',
+        )
+    if "def _cumulative_geometry_changes(original, current):" not in text:
+        cumulative = '''\n\ndef _cumulative_geometry_changes(original, current):
+    deltas = _geometry_delta(original, current)
+    moved = [key for key, value in deltas.items()
+             if value.get("status") in {"added", "dropped"}
+             or value.get("horizontal_displacement_m", 0) > 1e-6
+             or abs(value.get("vertical_displacement_m", 0)) > 1e-6]
+    resized = [key for key, value in deltas.items()
+               if value.get("status") in {"added", "dropped"}
+               or any(abs(v) > 1e-6 for v in value.get("dimension_delta_m", []))]
+    return {"moved": moved, "resized": resized, "details": deltas}
+'''
+        anchor = "    return result\n\n\ndef run_layout(scan: str, *, scene_data_dir: str | Path | None = None,\n"
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"Expected layout diagnostics anchor once in {stage.name}; refusing migration.")
+        text = text.replace(anchor, "    return result" + cumulative + "\n\ndef run_layout(scan: str, *, scene_data_dir: str | Path | None = None,\n", 1)
+    text = text.replace('"cumulative_from_original": _geometry_delta(baseline, shell)',
+                        '"cumulative_from_original": _cumulative_geometry_changes(baseline, shell)')
+    text = text.replace('"cumulative_from_original": _geometry_delta(baseline, repaired)',
+                        '"cumulative_from_original": _cumulative_geometry_changes(baseline, repaired)')
+    text = _replace_idempotently(
+        text, stage.name,
+        '            summary = {"before": 0, "after": 0, "moved": [], "resized": [], "dropped": []}\n',
+        '''            snapshot = _geometry_snapshot(shell)
+            summary = {"before": 0, "after": 0, "moved": [], "resized": [], "dropped": [],
+                       "repair_decision": "not_needed",
+                       "geometry": {"original_extracted": _geometry_snapshot(baseline),
+                                    "invocation_input": snapshot, "raw_proposed": snapshot,
+                                    "accepted_repaired": snapshot, "final": snapshot,
+                                    "cumulative_from_original": _cumulative_geometry_changes(baseline, shell)}}
+''',
+    )
+    text = _replace_idempotently(
+        text, stage.name,
+        '                  "remaining": [str(v) for v in after], **progress, "decisions": actions}\n',
+        '''                  "remaining": [str(v) for v in after], **progress, "decisions": actions}
+        proposed = progress.get("raw_deterministic_candidate", repaired)
+        report["repair_decision"] = ("rejected" if any(
+            item.get("action") == "fidelity_rejected" for item in actions) else "accepted")
+        report["geometry"] = {"original_extracted": _geometry_snapshot(baseline),
+                              "invocation_input": _geometry_snapshot(shell),
+                              "raw_proposed": _geometry_snapshot(proposed),
+                              "accepted_repaired": _geometry_snapshot(repaired),
+                              "final": _geometry_snapshot(repaired),
+                              "cumulative_from_original": _cumulative_geometry_changes(baseline, repaired)}
+''',
+    )
+    text = _replace_idempotently(
+        text, stage.name,
+        '''            drawn = _visualize(scan, shell, shell, scene_data_dir, violations_before=found,
+                               violations_after=found, actions=[], mode="nothing to repair")
+''',
+        '''            baseline_violations = check(baseline)
+            drawn = _visualize(scan, baseline, shell, scene_data_dir,
+                               violations_before=baseline_violations,
+                               violations_after=found, actions=[],
+                               mode="cumulative from original extraction")
+''',
+    )
+    stage.write_text(text, encoding="utf-8")
+
     text = validation.read_text(encoding="utf-8")
     text = _replace_idempotently(
         text, validation.name,
@@ -576,35 +717,19 @@ def _install_layout_fixes(package: Path) -> None:
 
     # One bounded review per object per layout pass avoids repeating unchanged provider calls.
     text = converge.read_text(encoding="utf-8")
-    text = _replace_idempotently(
-        text, converge.name,
-        "def solve(shell, baseline, *, use_agent, max_rounds=6):\n",
-        '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
-    """Keep deterministic repairs inside the existing 0.6 m scan-fidelity gate."""
-    originals = dict(baseline["objects"])
-    for obj in baseline["objects"].values():
-        originals.update(obj.get("merged_members", {}))
-    for object_id, obj in shell["objects"].items():
-        original = originals.get(object_id)
-        if original is None:
-            continue
-        dx = obj["center"][0] - original["center"][0]
-        dy = obj["center"][1] - original["center"][1]
-        distance = math.hypot(dx, dy)
-        if distance > max_horizontal:
-            scale = max_horizontal / distance
-            obj["center"][0] = round(original["center"][0] + dx * scale, 4)
-            obj["center"][1] = round(original["center"][1] + dy * scale, 4)
-    return shell
-
-
-def solve(shell, baseline, *, use_agent, max_rounds=6):
-''',
-    )
+    text = _remove_layout_fidelity_clamp(text, converge.name)
     text = _replace_idempotently(
         text, converge.name,
         "    current, moves, log = repair(shell)\n",
-        "    current, moves, log = repair(shell)\n    current = _room_twin_clamp_fidelity(current, baseline)\n",
+        "    current, moves, log = repair(shell)\n    raw_deterministic_candidate = copy.deepcopy(current)\n",
+    )
+    text = _replace_idempotently(
+        text, converge.name,
+        "    return current, moves, log, {'agent_calls': calls, 'stop_reason': stop,\n"
+        "                                'fidelity_errors': fidelity_errors(current, baseline)}\n",
+        "    return current, moves, log, {'agent_calls': calls, 'stop_reason': stop,\n"
+        "                                'fidelity_errors': fidelity_errors(current, baseline),\n"
+        "                                'raw_deterministic_candidate': raw_deterministic_candidate}\n",
     )
     text = _replace_idempotently(
         text, converge.name,
@@ -618,6 +743,220 @@ def solve(shell, baseline, *, use_agent, max_rounds=6):
         "            calls += 1\n            proposal = propose(current, violation, root, suspicion='remaining geometry/fidelity violation')\n",
     )
     converge.write_text(text, encoding="utf-8")
+
+
+def _install_shell_geometry_fix(package: Path) -> None:
+    """Use mesh-local bounds as well as transforms when extracting semantic boxes."""
+    extract = package / "room_ops" / "export" / "extract_shell.py"
+    source = extract.read_text(encoding="utf-8")
+    old = '''def box_frame(o, prefer_long=True):
+    cols = [o.matrix_world.to_3x3().col[i] for i in range(3)]
+    L = [c.length for c in cols]
+    vert = max(range(3), key=lambda i: abs(cols[i].normalized().z))
+    horis = [i for i in range(3) if i != vert]
+    if prefer_long:
+        # walls: the long horizontal axis IS the wall direction — pick it.
+        wi, di = horis if L[horis[0]] >= L[horis[1]] else horis[::-1]
+    else:
+        # objects: keep the object's OWN local axes (local X = wi). Picking by length
+        # rotates objects whose local-Y is longer by 90° — that is the chair-orientation
+        # bug. The local frame already carries the RoomPlan rotation; don't re-derive it.
+        wi, di = horis[0], horis[1]
+    up = cols[vert].normalized()
+    if up.z < 0:
+        up = -up
+    wdir = Vector((cols[wi].x, cols[wi].y, 0.0))
+    if wdir.length < 1e-6:
+        wdir = Vector((1.0, 0.0, 0.0))
+    wdir.normalize()
+    return o.matrix_world.translation.copy(), up, wdir, up.cross(wdir), L[wi], L[di], L[vert]
+'''
+    new = '''def box_frame(o, prefer_long=True, center_on_plane=False):
+    # RoomPlan USDZ meshes may carry their measured dimensions in vertices, with an
+    # unscaled transform. Others use a unit box and encode size in transform scale.
+    # Combine both so either representation, including parent transforms, is preserved.
+    coords = [v.co for v in o.data.vertices]
+    if coords:
+        lo = [min(float(v[i]) for v in coords) for i in range(3)]
+        hi = [max(float(v[i]) for v in coords) for i in range(3)]
+        local_size = [hi[i] - lo[i] for i in range(3)]
+        local_center = Vector(tuple((lo[i] + hi[i]) / 2 for i in range(3)))
+    else:
+        local_size = [1.0, 1.0, 1.0]
+        local_center = Vector((0.0, 0.0, 0.0))
+    cols = [o.matrix_world.to_3x3().col[i] for i in range(3)]
+    L = [cols[i].length * local_size[i] for i in range(3)]
+    vert = max(range(3), key=lambda i: abs(cols[i].normalized().z))
+    horis = [i for i in range(3) if i != vert]
+    if prefer_long:
+        wi, di = horis if L[horis[0]] >= L[horis[1]] else horis[::-1]
+    else:
+        wi, di = horis[0], horis[1]
+    if center_on_plane:
+        # Wall mesh bounds can be asymmetric around their RoomPlan transform origin,
+        # including around openings. Preserve the measured transform for plan endpoints.
+        local_center[wi] = 0.0
+        local_center[di] = 0.0
+    up = cols[vert].normalized()
+    if up.z < 0:
+        up = -up
+    wdir = Vector((cols[wi].x, cols[wi].y, 0.0))
+    if wdir.length < 1e-6:
+        wdir = Vector((1.0, 0.0, 0.0))
+    wdir.normalize()
+    center = o.matrix_world @ local_center
+    return center, up, wdir, up.cross(wdir), L[wi], L[di], L[vert]
+'''
+    source = _replace_idempotently(source, extract.name, old, new)
+    old_call = '    c, up, wdir, ddir, W, D, H = box_frame(o)\n'
+    new_call = ('    center_on_plane = bool(re.match(r"Wall\\d+$", name))\n'
+                '    c, up, wdir, ddir, W, D, H = box_frame(o, center_on_plane=center_on_plane)\n')
+    source = _replace_idempotently(source, extract.name, old_call, new_call)
+    extract.write_text(source, encoding="utf-8")
+
+    export = package / "room_ops" / "export" / "export_room.py"
+    source = export.read_text(encoding="utf-8")
+    old = "    shell = extract_shell_json(usdz)\n"
+    new = ("    shell = extract_shell_json(usdz)\n"
+           "    (roomdir / \"semantic_shell.json\").write_text(\n"
+           "        json.dumps(shell, indent=2), encoding=\"utf-8\")\n")
+    source = _replace_idempotently(source, export.name, old, new)
+    export.write_text(source, encoding="utf-8")
+
+
+def _install_layout_checkpoint_policy(package: Path) -> None:
+    """Fingerprint accepted layouts and fail closed on legacy layout checkpoints."""
+    stage = package / "pipeline" / "scene_init" / "layout" / "stage.py"
+    text = stage.read_text(encoding="utf-8")
+    marker = "# room-twin: corrected layout checkpoint provenance v1"
+    if marker not in text:
+        helper = '''\n\n# room-twin: corrected layout checkpoint provenance v1
+LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v1"
+
+def _checkpoint_hash(path):
+    import hashlib
+    from pathlib import Path
+    path = Path(path)
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+def _record_layout_checkpoint(scene_data_dir, report):
+    from pathlib import Path
+    root = Path(scene_data_dir)
+    baseline_path = root / "layout_baseline.json"
+    try:
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        report["layout_checkpoint"] = {
+            "policy": LAYOUT_CHECKPOINT_POLICY,
+            "baseline_source_key": baseline["source_key"],
+            "baseline_sha256": _checkpoint_hash(baseline_path),
+            "extraction_sha256": _checkpoint_hash(root / "objects.extracted.pkl"),
+            "pre_layout_sha256": _checkpoint_hash(root / "objects.pre_layout.pkl"),
+            "accepted_objects_sha256": _checkpoint_hash(root / "objects.pkl"),
+            "accepted_shell_sha256": _checkpoint_hash(root / "layout_shell.json"),
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        report.pop("layout_checkpoint", None)
+
+def layout_checkpoint_current(scene_data_dir):
+    from pathlib import Path
+    root = Path(scene_data_dir)
+    try:
+        record = json.loads((root / "layout_report.json").read_text(encoding="utf-8"))["layout_checkpoint"]
+        baseline = json.loads((root / "layout_baseline.json").read_text(encoding="utf-8"))
+        return (record.get("policy") == LAYOUT_CHECKPOINT_POLICY
+                and record.get("baseline_source_key") == baseline.get("source_key")
+                and record.get("baseline_sha256") == _checkpoint_hash(root / "layout_baseline.json")
+                and record.get("extraction_sha256") == _checkpoint_hash(root / "objects.extracted.pkl")
+                and record.get("pre_layout_sha256") == _checkpoint_hash(root / "objects.pre_layout.pkl")
+                and record.get("accepted_objects_sha256") == _checkpoint_hash(root / "objects.pkl")
+                and record.get("accepted_shell_sha256") == _checkpoint_hash(root / "layout_shell.json"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+'''
+        text += helper
+    # Stamp only successful layout outcomes; reports from failed/rejected repairs stay untrusted.
+    text = _replace_idempotently(text, stage.name,
+        '            _publish_shell(shell, scene_data_dir, [])\n'
+        '            baseline_violations = check(baseline)\n',
+        '            _publish_shell(shell, scene_data_dir, [])\n'
+        '            _record_layout_checkpoint(scene_data_dir, summary)\n'
+        '            baseline_violations = check(baseline)\n')
+    text = _replace_idempotently(text, stage.name,
+        '        _publish_shell(repaired, scene_data_dir, changed["dropped"])\n        drawn = _visualize',
+        '        _publish_shell(repaired, scene_data_dir, changed["dropped"])\n'
+        '        if not after and not progress.get("fidelity_errors"):\n'
+        '            _record_layout_checkpoint(scene_data_dir, report)\n'
+        '        drawn = _visualize')
+    stage.write_text(text, encoding="utf-8")
+
+    ingest = package / "pipeline" / "scene_init" / "ingest" / "__init__.py"
+    text = ingest.read_text(encoding="utf-8")
+    start = text.index("def complete(context: RunContext) -> bool:")
+    end = text.index("\n\ndef run(", start)
+    replacement = '''def complete(context: RunContext) -> bool:
+    root = context.object_root / "object_init"
+    if not ((root / "object_init_summary.json").is_file()
+            and (root / "object_refs" / context.scan).is_dir()):
+        return False
+    from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current
+    from litereality_agent.pipeline.scene_init.layout.validation import inspect_layout
+    from litereality_agent.pipeline.scene_init import paths
+    from litereality_agent.pipeline.scene_init import merge_boxes
+    from unittest.mock import patch
+    with patch.dict(os.environ, context.environment, clear=True):
+        scene = paths.scene_data_dir(context.scan)
+        return (layout_checkpoint_current(scene)
+                and merge_boxes.policy_current(scene)
+                and inspect_layout(scene)["passed"])
+'''
+    if "import os" not in text.split("def complete", 1)[0]:
+        text = text[:start] + replacement.replace("    root =", "    import os\n    root =", 1) + text[end:]
+    else:
+        text = text[:start] + replacement + text[end:]
+    ingest.write_text(text, encoding="utf-8")
+
+    # A caller may start directly at seed/author/publish. Guard each prerequisite's own
+    # completion check too, since PipelineRunner may auto-reuse a complete prerequisite.
+    for relative in (
+        "pipeline/scene_init/reconstruct/__init__.py",
+        "pipeline/scene_init/seed.py",
+        "pipeline/realism_authoring/author/__init__.py",
+        "pipeline/room_qc/publish/__init__.py",
+    ):
+        path = package / relative
+        text = path.read_text(encoding="utf-8")
+        start = text.index("def complete(context: RunContext) -> bool:")
+        end = text.index("\n\ndef run(", start)
+        public_complete = text[start:end]
+        if "if not layout_checkpoint_current" in public_complete:
+            continue
+
+        # A previous installer version could leave the helper behind while a later
+        # reconstruction-cache patch rewrote the public complete() function. Remove
+        # that stale helper, then wrap the current implementation again.
+        helper_start = text.find("def _room_twin_original_complete(context: RunContext) -> bool:")
+        if helper_start >= 0:
+            helper_end = text.index("\ndef complete(context: RunContext) -> bool:", helper_start)
+            text = text[:helper_start] + text[helper_end + 1:]
+            start = text.index("def complete(context: RunContext) -> bool:")
+            end = text.index("\n\ndef run(", start)
+        original = text[start:end].replace(
+            "def complete(context: RunContext) -> bool:",
+            "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
+        wrapper = '''
+
+def complete(context: RunContext) -> bool:
+    import os
+    from unittest.mock import patch
+    from litereality_agent.pipeline.scene_init import paths
+    from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current
+    with patch.dict(os.environ, context.environment, clear=True):
+        if not layout_checkpoint_current(paths.scene_data_dir(context.scan)):
+            return False
+    return _room_twin_original_complete(context)
+'''
+        text = text[:start] + original + wrapper + text[end:]
+        path.write_text(text, encoding="utf-8")
 
 
 def _patch_reconstruction_completion(source: str) -> str:
@@ -665,6 +1004,16 @@ def _patch_reconstruction_completion(source: str) -> str:
         except (OSError, ValueError, RuntimeError, KeyError):
             return False
     return True'''
+    helper_start = source.find("def _room_twin_original_complete(context: RunContext) -> bool:")
+    if helper_start >= 0:
+        helper_end = source.index("\ndef complete(context: RunContext) -> bool:", helper_start)
+        public_end = source.index("\n\ndef run(", helper_end + 1)
+        public_complete = source[helper_end + 1:public_end]
+        if "if not layout_checkpoint_current" in public_complete:
+            guarded = replacement.replace(
+                "def complete(context: RunContext) -> bool:",
+                "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
+            return source[:helper_start] + guarded + source[helper_end:]
     return source[:start] + replacement + source[end:]
 
 

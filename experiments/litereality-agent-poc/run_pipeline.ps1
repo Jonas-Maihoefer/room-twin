@@ -27,6 +27,15 @@ if ($actualRevision -ne $expectedRevision) {
     throw "Pinned upstream revision mismatch: expected $expectedRevision, found $actualRevision"
 }
 
+# Restore and invalidate a legacy layout checkpoint before PipelineRunner can reuse it.
+# This migration is read-only for conversion/reconstruction outputs and refuses incomplete provenance.
+$scanName = Split-Path -Leaf $Scan
+$migrationScript = Join-Path $PSScriptRoot 'migrate_layout_checkpoint.py'
+& $python $migrationScript (Join-Path $outputPath $scanName) --scan $scanName --upstream-root $upstreamRoot
+if ($LASTEXITCODE -ne 0) {
+    throw "Layout checkpoint migration failed; pipeline resume was blocked."
+}
+
 # Fail before invoking agents or model APIs when the Blender engine is unavailable.
 # Use an empty CLI config path because this sandbox cannot read the user's Docker config;
 # no registry credentials are needed to render from the already installed local image.
