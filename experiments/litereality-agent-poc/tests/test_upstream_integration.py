@@ -1016,6 +1016,14 @@ def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp
     (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
     (procedural / "object.py").write_text("# built", encoding="utf-8")
     (procedural / "object.md").write_text("built", encoding="utf-8")
+    previews = procedural / "previews"
+    previews.mkdir()
+    (previews / "front.png").write_bytes(b"front")
+    (previews / "closed.png").write_bytes(b"closed")
+    reference = tmp_path / "reference.png"
+    reference.write_bytes(b"reference")
+    from litereality_agent.models.object_generation.room_twin_checkpoint import publish_checkpoint
+    publish_checkpoint(procedural, reference)
     with __import__("unittest.mock", fromlist=["patch"]).patch.dict(os.environ, context.environment, clear=True):
         helper.set_scan(context.scan)
         routing = helper.work_root() / "routing" / "routing_manifest.json"
@@ -1060,8 +1068,25 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
     (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
     (procedural / "object.py").write_text("# built", encoding="utf-8")
     (procedural / "object.md").write_text("built", encoding="utf-8")
+    previews = procedural / "previews"
+    previews.mkdir()
+    (previews / "front.png").write_bytes(b"front")
+    (previews / "closed.png").write_bytes(b"closed")
+    procedural_reference = tmp_path / "procedural-reference.png"
+    procedural_reference.write_bytes(b"reference")
+    from litereality_agent.models.object_generation.room_twin_checkpoint import publish_checkpoint
+    publish_checkpoint(procedural, procedural_reference)
     assert upstream.stage.complete(context) is False  # required opening is missing
-    (recon / "Door0.glb").write_bytes(_valid_glb())
+    opening = recon / "Door0"
+    opening.mkdir()
+    (opening / "Door0.glb").write_bytes(_valid_glb())
+    (opening / "object.py").write_text("# built", encoding="utf-8")
+    (opening / "object.md").write_text("built", encoding="utf-8")
+    opening_previews = opening / "previews"
+    opening_previews.mkdir()
+    (opening_previews / "front.png").write_bytes(b"front")
+    (opening_previews / "closed.png").write_bytes(b"closed")
+    publish_checkpoint(opening, opening_refs / "reference_1024.png")
     assert upstream.stage.complete(context) is False  # required TRELLIS asset is still missing
 
     chair_glb = recon / "ChairCluster0.glb"
@@ -1073,23 +1098,17 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
     assert upstream.stage.complete(context) is True
 
     (procedural / "Cabinet0.glb").unlink()
-    (procedural / "object.py").unlink()
-    (procedural / "object.md").unlink()
-    procedural.rmdir()
     assert upstream.stage.complete(context) is False  # the required procedural object is missing
-    procedural.mkdir()
     (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
-    (procedural / "object.py").write_text("# built", encoding="utf-8")
-    (procedural / "object.md").write_text("built", encoding="utf-8")
     assert upstream.stage.complete(context) is True
 
     (procedural / "object.md").unlink()
     assert upstream.stage.complete(context) is False  # procedural builder's own completion sentinel
     (procedural / "object.md").write_text("built", encoding="utf-8")
     assert upstream.stage.complete(context) is True
-    (recon / "Door0.glb").unlink()
+    (opening / "Door0.glb").unlink()
     assert upstream.stage.complete(context) is False
-    (recon / "Door0.glb").write_bytes(_valid_glb())
+    (opening / "Door0.glb").write_bytes(_valid_glb())
     assert upstream.stage.complete(context) is True
 
     chair_glb.write_bytes(b"corrupt")
@@ -2107,6 +2126,34 @@ def test_interrupted_procedural_job_is_prompted_to_finish_saved_work(upstream):
     assert 'if await asyncio.to_thread(verify, job):' in source
     assert 'physics = await asyncio.to_thread(physics_report, job)' in source
     assert 'comp = await asyncio.to_thread(completeness_report, job)' in source
+
+
+def test_legacy_procedural_reuse_revalidates_all_gates(upstream, tmp_path, monkeypatch):
+    import asyncio
+    from litereality_agent.models.object_generation import generate
+    from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
+    from litereality_agent.pipeline.scene_init.flow import _asset_is_built
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    reference = tmp_path / "reference.png"
+    for path in (root / "asset.glb", root / "object.py", root / "object.md",
+                 previews / "front.png", previews / "closed.png", reference):
+        path.write_bytes(b"fixture")
+    job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "fixture")
+    calls = []
+    monkeypatch.setattr(generate, "verify_reasons", lambda _job: [])
+    monkeypatch.setattr(generate, "physics_report", lambda _job: calls.append("physics") or {"pass": True})
+    monkeypatch.setattr(generate, "completeness_report", lambda _job: calls.append("visual") or {"pass": True})
+    assert not _asset_is_built(tmp_path, "asset")
+    asyncio.run(generate.process(job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True)))
+    assert calls == ["physics", "visual"]
+    assert checkpoint_current(root)
+    assert _asset_is_built(tmp_path, "asset")
+    calls.clear()
+    asyncio.run(generate.process(job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True)))
+    assert calls == []
 
 
 def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):

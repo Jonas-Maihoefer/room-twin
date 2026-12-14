@@ -1182,6 +1182,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     _install_procedural_validation_fail_closed(package)
     _install_procedural_box_axes(package)
     _install_procedural_resume_progress(package)
+    _install_procedural_checkpoint(package)
     _install_sim_validation_checkpoints(package)
     _install_authoring_prompt_efficiency(package)
     _install_resume_author_profile(package)
@@ -2257,6 +2258,63 @@ def _probe_job(job: Job) -> dict:
         '        "extents": [max(p["aabb"][1][i] for p in parts) - min(p["aabb"][0][i] for p in parts)\n'
         '                    for i in range(3)] if parts else None,')
     probe.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_checkpoint(package: Path) -> None:
+    """Require a fingerprinted physics and visual verdict before reusing a build."""
+    source = HERE / "procedural_checkpoint.py"
+    if not source.is_file():
+        source = Path(__file__).resolve().parent / "procedural_checkpoint.py"
+    destination = package / "models" / "object_generation" / "room_twin_checkpoint.py"
+    destination.write_bytes(source.read_bytes())
+    generator = destination.parent / "generate.py"
+    text = generator.read_text(encoding="utf-8")
+    marker = "# room-twin: validated procedural checkpoint"
+    if marker not in text:
+        old = '''        if args.skip_existing and not reasons:
+            job.status = "skipped"
+            drop_build_recipe(job.glb.parent)  # clean recipes left by earlier runs too
+            print(f"[skip] {job.scan}/{job.name} ({job.category}) — already built", flush=True)
+            return'''
+        new = '''        if args.skip_existing and not reasons:
+            from litereality_agent.models.object_generation.room_twin_checkpoint import (
+                checkpoint_current, publish_checkpoint,
+            )
+            # room-twin: validated procedural checkpoint
+            if not checkpoint_current(job.glb.parent):
+                physics = await asyncio.to_thread(physics_report, job)
+                completeness = (await asyncio.to_thread(completeness_report, job)
+                                if physics.get("pass") is True else {"pass": False})
+                if physics.get("pass") is True and completeness.get("pass") is True:
+                    publish_checkpoint(job.glb.parent, job.image)
+                else:
+                    reasons.append("saved physics or visual completeness could not be verified")
+            if not reasons:
+                job.status = "skipped"
+                drop_build_recipe(job.glb.parent)
+                print(f"[skip] {job.scan}/{job.name} ({job.category}) — validated build", flush=True)
+                return'''
+        text = _replace_once(text, generator.name, old, new)
+        old_pass = '''                if comp.get("pass", False):
+                    job.status = "ok"
+                    drop_build_recipe(job.glb.parent)'''
+        new_pass = '''                if comp.get("pass", False):
+                    from litereality_agent.models.object_generation.room_twin_checkpoint import publish_checkpoint
+                    publish_checkpoint(job.glb.parent, job.image)
+                    job.status = "ok"
+                    drop_build_recipe(job.glb.parent)'''
+        text = _replace_once(text, generator.name, old_pass, new_pass)
+        generator.write_text(text, encoding="utf-8")
+    flow = package / "pipeline" / "scene_init" / "flow.py"
+    text = flow.read_text(encoding="utf-8")
+    text = _replace_idempotently(text, flow.name,
+        '    if (recon / f"{name}.glb").is_file():\n        return True',
+        '    if (recon / f"{name}.glb").is_file() and (recon / f"{name}.trellis.json").is_file():\n        return True')
+    old = '''    return any(d.glob("*.glb")) and (d / "object.py").is_file() and (d / "object.md").is_file()'''
+    new = '''    from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
+    return checkpoint_current(d)'''
+    text = _replace_idempotently(text, flow.name, old, new)
+    flow.write_text(text, encoding="utf-8")
 
 
 def _install_procedural_resume_progress(package: Path) -> None:
