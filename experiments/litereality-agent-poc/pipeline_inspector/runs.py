@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from .artifacts import Inspector, SKIP_DIRS, _json
+
+
+class RunCatalog:
+    """Discover completed, failed, incomplete, and running scan outputs under a chosen root."""
+
+    def __init__(self, runs_root: str | os.PathLike[str]):
+        self.root = Path(runs_root).expanduser().resolve(strict=True)
+        if not self.root.is_dir():
+            raise ValueError("runs root must be a directory")
+        self._inspectors: dict[str, Inspector] = {}
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    def refresh(self) -> list[dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for base, dirs, names in os.walk(self.root, followlinks=False):
+            path = Path(base)
+            depth = len(path.relative_to(self.root).parts)
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (path / d).is_symlink()]
+            # Keep discovery bounded even if a run contains a deeply nested dataset.
+            if depth >= 7:
+                dirs[:] = []
+            if ".litereality" not in dirs and ".litereality" not in names and not ({"scene_init", "realism_authoring"} & set(dirs)):
+                continue
+            if path.name == ".litereality":
+                continue
+            if ".litereality" in dirs or ".litereality" in names:
+                candidate = path
+            else:
+                candidate = path
+            rel = candidate.relative_to(self.root).as_posix() or "."
+            rid = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:16]
+            status_path = candidate / ".litereality" / "pipeline.json"
+            status = _json(status_path)
+            stages = status.get("stages", {}) if isinstance(status, dict) else {}
+            stages = stages if isinstance(stages, dict) else {}
+            values = [str(v.get("status", "")).lower() for v in stages.values() if isinstance(v, dict)]
+            terminal = str(status.get("status", "")).lower() if isinstance(status, dict) else ""
+            if terminal in {"failed", "error"} or "failed" in values:
+                outcome = "failed"
+            elif terminal in {"completed", "complete", "succeeded", "success"} or len(values) >= 5 and all(v in {"completed", "complete", "succeeded", "success"} for v in values):
+                outcome = "completed"
+            elif "running" in values or "in_progress" in values:
+                outcome = "running"
+            else:
+                outcome = "incomplete"
+            markers = [candidate / ".litereality" / "pipeline.json", candidate / "scene_init", candidate / "realism_authoring"]
+            changed = 0
+            for marker in markers:
+                try: changed = max(changed, marker.stat().st_mtime_ns)
+                except OSError: pass
+            scan = status.get("scan") if isinstance(status, dict) else None
+            label_parts = [] if rel == "." else rel.split("/")
+            label = " / ".join(label_parts) if label_parts else str(scan or candidate.name)
+            if isinstance(scan, str) and scan and scan != candidate.name:
+                label = f"{label} · {scan}"
+            try:
+                inspector = Inspector(candidate)
+            except (OSError, ValueError):
+                continue
+            found[rid] = {"id": rid, "label": label, "path": rel, "scan": scan or candidate.name, "outcome": outcome, "lastModified": changed, "stageCount": len(values)}
+            self._inspectors[rid] = inspector
+        self._entries = found
+        # Retain only live candidate mappings, avoiding stale file access after a run is removed.
+        self._inspectors = {k: v for k, v in self._inspectors.items() if k in found}
+        return sorted(found.values(), key=lambda x: (x["lastModified"], x["label"].lower()), reverse=True)
+
+    def inspector(self, rid: str | None) -> tuple[Inspector, dict[str, Any]] | None:
+        if not self._entries:
+            self.refresh()
+        if rid is None:
+            listing = self.refresh()
+            rid = listing[0]["id"] if listing else None
+        if rid not in self._entries or rid not in self._inspectors:
+            return None
+        return self._inspectors[rid], self._entries[rid]
