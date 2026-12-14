@@ -12,12 +12,14 @@ from pathlib import Path
 IMAGE = "room-twin/litereality-exec:blender-4.2.3"
 
 
-def container_path(value: str, run_root: Path, upstream_root: Path) -> str:
+def container_path(value: str, run_root: Path, upstream_root: Path, scan_root: Path | None = None) -> str:
     candidate = Path(value)
     if not candidate.is_absolute():
         return value
     resolved = candidate.resolve(strict=False)
-    for root, target in ((run_root, "/run"), (upstream_root, "/upstream")):
+    for root, target in ((run_root, "/run"), (upstream_root, "/upstream"), (scan_root, "/capture")):
+        if root is None:
+            continue
         try:
             relative = resolved.relative_to(root)
         except ValueError:
@@ -42,11 +44,15 @@ def build_command(
     run_root = run_root.resolve()
     upstream_root = upstream_root.resolve()
     cwd = cwd.resolve()
+    scan_value = (env or {}).get("LR_BLENDER_SCAN_ROOT")
+    scan_root = Path(scan_value).resolve(strict=True) if scan_value else None
+    if scan_root is not None and not scan_root.is_dir():
+        raise ValueError(f"Blender scan root is not a directory: {scan_root}")
     try:
-        workdir = container_path(str(cwd), run_root, upstream_root)
+        workdir = container_path(str(cwd), run_root, upstream_root, scan_root)
     except SystemExit:
         workdir = "/run"
-    args = [container_path(arg, run_root, upstream_root) if Path(arg).is_absolute() else arg for arg in argv]
+    args = [container_path(arg, run_root, upstream_root, scan_root) if Path(arg).is_absolute() else arg for arg in argv]
     temp_dirs = set()
     temp_root = Path(tempfile.gettempdir()).resolve()
     for value in [str(cwd), *[arg for arg in argv if Path(arg).is_absolute()]]:
@@ -64,6 +70,8 @@ def build_command(
         "--mount", f"type=bind,source={run_root},target=/run",
         "--mount", f"type=bind,source={upstream_root},target=/upstream,readonly",
     ]
+    if scan_root is not None:
+        command.extend(("--mount", f"type=bind,source={scan_root},target=/capture,readonly"))
     # Only the visual render helper needs these host paths inside Blender. Keep the
     # container environment closed by default, and translate each approved path through
     # the same run/upstream mount allowlist as command arguments.
@@ -76,7 +84,7 @@ def build_command(
                 except ValueError:
                     value = "4"
             else:
-                value = container_path(value, run_root, upstream_root)
+                value = container_path(value, run_root, upstream_root, scan_root)
             command.extend(("--env", f"{key}={value}"))
     # The strict render-vs-capture driver is separate from the author preview worker.
     # Lower only its EEVEE sample quality; all validation thresholds and view coverage stay fixed.

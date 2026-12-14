@@ -943,19 +943,13 @@ def layout_checkpoint_current(scene_data_dir):
         return False
     from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current
     from litereality_agent.pipeline.scene_init.layout.validation import inspect_layout
-    from litereality_agent.pipeline.scene_init import paths
-    from litereality_agent.pipeline.scene_init import merge_boxes
-    from unittest.mock import patch
-    with patch.dict(os.environ, context.environment, clear=True):
-        scene = paths.scene_data_dir(context.scan)
-        return (layout_checkpoint_current(scene)
-                and merge_boxes.policy_current(scene)
-                and inspect_layout(scene)["passed"])
+    from litereality_agent.pipeline.scene_init.ingest import merge_boxes
+    scene = root / "input" / "scene_data" / context.scan
+    return (layout_checkpoint_current(scene)
+            and merge_boxes.policy_current(scene)
+            and inspect_layout(scene)["passed"])
 '''
-    if "import os" not in text.split("def complete", 1)[0]:
-        text = text[:start] + replacement.replace("    root =", "    import os\n    root =", 1) + text[end:]
-    else:
-        text = text[:start] + replacement + text[end:]
+    text = text[:start] + replacement + text[end:]
     ingest.write_text(text, encoding="utf-8")
 
     # A caller may start directly at seed/author/publish. Guard each prerequisite's own
@@ -972,6 +966,20 @@ def layout_checkpoint_current(scene_data_dir):
         end = text.index("\n\ndef run(", start)
         public_complete = text[start:end]
         if "if not layout_checkpoint_current" in public_complete:
+            migrated = public_complete.replace(
+                '    import os\n    from unittest.mock import patch\n'
+                '    from litereality_agent.pipeline.scene_init import paths\n'
+                '    from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current\n'
+                '    with patch.dict(os.environ, context.environment, clear=True):\n'
+                '        if not layout_checkpoint_current(paths.scene_data_dir(context.scan)):\n'
+                '            return False\n',
+                '    from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current\n'
+                '    scene = context.object_root / "object_init" / "input" / "scene_data" / context.scan\n'
+                '    if not layout_checkpoint_current(scene):\n'
+                '        return False\n',
+            )
+            if migrated != public_complete:
+                path.write_text(text[:start] + migrated + text[end:], encoding="utf-8")
             continue
 
         # A previous installer version could leave the helper behind while a later
@@ -989,13 +997,10 @@ def layout_checkpoint_current(scene_data_dir):
         wrapper = '''
 
 def complete(context: RunContext) -> bool:
-    import os
-    from unittest.mock import patch
-    from litereality_agent.pipeline.scene_init import paths
     from litereality_agent.pipeline.scene_init.layout.stage import layout_checkpoint_current
-    with patch.dict(os.environ, context.environment, clear=True):
-        if not layout_checkpoint_current(paths.scene_data_dir(context.scan)):
-            return False
+    scene = context.object_root / "object_init" / "input" / "scene_data" / context.scan
+    if not layout_checkpoint_current(scene):
+        return False
     return _room_twin_original_complete(context)
 '''
         text = text[:start] + original + wrapper + text[end:]

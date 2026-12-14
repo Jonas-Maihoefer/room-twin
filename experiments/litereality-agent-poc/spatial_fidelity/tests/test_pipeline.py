@@ -39,6 +39,47 @@ def test_pipeline_recipe_adapter_reads_literal_shell_without_executing_code(tmp_
     assert not (tmp_path / "SHOULD_NOT_EXIST").exists()
 
 
+def test_usdz_only_baseline_reads_composed_geometry_and_opening_parent(tmp_path):
+    from zipfile import ZipFile, ZipInfo
+
+    from pxr import Gf, Usd, UsdGeom
+
+    capture = tmp_path / "scan"
+    capture.mkdir()
+    stage = Usd.Stage.CreateInMemory()
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/room").GetPrim())
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1)
+    group_path = "/room/Parametric_grp/Arch_grp/Wall_0_grp"
+    group = UsdGeom.Xform.Define(stage, group_path)
+    group.AddTranslateOp().Set(Gf.Vec3d(2, 0, 0))
+    for name, center, size in (("Wall0", (0, 1.5, 0), (4, 3, 0.02)),
+                               ("Door0", (0.5, 1, 0), (0.8, 2, 0.01))):
+        cube = UsdGeom.Cube.Define(stage, group_path + "/" + name)
+        cube.CreateSizeAttr(1)
+        cube.AddTranslateOp().Set(Gf.Vec3d(*center))
+        cube.AddScaleOp().Set(Gf.Vec3f(*size))
+    floor = UsdGeom.Mesh.Define(stage, "/room/Parametric_grp/Floor_grp/Floor0")
+    floor.CreatePointsAttr([(-1, 0, -2), (4, 0, -2), (4, 0, 1), (-1, 0, 1)])
+    floor.CreateFaceVertexCountsAttr([4])
+    floor.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+    entry = ZipInfo("parametric.usda")
+    # USDZ members are uncompressed and payloads start at 64-byte boundaries.
+    padding = 64 - (30 + len(entry.filename) + 4)
+    entry.extra = b"\xfe\xca" + padding.to_bytes(2, "little") + bytes(padding)
+    with ZipFile(capture / "room.usdz", "w") as archive:
+        archive.writestr(entry, stage.GetRootLayer().ExportToString())
+
+    baseline, _ = ensure_baseline(capture, tmp_path / "state")
+    geometry = baseline["geometry"]
+    assert set(baseline["source_fingerprints"]) == {"room.usdz"}
+    assert geometry["walls"]["Wall0"]["dimensions"] == pytest.approx([4, 0.02, 3])
+    assert geometry["openings"]["Door0"]["position"] == pytest.approx([2.5, 0, 1])
+    assert geometry["openings"]["Door0"]["parent_wall"] == "Wall0"
+    assert geometry["openings"]["Door0"]["sill"] == pytest.approx(0)
+    assert geometry["floor_bounds_xy"] == [-1, 4, -1, 2]
+
+
 def test_rgbd_source_frame_fingerprints_are_part_of_the_immutable_baseline(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

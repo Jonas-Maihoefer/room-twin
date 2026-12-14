@@ -48,18 +48,19 @@ def ensure_baseline(capture_dir: Path, state_dir: Path, evidence_dir: Path | Non
     """Create the source baseline once; refuse changed sources or mapping inputs."""
     room_path = capture_dir / "room.json"
     metadata_path = capture_dir / "metadata.json"
-    if not room_path.is_file():
-        raise RuntimeError(f"Spatial fidelity requires the original RoomPlan room.json: {room_path}")
-    identity = json.loads(IDENTITY_MAP.read_text(encoding="utf-8"))
-    attachments = json.loads(ATTACHMENTS.read_text(encoding="utf-8"))
+    usdz_path = next((path for path in (capture_dir / "room.usdz", capture_dir / "roomplan" / "room.usdz")
+                      if path.is_file()), None)
+    if not room_path.is_file() and usdz_path is None:
+        raise RuntimeError(f"Spatial fidelity requires the original RoomPlan room.json or room.usdz: {capture_dir}")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
-    source_files = [room_path, IDENTITY_MAP, ATTACHMENTS]
+    source_files = [room_path, IDENTITY_MAP, ATTACHMENTS] if room_path.is_file() else []
     if metadata_path.is_file():
         source_files.append(metadata_path)
-    for name in ("room.usdz", "mesh.obj"):
-        candidate = capture_dir / name
-        if candidate.is_file():
-            source_files.append(candidate)
+    if usdz_path is not None:
+        source_files.append(usdz_path)
+    mesh_path = capture_dir / "mesh.obj"
+    if mesh_path.is_file():
+        source_files.append(mesh_path)
     fingerprints = {p.name: "sha256:" + sha256(p) for p in source_files}
     if evidence_dir is not None:
         frames = sorted(evidence_dir.glob("frame_*.jpg"))
@@ -75,14 +76,22 @@ def ensure_baseline(capture_dir: Path, state_dir: Path, evidence_dir: Path | Non
         if missing:
             raise RuntimeError(f"RGB-D source evidence is incomplete; missing {len(missing)} frame artifacts, first: {missing[0]}")
         fingerprints.update({f"rgbd/{p.name}": "sha256:" + sha256(p) for p in evidence_files})
-    snapshot = from_roomplan(
-        json.loads(room_path.read_text(encoding="utf-8")),
-        source_id=metadata.get("scanID", capture_dir.name), metadata=metadata,
-        identity_map=identity, attachments=attachments, source_fingerprints=fingerprints,
-    )
+    source_id = metadata.get("scanID", capture_dir.name)
+    if room_path.is_file():
+        snapshot = from_roomplan(
+            json.loads(room_path.read_text(encoding="utf-8")), source_id=source_id, metadata=metadata,
+            identity_map=json.loads(IDENTITY_MAP.read_text(encoding="utf-8")),
+            attachments=json.loads(ATTACHMENTS.read_text(encoding="utf-8")), source_fingerprints=fingerprints,
+        )
+        method = "original RoomPlan JSON with explicit UUID mapping"
+    else:
+        from .usdz_source import read_roomplan_usdz
+
+        snapshot = read_roomplan_usdz(usdz_path, source_id=source_id, fingerprints=fingerprints)
+        method = "original RoomPlan USDZ parametric prims and composed transforms"
     baseline_path = state_dir / BASELINE_NAME
     fp = save_baseline(baseline_path, snapshot, provenance={
-        "method": "original RoomPlan JSON with explicit UUID mapping",
+        "method": method,
         "source_files": {p.name: str(p.resolve()) for p in source_files},
         "upstream_revision": PIN,
         "validator": VALIDATOR,
@@ -92,8 +101,8 @@ def ensure_baseline(capture_dir: Path, state_dir: Path, evidence_dir: Path | Non
 
 def _candidate_path(scene_dir: Path, stage: str) -> Path:
     if stage in {"ingest", "reconstruct"}:
-        from litereality_agent.pipeline.scene_init import paths
-        return Path(paths.scene_data_dir(scene_dir.name)) / "layout_shell.json"
+        return (scene_dir / "scene_init" / "obj_stage" / "object_init" / "input"
+                / "scene_data" / scene_dir.name / "layout_shell.json")
     if stage == "seed":
         return scene_dir / "scene_init" / "scene_stage" / "room_init" / "room" / "Room.py"
     if stage in {"author", "publish"}:
@@ -104,6 +113,31 @@ def _candidate_path(scene_dir: Path, stage: str) -> Path:
 def _compiled_paths(scene_dir: Path, stage: str) -> tuple[Path, Path]:
     base = scene_dir / "scene_init" / "scene_stage" / "room_init" if stage == "seed" else scene_dir / "realism_authoring"
     return base / "room_preview" / "room_layout.json", base / "room_preview" / "manifest.json"
+
+
+def _assemble_layout_candidate(context: Any, overlay: Path, shell: dict) -> tuple[dict, list[Path]]:
+    """Measure the same architecture and object overlay that the seed exporter consumes."""
+    if "walls" in shell and "openings" in shell:
+        return shell, []
+    from litereality_agent.room_ops.export import export_room
+
+    scan = context.scan
+    source = export_room.config.resolve_usdz(scan)
+    copied = export_room.config.object_init_dir(scan) / "input" / "usdz_files" / f"{scan}.usdz"
+    if copied.is_file() and copied != source:
+        if sha256(copied) != sha256(source):
+            raise RuntimeError("The pipeline's RoomPlan USDZ copy differs from the seed export source")
+        source = copied
+    shell = export_room.extract_shell_json(source)
+    refs = export_room.config.object_init_dir(scan) / "object_refs" / scan
+    markers = sorted(refs.glob("*/members.json"))
+    export_room._apply_shell_merges(shell, scan)
+    export_room._apply_layout(shell, scan)
+    # Per-member measurements belong to the overlay even when the seed carries a union.
+    for object_id, record in json.loads(overlay.read_text(encoding="utf-8"))["objects"].items():
+        if object_id in shell["objects"] and record.get("merged_members"):
+            shell["objects"][object_id]["merged_members"] = record["merged_members"]
+    return shell, [source, *markers]
 
 
 def _compiled_evidence(path: Path, blend_path: Path, layout_path: Path, manifest_path: Path) -> dict:
@@ -137,11 +171,16 @@ def validate_checkpoint(context: Any, stage: str, *, write_report: bool = True) 
     with patch.dict(os.environ, context.environment, clear=True):
         scene_dir = Path(context.scene_dir)
         candidate_path = _candidate_path(scene_dir, stage)
-    if not candidate_path.is_file():
-        raise RuntimeError(f"Spatial fidelity evidence for {stage} is missing: {candidate_path}")
-    shell = _literal_shell(candidate_path) if candidate_path.suffix == ".py" else json.loads(candidate_path.read_text(encoding="utf-8"))
+        if not candidate_path.is_file():
+            raise RuntimeError(f"Spatial fidelity evidence for {stage} is missing: {candidate_path}")
+        shell = _literal_shell(candidate_path) if candidate_path.suffix == ".py" else json.loads(candidate_path.read_text(encoding="utf-8"))
+        extra_evidence = []
+        if stage in {"ingest", "reconstruct"}:
+            shell, extra_evidence = _assemble_layout_candidate(context, candidate_path, shell)
     candidate = from_shell(shell)
-    candidate["source_fingerprints"] = {candidate_path.name: "sha256:" + sha256(candidate_path)}
+    candidate["source_fingerprints"] = {path.relative_to(scene_dir).as_posix() if path.is_relative_to(scene_dir)
+                                         else str(path): "sha256:" + sha256(path)
+                                         for path in [candidate_path, *extra_evidence]}
     policy = Policy.upstream() if stage in {"ingest", "reconstruct"} else Policy.strict()
     result = compare(baseline, candidate, policy, checkpoint=stage + "-recipe")
     output_paths = [candidate_path]
@@ -214,6 +253,9 @@ def validate_checkpoint(context: Any, stage: str, *, write_report: bool = True) 
             if manifest_path.is_file():
                 output_paths.append(manifest_path)
     output_fingerprints = {path.name: "sha256:" + sha256(path) for path in output_paths}
+    for path in extra_evidence:
+        key = path.relative_to(scene_dir).as_posix() if path.is_relative_to(scene_dir) else str(path)
+        output_fingerprints[key] = "sha256:" + sha256(path)
     record = {
         "schema": "room-twin-spatial-attestation/1",
         "stage": stage,

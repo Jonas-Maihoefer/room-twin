@@ -14,6 +14,8 @@ param(
 
     [switch]$IngestOnly,
 
+    [switch]$Polish,
+
     [string]$ImageBudgetLedger
 )
 
@@ -64,6 +66,7 @@ $env:PYTHONPATH = if ($env:PYTHONPATH) { "$spatialRoot;$env:PYTHONPATH" } else {
 $env:BLENDER_PATH = $blenderProxy
 $env:LR_BLENDER_RUN_ROOT = $runRoot
 $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
+$env:LR_BLENDER_SCAN_ROOT = $env:LR_SPATIAL_EVIDENCE_DIR
 $env:LR_REQUEST_RECORDS = Join-Path $runRoot 'request_records.jsonl'
 $env:LR_DINO_USAGE_LOG = Join-Path $runRoot 'dino_usage.jsonl'
 $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv
@@ -75,10 +78,13 @@ $env:LR_RUN_ID = Split-Path -Leaf $runRoot
 if ($ImageBudgetLedger) { $env:LR_IMAGE_BUDGET_LEDGER = $ImageBudgetLedger }
 if ($IngestOnly -and $ContinueAfterSeedApproval) { throw 'Select only one stage boundary.' }
 
-$authoringRoot = Join-Path $outputPath 'input\realism_authoring'
+$scenePath = Join-Path $outputPath $scanName
+$authoringRoot = Join-Path $scenePath 'realism_authoring'
 $acceptancePath = Join-Path $authoringRoot 'room_preview\author_acceptance.json'
 $resumeSummaryPath = Join-Path $authoringRoot 'room\author_resume_summary.md'
-if (Test-Path -LiteralPath $acceptancePath) {
+$authorProfile = 'open'
+if ($ContinueAfterSeedApproval -and (Test-Path -LiteralPath $acceptancePath)) {
+    $authorProfile = 'resume'
     try {
         $acceptance = Get-Content -LiteralPath $acceptancePath -Raw | ConvertFrom-Json
         $review = $null
@@ -146,19 +152,13 @@ if (Test-Path -LiteralPath $acceptancePath) {
             $summary.Add('- Unavailable because the linked review cannot be read.')
         }
         $summary.Add('')
-        if (@($reviewIssues | Where-Object { $_.id -in @('Chair0', 'Chair1') }).Count -gt 0) {
-            $summary.Add('## Object-label evidence')
-            $summary.Add('')
-            $summary.Add('The saved Chair0 and Chair1 crop sheets depict small wooden stools/tables, including the supports for the kitchen appliances, not conventional chairs. Preserve both manifest identities and model their observed stool geometry and positions; do not remove them based on the generic “no chairs visible” wording.')
-            $summary.Add('')
-        }
         if ($reviewUnavailable) {
             $summary.Add('The saved visual review is unavailable. Do not make a room or asset edit from prior summary text. Preserve Room.py and all assets; wait until the acceptance artifact is readable before making a visual repair.')
         }
         else {
             $summary.Add('Resolve only evidence-supported findings above. Keep strict geometry, support and physics checks. Compile each edit, save before a preview, and use existing captures only for unresolved details.')
         }
-        $summary.Add('Author previews and strict acceptance use an 8x resolution divisor (240x180); acceptance retains all six views, fast EEVEE comparisons use 4 samples with ray tracing and shadows disabled, and validation thresholds are unchanged.')
+        $summary.Add("Author previews and strict acceptance use a $($AuthorRenderResolutionDiv)x resolution divisor. Acceptance retains all six views, fast EEVEE comparisons use 4 samples with ray tracing and shadows disabled, and validation thresholds are unchanged.")
         $temporarySummaryPath = "$resumeSummaryPath.tmp"
         Set-Content -LiteralPath $temporarySummaryPath -Value $summary -Encoding utf8
         Move-Item -LiteralPath $temporarySummaryPath -Destination $resumeSummaryPath -Force
@@ -177,7 +177,8 @@ try {
         & $python -m litereality_agent.cli run $Scan --use-dino --strict --through ingest --output-root $outputPath
     }
     elseif ($ContinueAfterSeedApproval) {
-        & $python -m litereality_agent.cli run $Scan --from author --through publish --strict --author-provider deepagents --author-profile resume --output-root $outputPath
+        $polishArgs = if ($Polish) { @('--polish', '--quality-pass') } else { @() }
+        & $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
     }
     else {
         & $python -m litereality_agent.cli run $Scan --use-dino --strict --through seed --output-root $outputPath

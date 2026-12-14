@@ -2059,7 +2059,26 @@ def test_resume_summary_reads_visual_review_object_ids():
     source = script.read_text(encoding="utf-8")
 
     assert "$_.object_id" in source
-    assert "Where-Object { $_.id -in @('Chair0', 'Chair1') }" in source
+    assert '$scenePath = Join-Path $outputPath $scanName' in source
+    assert 'run $scenePath --from author --through publish' in source
+    assert "$authorProfile = 'open'" in source
+    assert "$authorProfile = 'resume'" in source
+    assert "Chair0" not in source
+
+
+def test_ingest_checkpoint_uses_context_paths_before_any_stage_runs(upstream, tmp_path, monkeypatch):
+    from litereality_agent.pipeline.scene_init import ingest
+    from litereality_agent.pipeline.scene_init.ingest import merge_boxes
+    from litereality_agent.pipeline.scene_init.layout import stage, validation
+
+    root = tmp_path / "object_init"
+    (root / "object_refs" / "scan").mkdir(parents=True)
+    (root / "object_init_summary.json").write_text("{}", encoding="utf-8")
+    scene = root / "input" / "scene_data" / "scan"
+    monkeypatch.setattr(stage, "layout_checkpoint_current", lambda path: path == scene)
+    monkeypatch.setattr(merge_boxes, "policy_current", lambda path: path == scene)
+    monkeypatch.setattr(validation, "inspect_layout", lambda path: {"passed": path == scene})
+    assert ingest.complete(SimpleNamespace(scan="scan", object_root=tmp_path))
 
 
 def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):

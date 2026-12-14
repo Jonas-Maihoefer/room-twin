@@ -295,8 +295,11 @@ def from_shell(shell: dict) -> dict:
             thickness=float(w["thickness"]) if w.get("thickness") is not None else None
             if thickness is not None and thickness < 0: raise ValueError("wall thickness cannot be negative")
             wall={"id":wid,"start":start,"end":end,"thickness":thickness,"geometry_quality":"oriented_local"}
-            if w.get("height") is not None:
-                height=float(w["height"])
+            height = w.get("height")
+            if height is None and shell.get("floor_z") is not None and shell.get("ceiling_z") is not None:
+                height = float(shell["ceiling_z"]) - float(shell["floor_z"])
+            if height is not None:
+                height=float(height)
                 if height<=0: raise ValueError("wall height must be positive")
                 wall["height"]=height
             snap["walls"][wid]=wall

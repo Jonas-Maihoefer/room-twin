@@ -43,6 +43,20 @@ def test_blender_proxy_rejects_paths_outside_approved_mounts(tmp_path: Path):
         raise AssertionError("outside paths must never be mounted or passed through")
 
 
+def test_blender_proxy_mounts_only_the_named_capture_readonly(tmp_path: Path):
+    run = tmp_path / "run"
+    upstream = tmp_path / "upstream"
+    capture = tmp_path / "capture"
+    for folder in (run, upstream, capture):
+        folder.mkdir()
+    command = proxy.build_command(
+        ["--", str(capture / "room.usdz")], run, run, upstream, {"LR_BLENDER_SCAN_ROOT": str(capture)}
+    )
+    assert f"type=bind,source={capture.resolve()},target=/capture,readonly" in command
+    assert command[-2:] == ["--", "/capture/room.usdz"]
+    assert f"type=bind,source={capture.parent.resolve()},target=/capture,readonly" not in command
+
+
 def test_blender_proxy_mounts_only_a_private_temp_subdirectory():
     with tempfile.TemporaryDirectory(prefix="tmp-proxy-") as directory:
         temp_dir = Path(directory)
