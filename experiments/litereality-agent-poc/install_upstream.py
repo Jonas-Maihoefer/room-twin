@@ -1181,6 +1181,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     _install_procedural_preview_framing(package)
     _install_procedural_validation_fail_closed(package)
     _install_procedural_box_axes(package)
+    _install_procedural_resume_progress(package)
     _install_sim_validation_checkpoints(package)
     _install_authoring_prompt_efficiency(package)
     _install_resume_author_profile(package)
@@ -2256,6 +2257,31 @@ def _probe_job(job: Job) -> dict:
         '        "extents": [max(p["aabb"][1][i] for p in parts) - min(p["aabb"][0][i] for p in parts)\n'
         '                    for i in range(3)] if parts else None,')
     probe.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_resume_progress(package: Path) -> None:
+    """Direct interrupted jobs toward completing their existing deliverables."""
+    generator = package / "models" / "object_generation" / "generate.py"
+    text = generator.read_text(encoding="utf-8")
+    marker = "# room-twin: procedural interrupted-work recovery"
+    if marker not in text:
+        old = '''        feedback = ""
+        for attempt in range(1, args.retries + 2):'''
+        new = '''        feedback = ""
+        if args.skip_existing and job.glb.parent.exists():
+            saved = resume_note(job)
+            if saved:
+                # room-twin: procedural interrupted-work recovery
+                feedback = saved + (
+                    "\\nComplete the existing work before further cosmetic iterations. "
+                    "Inspect the current recipe and previews, correct any geometry or "
+                    "reference mismatch, and emit the required self-contained object.py "
+                    "and object.md. Run the existing probe and required checks. "
+                    "Preserve the current geometry unless evidence supports a change."
+                )
+        for attempt in range(1, args.retries + 2):'''
+        text = _replace_once(text, generator.name, old, new)
+        generator.write_text(text, encoding="utf-8")
 
 
 def _install_procedural_validation_fail_closed(package: Path) -> None:

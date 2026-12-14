@@ -2097,6 +2097,18 @@ def test_procedural_prompt_and_glb_probe_preserve_roomplan_height(upstream, tmp_
             assert report["violations"][0]["check"] == "height-depth-swap"
 
 
+def test_interrupted_procedural_job_is_prompted_to_finish_saved_work(upstream):
+    source = (upstream.checkout / "src/litereality_agent/models/object_generation/generate.py").read_text(
+        encoding="utf-8"
+    )
+    assert source.count("# room-twin: procedural interrupted-work recovery") == 1
+    assert "saved = resume_note(job)" in source
+    assert "Complete the existing work before further cosmetic iterations" in source
+    assert 'if await asyncio.to_thread(verify, job):' in source
+    assert 'physics = await asyncio.to_thread(physics_report, job)' in source
+    assert 'comp = await asyncio.to_thread(completeness_report, job)' in source
+
+
 def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):
     from PIL import Image
 
