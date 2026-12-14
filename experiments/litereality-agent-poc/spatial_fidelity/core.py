@@ -409,8 +409,9 @@ def _snapshot_evidence(snapshot, label):
             dims=item.get("dimensions")
             if dims is not None:
                 if not _finite(dims) or len(dims)!=3: faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"dimensions must contain three finite numbers"})
-                elif collection!="openings" and any(float(x)<=0 for x in dims) and not (isinstance(item.get("category"),str) and item.get("category") in {"door","window","opening"} and dims[0]>0 and dims[1]>=0 and dims[2]>0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"object dimensions must be positive except zero-thickness openings"})
-                elif collection=="openings" and (dims[0]<=0 or dims[2]<=0 or dims[1]<0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"opening width and height must be positive; thickness nonnegative"})
+                elif collection in {"walls", "openings"} and (dims[0]<=0 or dims[2]<=0 or dims[1]<0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":f"{collection[:-1]} width and height must be positive; thickness nonnegative"})
+                elif collection=="floors" and (dims[0]<=0 or dims[1]<=0 or dims[2]<0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"floor plan dimensions must be positive; thickness nonnegative"})
+                elif collection=="objects" and any(float(x)<=0 for x in dims) and not (isinstance(item.get("category"),str) and item.get("category") in {"door","window","opening"} and dims[0]>0 and dims[1]>=0 and dims[2]>0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"object dimensions must be positive except zero-thickness architectural objects"})
             if collection=="openings" and item.get("geometry_quality")=="oriented_local":
                 for field in ("width","height","sill"):
                     x=item.get(field)

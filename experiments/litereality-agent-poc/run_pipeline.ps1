@@ -6,11 +6,16 @@ param(
     [string]$OutputRoot,
 
     [ValidateRange(1, 8)]
-    [int]$AuthorRenderResolutionDiv = 8
+    [int]$AuthorRenderResolutionDiv = 8,
+
+    [switch]$ContinueAfterSeedApproval,
+
+    [string]$RoomPlanSource
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if (-not $RoomPlanSource) { $RoomPlanSource = Join-Path $repoRoot 'backend\testdata' }
 $python = (Resolve-Path (Join-Path $PSScriptRoot '.venv\Scripts\python.exe')).Path
 $blenderProxy = (Resolve-Path (Join-Path $PSScriptRoot 'docker-blender.cmd')).Path
 $outputPath = (Resolve-Path $OutputRoot).Path
@@ -47,6 +52,11 @@ if ($LASTEXITCODE -ne 0 -or -not (($dockerInfo -join ' ').Trim())) {
 
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
+$spatialRoot = (Resolve-Path $PSScriptRoot).Path
+$env:LR_SPATIAL_FIDELITY_ROOT = $spatialRoot
+$env:LR_SPATIAL_SOURCE_DIR = (Resolve-Path $RoomPlanSource).Path
+$env:LR_SPATIAL_EVIDENCE_DIR = (Resolve-Path $Scan).Path
+$env:PYTHONPATH = if ($env:PYTHONPATH) { "$spatialRoot;$env:PYTHONPATH" } else { $spatialRoot }
 $env:BLENDER_PATH = $blenderProxy
 $env:LR_BLENDER_RUN_ROOT = $runRoot
 $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
@@ -155,7 +165,12 @@ if (Test-Path -LiteralPath $acceptancePath) {
 
 Push-Location $repoRoot
 try {
-    & $python -m litereality_agent.cli run $Scan --use-dino --strict --author-provider deepagents --author-profile resume --output-root $outputPath
+    if ($ContinueAfterSeedApproval) {
+        & $python -m litereality_agent.cli run $Scan --from author --through publish --strict --author-provider deepagents --author-profile resume --output-root $outputPath
+    }
+    else {
+        & $python -m litereality_agent.cli run $Scan --use-dino --strict --through seed --output-root $outputPath
+    }
     exit $LASTEXITCODE
 }
 finally {

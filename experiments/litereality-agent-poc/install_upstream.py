@@ -1677,6 +1677,117 @@ def _install_pipeline_resume_recovery(package: Path) -> None:
     """Reuse valid prerequisite artifacts even when an earlier attempt recorded failure."""
     runner = package / "pipeline" / "runner.py"
     text = runner.read_text(encoding="utf-8")
+    spatial_marker = "ROOM TWIN SPATIAL FIDELITY: stage completion is evidence-bound"
+    if spatial_marker not in text:
+        helper = '''\n\ndef _room_twin_spatial_gate(context: RunContext, stage: str, *, checkpoint: bool = False) -> bool:
+    # ROOM TWIN SPATIAL FIDELITY: stage completion is evidence-bound
+    """Use the repository's canonical validator at pipeline boundaries."""
+    import sys
+    root = os.environ.get("LR_SPATIAL_FIDELITY_ROOT")
+    if not root:
+        raise RuntimeError("LR_SPATIAL_FIDELITY_ROOT is required; spatial acceptance cannot be bypassed")
+    root_path = str(__import__("pathlib").Path(root).resolve())
+    if root_path not in sys.path:
+        sys.path.insert(0, root_path)
+    from spatial_fidelity.pipeline import checkpoint_current, gate_stage
+    if checkpoint:
+        return checkpoint_current(context, stage)
+    gate_stage(context, stage)
+    return True
+
+def _room_twin_recipe_path(context: RunContext, stage: str):
+    from pathlib import Path
+    if stage == "seed":
+        return Path(context.seed_room) / "Room.py"
+    if stage in {"author", "publish"}:
+        return Path(context.authored_room) / "Room.py"
+    return None
+
+def _room_twin_restore_rejected_recipe(context: RunContext, stage: str, path, previous: bytes | None) -> None:
+    """Keep a rejected candidate for diagnosis and restore the last accepted recipe."""
+    import hashlib
+    import os
+    from pathlib import Path
+    path = Path(path)
+    if not path.is_file():
+        return
+    candidate = path.read_bytes()
+    if previous is not None and candidate == previous:
+        return
+    rejected = context.state_path.parent / "spatial_fidelity" / "rejected"
+    rejected.mkdir(parents=True, exist_ok=True)
+    archived = rejected / f"{stage}-{hashlib.sha256(candidate).hexdigest()}.py"
+    if not archived.exists():
+        archived.write_bytes(candidate)
+    if previous is None:
+        path.unlink()
+    else:
+        temporary = path.with_suffix(path.suffix + ".restore-tmp")
+        temporary.write_bytes(previous)
+        os.replace(temporary, path)
+'''
+        if "import os" not in text.split("class PipelineError", 1)[0]:
+            text = text.replace("from __future__ import annotations\n", "from __future__ import annotations\n\nimport os\n", 1)
+        text += helper
+        reuse_old = '''            if (stage.name not in force and old and same_options and complete_on_disk
+                    and StageResult.from_dict(old).ok):'''
+        reuse_new = '''            if stage.name in {"ingest", "reconstruct", "seed", "author", "publish"}:
+                complete_on_disk = complete_on_disk and _room_twin_spatial_gate(context, stage.name, checkpoint=True)
+            if (stage.name not in force and old and same_options and complete_on_disk
+                    and StageResult.from_dict(old).ok):'''
+        if reuse_old not in text:
+            raise RuntimeError("Pinned runner reuse boundary changed; refusing spatial gate patch")
+        text = text.replace(reuse_old, reuse_new, 1)
+        text = text.replace(
+            '            and (self.by_name[name].is_complete is None or self.by_name[name].is_complete(context))\n',
+            '            and (self.by_name[name].is_complete is None or self.by_name[name].is_complete(context))\n'
+            '            and (name not in {"ingest", "reconstruct", "seed", "author", "publish"}\n'
+            '                 or _room_twin_spatial_gate(context, name, checkpoint=True))\n', 1)
+        text = text.replace(
+            '                    and dependency.is_complete(context)\n'
+            '                    # ROOM TWIN RECOVERY: reuse complete failed prerequisite\n',
+            '                    and dependency.is_complete(context)\n'
+            '                    and (prerequisite not in {"ingest", "reconstruct", "seed", "author", "publish"}\n'
+            '                         or _room_twin_spatial_gate(context, prerequisite, checkpoint=True))\n'
+            '                    # ROOM TWIN RECOVERY: reuse complete failed prerequisite\n', 1)
+        if ('_room_twin_spatial_gate(context, name, checkpoint=True)' not in text
+                or '_room_twin_spatial_gate(context, prerequisite, checkpoint=True)' not in text):
+            raise RuntimeError("Pinned runner prerequisite reuse boundary changed; refusing spatial gate patch")
+        result_old = '''                result.duration_seconds = time.monotonic() - started
+
+            results.append(result)'''
+        result_new = '''                result.duration_seconds = time.monotonic() - started
+                if result.ok and stage.name in {"ingest", "reconstruct", "seed", "author", "publish"}:
+                    try:
+                        _room_twin_spatial_gate(context, stage.name)
+                    except Exception as exc:
+                        result = StageResult(stage.name, StageStatus.FAILED, error=str(exc))
+                        result.duration_seconds = time.monotonic() - started
+                        result.details["spatial_fidelity"] = "rejected"
+
+            results.append(result)'''
+        if result_old not in text:
+            raise RuntimeError("Pinned runner stage boundary changed; refusing spatial gate patch")
+        text = text.replace(result_old, result_new, 1)
+        text = text.replace(
+            '                started = time.monotonic()\n                try:\n',
+            '                started = time.monotonic()\n'
+            '                spatial_recipe = (_room_twin_recipe_path(context, stage.name)\n'
+            '                                  if stage.name in {"seed", "author", "publish"} else None)\n'
+            '                spatial_previous = spatial_recipe.read_bytes() if spatial_recipe is not None and spatial_recipe.is_file() else None\n'
+            '                try:\n', 1)
+        if "spatial_previous = spatial_recipe.read_bytes()" not in text:
+            raise RuntimeError("Pinned runner stage start changed; refusing recipe-preservation patch")
+        text = text.replace(
+            '                        result.details["spatial_fidelity"] = "rejected"\n\n            results.append(result)',
+            '                        result.details["spatial_fidelity"] = "rejected"\n'
+            '                if not result.ok and spatial_recipe is not None:\n'
+            '                    _room_twin_restore_rejected_recipe(context, stage.name, spatial_recipe, spatial_previous)\n\n'
+            '            results.append(result)', 1)
+        if "_room_twin_restore_rejected_recipe(context, stage.name, spatial_recipe, spatial_previous)" not in text:
+            raise RuntimeError("Pinned runner stage result changed; refusing recipe-preservation patch")
+        # A forced stage must never be treated as valid because an older report exists.
+        runner.write_text(text, encoding="utf-8")
     marker = "ROOM TWIN RECOVERY: reuse complete failed prerequisite"
     if marker not in text:
         old = (
