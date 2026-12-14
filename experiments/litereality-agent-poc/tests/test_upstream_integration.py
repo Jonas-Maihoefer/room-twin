@@ -492,6 +492,20 @@ class _ApiResponse:
         pass
 
 
+@pytest.fixture(autouse=True)
+def isolate_model_selection(monkeypatch):
+    # Model selection has its own transport-injected tests. Stage tests must not probe
+    # the developer's gateway or consume a live TUDA quota.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "model_gateway"))
+    from resilience import MODELS
+    import resilience
+
+    def select_offline(state, _state_path):
+        return state.setdefault("selected_agent_model", MODELS[0])
+
+    monkeypatch.setattr(resilience, "select_for_pipeline_run", select_offline)
+
+
 @pytest.fixture(scope="module")
 def upstream():
     checkout_value = os.environ.get("LITEREALITY_UPSTREAM_CHECKOUT")

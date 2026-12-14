@@ -47,6 +47,17 @@ def test_combined_installation_contains_gateway_patches(monkeypatch, tmp_path):
                                   "def normalize_reference(", 1)
     image_generation.write_text(old_patch, encoding="utf-8")
     install(checkout)  # migrate the older unlocked/duplicate FLUX patch set
+    runner_path = package / "pipeline" / "runner.py"
+    runner_text = runner_path.read_text(encoding="utf-8")
+    previous_runner = "\n".join(line for line in runner_text.split("\n") if
+                                "room-twin: locked coding model" not in line and
+                                "selected_agent_model = select_for_pipeline_run" not in line)
+    previous_runner = previous_runner.replace('"LR_SELECTED_AGENT_MODEL": selected_agent_model, ', "")
+    runner_path.write_text(previous_runner, encoding="utf-8")
+    install(checkout)  # migrate a pre-model-selection runner with existing run identities
+    upgraded_runner = runner_path.read_text(encoding="utf-8")
+    assert upgraded_runner.count("select_for_pipeline_run(state, context.state_path)") == 1
+    assert '"LR_SELECTED_AGENT_MODEL": selected_agent_model' in upgraded_runner
     expected = {
         package / "models" / "gateway_vlm.py": "issue #29: routed through the litellm gateway",
         package / "agent" / "tools" / "_vlm.py": "issue #29: routed through the litellm gateway",
