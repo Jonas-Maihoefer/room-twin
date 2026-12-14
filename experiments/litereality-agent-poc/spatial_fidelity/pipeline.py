@@ -17,7 +17,7 @@ from unittest.mock import patch
 from .core import Policy, compare, from_room_layout, from_roomplan, from_shell, load_baseline, save_baseline
 
 PIN = "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"
-VALIDATOR = "room-twin-spatial-fidelity/1"
+VALIDATOR = "room-twin-spatial-fidelity/2"
 BASELINE_NAME = "spatial_baseline.json"
 IDENTITY_MAP = Path(__file__).parent / "tests" / "fixtures" / "kitchen-identity-map.json"
 ATTACHMENTS = Path(__file__).parent / "tests" / "fixtures" / "kitchen-attachments.json"
@@ -89,7 +89,9 @@ def ensure_baseline(capture_dir: Path, state_dir: Path, evidence_dir: Path | Non
 
         snapshot = read_roomplan_usdz(usdz_path, source_id=source_id, fingerprints=fingerprints)
         method = "original RoomPlan USDZ parametric prims and composed transforms"
-    baseline_path = state_dir / BASELINE_NAME
+    # Keep older USDZ derivations available as evidence when the source adapter
+    # expands its measurements. This is a new derivation from the same raw scan.
+    baseline_path = state_dir / (BASELINE_NAME if room_path.is_file() else "spatial_baseline.usdz-v2.json")
     fp = save_baseline(baseline_path, snapshot, provenance={
         "method": method,
         "source_files": {p.name: str(p.resolve()) for p in source_files},

@@ -95,8 +95,12 @@ def read_roomplan_usdz(path: Path, *, source_id: str, fingerprints: dict) -> dic
                                    max(point[0] for point in canonical_floor),
                                    min(point[1] for point in canonical_floor),
                                    max(point[1] for point in canonical_floor)]
-    snapshot["floor_geometry_quality"] = "measured_mesh_bounds"
-    snapshot["source_floor_mesh"] = {"vertices": canonical_floor, "faces": floor_faces}
+    snapshot["floor_geometry_quality"] = "measured_mesh_surface"
+    snapshot["floor_surface"] = [[canonical_floor[index][:2] for index in face] for face in floor_faces]
+    snapshot["ceiling_elevation"] = max(
+        wall["position"][2] + wall["dimensions"][2] * abs(wall["rotation_matrix"][2][2]) / 2
+        for wall in snapshot["walls"].values()
+    )
     for opening in snapshot["openings"].values():
         opening["sill"] = opening["position"][2] - opening["height"] / 2 - snapshot["floor_elevation"]
     return snapshot

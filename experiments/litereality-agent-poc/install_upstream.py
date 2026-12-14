@@ -1180,6 +1180,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     _install_procedural_workspace(package)
     _install_procedural_preview_framing(package)
     _install_procedural_validation_fail_closed(package)
+    _install_procedural_box_axes(package)
     _install_sim_validation_checkpoints(package)
     _install_authoring_prompt_efficiency(package)
     _install_resume_author_profile(package)
@@ -2183,6 +2184,80 @@ def _install_procedural_workspace(package: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _install_procedural_box_axes(package: Path) -> None:
+    """Keep the original scan axes distinct from the Blender build and glTF axes."""
+    generator = package / "models" / "object_generation" / "generate.py"
+    text = generator.read_text(encoding="utf-8")
+    marker = "# room-twin: procedural box axes"
+    if marker not in text:
+        start = text.index("def _dims_str(meta: dict) -> str:")
+        end = text.index("\n\ndef load_scene_objects(", start)
+        text = text[:start].rstrip() + '''
+    gltf_dimensions: tuple[float, float, float] | None = None
+
+
+# room-twin: procedural box axes
+def _gltf_dimensions(meta: dict) -> tuple[float, float, float] | None:
+    # RoomPlan and glTF local dimensions use width, height, depth.
+    values = meta.get("bbox")
+    if values is None:
+        values = meta.get("size")
+    if values is not None:
+        import numpy as np
+
+        try:
+            dims = np.asarray(values, dtype=float).reshape(-1)[:3]
+        except (TypeError, ValueError):
+            return None
+        if len(dims) == 3 and np.isfinite(dims).all() and (dims > 0).all():
+            return tuple(float(value) for value in dims)
+    return None
+
+
+def _dims_str(meta: dict) -> str:
+    dims = _gltf_dimensions(meta)
+    if dims is None:
+        return "unknown (match the reference proportions)"
+    width, height, depth = dims
+    return f"{width:.2f} (X, width) x {depth:.2f} (Y, depth) x {height:.2f} (Z, height)"
+
+
+def _probe_job(job: Job) -> dict:
+    report = probe_glb(job.glb)
+    measured = report.get("extents")
+    expected = job.gltf_dimensions
+    if report.get("pass") and expected and measured and len(measured) == 3:
+        # Reject the specific legacy height/depth swap, without treating padded
+        # scanner boxes as exact geometry requirements for every model feature.
+        width, height, depth = expected
+        swapped = (width, depth, height)
+        error = max(abs(actual - target) / target for actual, target in zip(measured, expected))
+        swapped_error = max(abs(actual - target) / target for actual, target in zip(measured, swapped))
+        if error > 0.15 and swapped_error < 0.05:
+            report["pass"] = False
+            report["violations"].append({"severity": "hard", "check": "height-depth-swap", "part": job.name,
+                                          "detail": f"glTF extents {measured} appear axis-swapped; build for {job.dims}"})
+    return report
+''' + text[end:]
+        text = _replace_once(text, generator.name, '                    dims=_dims_str(meta_by_name.get(r["name"], {})),',
+                             '                    gltf_dimensions=_gltf_dimensions(meta_by_name.get(r["name"], {})),\n'
+                             '                    dims=_dims_str(meta_by_name.get(r["name"], {})),')
+        text = _replace_once(text, generator.name, 'report = probe_glb(job.glb) if job.glb.is_file()',
+                             'report = _probe_job(job) if job.glb.is_file()')
+        start = text.index("def verify(job: Job) -> bool:")
+        text = text[:start] + text[start:].replace("report = probe_glb(job.glb)", "report = _probe_job(job)", 1)
+        generator.write_text(text, encoding="utf-8")
+
+    probe = (generator.parent / "articulated-glb-agent" / ".claude" / "skills"
+             / "image-to-articulated-glb" / "scripts" / "probe_glb.py")
+    text = probe.read_text(encoding="utf-8")
+    text = _replace_idempotently(text, probe.name, '        "n_parts": len(parts),',
+        '        "n_parts": len(parts),\n'
+        '        "extents": [max(p["aabb"][1][i] for p in parts) - min(p["aabb"][0][i] for p in parts)\n'
+        '                    for i in range(3)] if parts else None,')
+    probe.write_text(text, encoding="utf-8")
+
+
 def _install_procedural_validation_fail_closed(package: Path) -> None:
     """Keep procedural verification from treating missing checks or exceptions as success."""
     path = package / "models" / "object_generation" / "generate.py"
@@ -2242,10 +2317,10 @@ def _install_procedural_validation_fail_closed(package: Path) -> None:
             marker + '\nPROBE_SCRIPT = AGENT_PKG / ".claude"',
             1,
         )
-        path.write_text(text, encoding="utf-8")
 
     elif 'report.get("pass", False)' not in text or '"probe-execution"' not in text:
         raise RuntimeError("Procedural validation patch marker found with incompatible source layout")
+    path.write_text(text, encoding="utf-8")
 
     # The upstream VLM script historically treated parse errors, absent renders, and VLM errors
     # as a successful completeness result. Preserve its prompt and Qwen integration, but fail

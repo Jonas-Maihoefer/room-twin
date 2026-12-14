@@ -2081,6 +2081,22 @@ def test_ingest_checkpoint_uses_context_paths_before_any_stage_runs(upstream, tm
     assert ingest.complete(SimpleNamespace(scan="scan", object_root=tmp_path))
 
 
+def test_procedural_prompt_and_glb_probe_preserve_roomplan_height(upstream, tmp_path, monkeypatch):
+    from litereality_agent.models.object_generation import generate
+
+    meta = {"bbox": [1.63, 0.75, 0.99]}
+    dims = generate._dims_str(meta)
+    assert dims == "1.63 (X, width) x 0.99 (Y, depth) x 0.75 (Z, height)"
+    job = generate.Job("scan", "Desk0", "desk", tmp_path / "ref.png", tmp_path / "Desk0.glb", dims,
+                       gltf_dimensions=generate._gltf_dimensions(meta))
+    for extents, passes in (([1.63, 0.99, 0.75], False), ([1.62, 0.76, 0.98], True)):
+        monkeypatch.setattr(generate, "probe_glb", lambda _glb: {"pass": True, "extents": extents, "violations": []})
+        report = generate._probe_job(job)
+        assert report["pass"] is passes
+        if not passes:
+            assert report["violations"][0]["check"] == "height-depth-swap"
+
+
 def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):
     from PIL import Image
 

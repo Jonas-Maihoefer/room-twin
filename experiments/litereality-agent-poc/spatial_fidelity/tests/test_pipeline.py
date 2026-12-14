@@ -78,6 +78,24 @@ def test_usdz_only_baseline_reads_composed_geometry_and_opening_parent(tmp_path)
     assert geometry["openings"]["Door0"]["parent_wall"] == "Wall0"
     assert geometry["openings"]["Door0"]["sill"] == pytest.approx(0)
     assert geometry["floor_bounds_xy"] == [-1, 4, -1, 2]
+    assert geometry["ceiling_elevation"] == pytest.approx(3)
+    assert len(geometry["floor_surface"]) == 1
+
+
+def test_strict_floor_surface_detects_missing_geometry_with_unchanged_bounds():
+    from spatial_fidelity.core import Policy, compare, from_shell
+
+    def snapshot(faces):
+        return from_shell({"floor_z": 0, "ceiling_z": 3,
+                           "floor": {"verts": [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]],
+                                     "faces": faces}})
+
+    baseline = snapshot([[0, 1, 2, 3]])
+    baseline.pop("floor_polygon")
+    assert compare(baseline, snapshot([[0, 1, 2], [0, 2, 3]]), Policy.strict())["passed"]
+    result = compare(baseline, snapshot([[0, 1, 2]]), Policy.strict())
+    assert not result["passed"]
+    assert [violation["code"] for violation in result["blocking_violations"]] == ["floor_surface_change"]
 
 
 def test_rgbd_source_frame_fingerprints_are_part_of_the_immutable_baseline(tmp_path):

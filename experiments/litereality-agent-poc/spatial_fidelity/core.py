@@ -329,6 +329,15 @@ def from_shell(shell: dict) -> dict:
             snap["floor_bounds_xy"]=[min(v[0] for v in points),max(v[0] for v in points),min(v[1] for v in points),max(v[1] for v in points)]
             snap["floor_polygon"]=[[v[0],v[1]] for v in points]
             snap["floor_geometry_quality"]="boundary_polygon"
+            faces = floor.get("faces")
+            if faces:
+                if not isinstance(faces, list) or any(
+                    not isinstance(face, list) or len(face) < 3 or
+                    any(not isinstance(i, int) or isinstance(i, bool) or i < 0 or i >= len(points) for i in face)
+                    for face in faces
+                ):
+                    raise ValueError("floor mesh contains an invalid face")
+                snap["floor_surface"] = [[points[i][:2] for i in face] for face in faces]
         except ValueError as e: snap["diagnostics"].append({"severity":"blocking","code":"invalid_floor_geometry","entity":"floor","detail":str(e)})
     return snap
 
@@ -454,7 +463,7 @@ def _snapshot_evidence(snapshot, label):
     polygon=snapshot.get("floor_polygon")
     if polygon is not None and (not isinstance(polygon,list) or len(polygon)<3 or any(not _finite(p) or len(p)!=2 for p in polygon)):
         faults.append({"code":"invalid_floor_polygon","entity":"floor","detail":"floor polygon needs at least three finite XY vertices"})
-    elif polygon is None and snapshot.get("floor_bounds_xy") is not None:
+    elif polygon is None and snapshot.get("floor_surface") is None and snapshot.get("floor_bounds_xy") is not None:
         gaps.append({"entity_id":"floor","limitation":"only floor bounds are available; boundary shape is unverified"})
     elif polygon is not None:
         area=abs(sum(polygon[i][0]*polygon[(i+1)%len(polygon)][1]-polygon[(i+1)%len(polygon)][0]*polygon[i][1] for i in range(len(polygon)))/2)
@@ -463,6 +472,27 @@ def _snapshot_evidence(snapshot, label):
     if bounds is not None and (not _finite(bounds) or len(bounds)!=4 or bounds[0]>bounds[1] or bounds[2]>bounds[3]):
         faults.append({"code":"invalid_floor_bounds","entity":"floor","detail":"floor_bounds_xy must contain ordered finite min/max values"})
     return faults,gaps
+
+
+def _floor_surface_shape(surface):
+    from shapely import unary_union
+    from shapely.geometry import Polygon
+
+    if not isinstance(surface, list) or not surface:
+        raise ValueError("floor surface needs at least one polygon")
+    polygons = []
+    for face in surface:
+        if not isinstance(face, list) or len(face) < 3 or any(not _finite(point) or len(point) != 2 for point in face):
+            raise ValueError("floor surface faces need at least three finite XY vertices")
+        polygon = Polygon(face)
+        if polygon.area <= EPS:
+            continue
+        if not polygon.is_valid:
+            raise ValueError("floor surface contains a self-intersecting face")
+        polygons.append(polygon)
+    if not polygons:
+        raise ValueError("floor surface has no measurable area")
+    return unary_union(polygons)
 
 
 def _polygons_equivalent(a,b,tolerance):
@@ -536,7 +566,7 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
                 if b.get(field) is not None and c.get(field) is None: unresolved.append({"entity_id":wid,"limitation":f"candidate wall {field} evidence unavailable"})
         for field in ("floor_elevation","ceiling_elevation","floor_polygon"):
             if base.get(field) is not None and candidate.get(field) is None: unresolved.append({"entity_id":"architecture","limitation":f"candidate {field} evidence unavailable"})
-        if base.get("floor_bounds_xy") is not None and base.get("floor_polygon") is None:
+        if base.get("floor_bounds_xy") is not None and base.get("floor_polygon") is None and base.get("floor_surface") is None:
             unresolved.append({"entity_id":"floor","limitation":"source exposes only floor bounds; full boundary fidelity is unverified"})
     correction_map={}; correction_ids=set(); authorized_by_entity={}
     export_omissions={}; omission_ids=set()
@@ -701,6 +731,23 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
         poly=candidate.get("floor_polygon")
         if poly is None: unresolved.append({"entity_id":"floor","limitation":"candidate floor boundary polygon unavailable"})
         elif not _polygons_equivalent(base["floor_polygon"],poly,policy.wall_endpoint_m): finding("floor_boundary_change","floor","floor boundary differs beyond tolerance")
+    if base.get("floor_surface") is not None:
+        if candidate.get("floor_surface") is None:
+            unresolved.append({"entity_id": "floor", "limitation": "candidate evaluated floor surface is unavailable"})
+        else:
+            try:
+                source_shape = _floor_surface_shape(base["floor_surface"])
+                candidate_shape = _floor_surface_shape(candidate["floor_surface"])
+                tolerance = policy.wall_endpoint_m + EPS
+                uncovered = source_shape.difference(candidate_shape.buffer(tolerance)).area
+                excess = candidate_shape.difference(source_shape.buffer(tolerance)).area
+                rows.append({"kind": "floor", "entity_id": "floor",
+                             "uncovered_area_m2": uncovered, "excess_area_m2": excess})
+                if uncovered > EPS or excess > EPS:
+                    finding("floor_surface_change", "floor",
+                            f"floor has {uncovered:.6f} m² missing and {excess:.6f} m² extra beyond tolerance")
+            except ValueError as exc:
+                finding("invalid_floor_surface", "floor", str(exc))
     informational=[w for w in warnings if w["code"] in {"additional_candidate_entity","category_refined"}]
     passed=not violations and (policy.name!="strict" or not unresolved)
     upstream_codes={"horizontal_displacement","vertical_displacement","dimension_change","missing_identity"}

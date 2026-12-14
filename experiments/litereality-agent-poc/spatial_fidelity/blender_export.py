@@ -129,6 +129,7 @@ def export(blend_path, layout_path, manifest_path, output_path):
         descendants = [root_source, *list(root_source.children_recursive)]
         world_points = []
         floor_boundary_edges = []
+        horizontal_floor_faces = []
         mesh_records = []
         for source in descendants:
             obj = evaluated.get(source.name, source)
@@ -147,6 +148,10 @@ def export(blend_path, layout_path, manifest_path, output_path):
                     normal_matrix = matrix.to_3x3().inverted().transposed()
                     for polygon in mesh.polygons:
                         world_normal = normal_matrix @ polygon.normal
+                        if world_normal.length and abs(world_normal.normalized().z) > 0.999:
+                            horizontal_floor_faces.append([
+                                tuple(matrix @ mesh.vertices[index].co) for index in polygon.vertices
+                            ])
                         if world_normal.length and world_normal.normalized().z > 0.999:
                             for index, left in enumerate(polygon.vertices):
                                 right = polygon.vertices[(index + 1) % len(polygon.vertices)]
@@ -198,7 +203,27 @@ def export(blend_path, layout_path, manifest_path, output_path):
             counts = Counter(tuple(sorted((tuple(edge[0]), tuple(edge[1])))) for edge in floor_boundary_edges)
             record["_floor_boundary_edges"] = [edge for edge in floor_boundary_edges
                                                 if counts[tuple(sorted((tuple(edge[0]), tuple(edge[1]))))] == 1]
+            if horizontal_floor_faces:
+                highest = max(point[2] for face in horizontal_floor_faces for point in face)
+                record["_floor_surface"] = [[list(point[:2]) for point in face] for face in horizontal_floor_faces
+                                             if max(point[2] for point in face) >= highest - 0.001]
+                record["_floor_surface_elevation"] = highest
         return record
+
+    def add_floor(row, identity):
+        snapshot["floors"][identity] = row
+        bounds = row["measured_world_bounds"]
+        previous = snapshot.get("floor_bounds_xy")
+        current = [bounds["min"][0], bounds["max"][0], bounds["min"][1], bounds["max"][1]]
+        if previous is not None:
+            current = [min(previous[0], current[0]), max(previous[1], current[1]),
+                       min(previous[2], current[2]), max(previous[3], current[3])]
+        snapshot["floor_bounds_xy"] = current
+        snapshot["floor_polygon"] = _order_boundary_edges(row.get("_floor_boundary_edges", []))
+        elevation = row.get("_floor_surface_elevation", row["position"][2])
+        snapshot["floor_elevation"] = max(elevation, snapshot.get("floor_elevation", elevation))
+        if row.get("_floor_surface"):
+            snapshot.setdefault("floor_surface", []).extend(row["_floor_surface"])
 
     for identity, semantic in sorted(mapping.items()):
         category = semantic.get("category", "unknown")
@@ -223,11 +248,7 @@ def export(blend_path, layout_path, manifest_path, output_path):
                             "parent_wall": semantic.get("attached_to")})
                 snapshot["openings"][identity] = row
             elif category == "floor":
-                snapshot["floors"][identity] = row
-                bounds = row["measured_world_bounds"]
-                snapshot["floor_bounds_xy"] = [bounds["min"][0], bounds["max"][0], bounds["min"][1], bounds["max"][1]]
-                snapshot["floor_polygon"] = _order_boundary_edges(row.get("_floor_boundary_edges", []))
-                snapshot["floor_elevation"] = row["position"][2]
+                add_floor(row, identity)
             elif category == "ceiling":
                 bounds = row["measured_world_bounds"]
                 snapshot["ceiling_elevation"] = bounds["min"][2]
@@ -261,12 +282,7 @@ def export(blend_path, layout_path, manifest_path, output_path):
                         "parent_wall": _jsonable(obj.get("attached_to") or obj.parent.get("room_id") if obj.parent else obj.get("attached_to"))})
             snapshot["openings"][name] = row
         elif category == "floor":
-            snapshot["floors"][name] = row
-            floor_z = row["position"][2]
-            snapshot["floor_elevation"] = floor_z
-            bounds = row["measured_world_bounds"]
-            snapshot["floor_bounds_xy"] = [bounds["min"][0], bounds["max"][0], bounds["min"][1], bounds["max"][1]]
-            snapshot["floor_polygon"] = _order_boundary_edges(row.get("_floor_boundary_edges", []))
+            add_floor(row, name)
         elif category == "ceiling":
             snapshot["ceiling_elevation"] = row["position"][2] - row["dimensions"][2] / 2
 
@@ -286,6 +302,8 @@ def export(blend_path, layout_path, manifest_path, output_path):
         for row in snapshot[collection].values():
             row.pop("_world_points", None)
             row.pop("_floor_boundary_edges", None)
+            row.pop("_floor_surface", None)
+            row.pop("_floor_surface_elevation", None)
 
     payload = {"schema": "room-twin-compiled-spatial-evidence/v1",
                "artifact": {"path": blend_path.name, "sha256": _sha(blend_path)},
