@@ -1,0 +1,99 @@
+"""Run the locally pinned Blender Docker image against only this run's files."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+IMAGE = "room-twin/litereality-exec:blender-4.2.3"
+
+
+def container_path(value: str, run_root: Path, upstream_root: Path) -> str:
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        return value
+    resolved = candidate.resolve(strict=False)
+    for root, target in ((run_root, "/run"), (upstream_root, "/upstream")):
+        try:
+            relative = resolved.relative_to(root)
+        except ValueError:
+            continue
+        return str(Path(target, relative.as_posix())).replace("\\", "/")
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    try:
+        relative = resolved.relative_to(temp_root)
+    except ValueError:
+        relative = None
+    if relative and len(relative.parts) >= 2 and relative.parts[0].lower().startswith("tmp"):
+        temp_dir = temp_root / relative.parts[0]
+        if temp_dir.is_dir():
+            return str(Path("/hosttmp", relative.parts[0], *relative.parts[1:])).replace("\\", "/")
+    raise SystemExit(f"Blender argument is outside the permitted run/upstream mounts: {value}")
+
+
+def build_command(
+    argv: list[str], cwd: Path, run_root: Path, upstream_root: Path,
+    env: dict[str, str] | None = None,
+) -> list[str]:
+    run_root = run_root.resolve()
+    upstream_root = upstream_root.resolve()
+    cwd = cwd.resolve()
+    try:
+        workdir = container_path(str(cwd), run_root, upstream_root)
+    except SystemExit:
+        workdir = "/run"
+    args = [container_path(arg, run_root, upstream_root) if Path(arg).is_absolute() else arg for arg in argv]
+    temp_dirs = set()
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    for value in [str(cwd), *[arg for arg in argv if Path(arg).is_absolute()]]:
+        path = Path(value).resolve(strict=False)
+        try:
+            relative = path.relative_to(temp_root)
+        except ValueError:
+            continue
+        if len(relative.parts) >= 2 and relative.parts[0].lower().startswith("tmp"):
+            candidate = temp_root / relative.parts[0]
+            if candidate.is_dir():
+                temp_dirs.add(candidate)
+    command = [
+        "docker", "run", "--rm", "--network", "none",
+        "--mount", f"type=bind,source={run_root},target=/run",
+        "--mount", f"type=bind,source={upstream_root},target=/upstream,readonly",
+    ]
+    # Only the visual render helper needs these host paths inside Blender. Keep the
+    # container environment closed by default, and translate each approved path through
+    # the same run/upstream mount allowlist as command arguments.
+    for key in ("SB_ROOM_PY", "RVC_MODULE_DIR", "LR_AUTHOR_RENDER_RES_DIV"):
+        value = (env or {}).get(key)
+        if value:
+            if key == "LR_AUTHOR_RENDER_RES_DIV":
+                try:
+                    value = str(max(1, min(8, int(value))))
+                except ValueError:
+                    value = "4"
+            else:
+                value = container_path(value, run_root, upstream_root)
+            command.extend(("--env", f"{key}={value}"))
+    # The strict render-vs-capture driver is separate from the author preview worker.
+    # Lower only its EEVEE sample quality; all validation thresholds and view coverage stay fixed.
+    if any(Path(arg).name == "_rvc_driver.py" for arg in argv):
+        command.extend(("--env", "LR_ACCEPTANCE_RENDER_FAST=1"))
+    for directory in sorted(temp_dirs):
+        command.extend(("--mount", f"type=bind,source={directory},target=/hosttmp/{directory.name}"))
+    command.extend(("--workdir", workdir, IMAGE, "blender", *args))
+    return command
+
+
+def main() -> int:
+    run_root = Path(os.environ["LR_BLENDER_RUN_ROOT"])
+    upstream_root = Path(os.environ["LR_BLENDER_UPSTREAM_ROOT"])
+    command = build_command(sys.argv[1:], Path.cwd(), run_root, upstream_root, dict(os.environ))
+    return subprocess.call(command)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

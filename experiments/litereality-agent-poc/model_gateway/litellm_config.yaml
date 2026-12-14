@@ -1,12 +1,12 @@
-# Single-provider TUDA GPT gateway for the LiteReality PoC.
-# No model fallbacks: failed requests surface to the pipeline.
+# TUDA GPT gateway for the LiteReality PoC. Provider calls pass through the private quota-aware
+# router. Explicit, non-preference-list model IDs are added through LiteLLM's management API.
 
 model_list:
   - model_name: coding
     litellm_params: &coding
       model: openai/gwdg/deepseek-v4-flash-0731
-      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
-      api_key: os.environ/TUDAGPT2_API_KEY
+      api_base: http://tuda-router:8001/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
       timeout: 180
       max_retries: 0
       # The Deep Agents client supplies a configurable output limit. A deployment max_tokens
@@ -14,19 +14,55 @@ model_list:
   - model_name: vision
     litellm_params: &vision
       model: openai/gwdg/qwen3.5-397b-a17b
-      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
-      api_key: os.environ/TUDAGPT2_API_KEY
+      api_base: http://tuda-router:8001/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
       timeout: 240
       max_retries: 0
       max_tokens: 8192
   - model_name: vision-multi
     litellm_params:
       model: openai/gwdg/qwen3.5-397b-a17b
-      api_base: https://tudagpt2.hrz.tu-darmstadt.de/api
-      api_key: os.environ/TUDAGPT2_API_KEY
+      api_base: http://tuda-router:8001/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
       timeout: 240
       max_retries: 0
       max_tokens: 8192
+
+  # Explicit provider model IDs let startup probes exercise the same gateway and scoped key as
+  # production requests. Agent model selection passes the chosen registered ID unchanged.
+  - model_name: gwdg/deepseek-v4.1-flash-1017
+    litellm_params:
+      model: openai/gwdg/deepseek-v4.1-flash-1017
+      api_base: http://tuda-router:8001/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+      timeout: 180
+      max_retries: 0
+  - model_name: gwdg/glm-5.3
+    litellm_params: {model: openai/gwdg/glm-5.3, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/mistral-large-4-1t-a52b
+    litellm_params: {model: openai/gwdg/mistral-large-4-1t-a52b, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/deepseek-v4-flash-0731
+    litellm_params: {model: openai/gwdg/deepseek-v4-flash-0731, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/glm-5.3-flash
+    litellm_params: {model: openai/gwdg/glm-5.3-flash, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: hessian.ai/GLM-5.2-AWQ-INT4
+    litellm_params: {model: openai/hessian.ai/GLM-5.2-AWQ-INT4, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/qwen3.8-27b
+    litellm_params: {model: openai/gwdg/qwen3.8-27b, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: hessian.ai/Qwen3.8-27B
+    litellm_params: {model: openai/hessian.ai/Qwen3.8-27B, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: hessian.ai/Mistral-Medium-3.5-128B
+    litellm_params: {model: openai/hessian.ai/Mistral-Medium-3.5-128B, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/qwen3.6-35b-a3b
+    litellm_params: {model: openai/gwdg/qwen3.6-35b-a3b, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/qwen3-coder-next
+    litellm_params: {model: openai/gwdg/qwen3-coder-next, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/qwen3.5-397b-a17b
+    litellm_params: {model: openai/gwdg/qwen3.5-397b-a17b, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: gwdg/gemma-4-31b-it
+    litellm_params: {model: openai/gwdg/gemma-4-31b-it, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
+  - model_name: hessian.ai/gemma-4-31B-it
+    litellm_params: {model: openai/hessian.ai/gemma-4-31B-it, api_base: http://tuda-router:8001/v1, api_key: os.environ/LITELLM_MASTER_KEY, timeout: 180, max_retries: 0}
 
   # Stable upstream role aliases. Agent sessions use coding; direct visual calls use vision.
   - model_name: author
@@ -47,7 +83,7 @@ model_list:
     litellm_params: *vision
 
 router_settings:
-  # Retries live in one layer only. The client/upstream owns the bounded retry policy.
+  # Retries live in the TUDA bridge. The client and LiteLLM never replay streamed requests.
   num_retries: 0
   retry_after: true
   allowed_fails: 3

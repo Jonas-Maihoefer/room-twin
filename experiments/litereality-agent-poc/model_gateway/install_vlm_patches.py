@@ -198,6 +198,13 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
     paths = [*source_paths, shim_path]
     existing = [path.is_file() and MARKER in path.read_text(encoding="utf-8") for path in paths]
     if all(existing):
+        # A previous installer revision could have emitted a syntactically invalid
+        # _vlm.py while still leaving the marker in place. Keep reinstalling safe:
+        # repair this generated leaf without touching any run artifacts or other patches.
+        expected_vision = GATEWAY_VISION + "\n# " + MARKER + "\n"
+        if vision_path.read_text(encoding="utf-8") != expected_vision:
+            vision_path.write_text(expected_vision, encoding="utf-8", newline="\n")
+        compile(expected_vision, str(vision_path), "exec")
         classifier_source = gateway_classifier.read_text(encoding="utf-8")
         if "retries: int = 1," not in classifier_source:
             old_retries = next((value for value in ("retries: int = 3,", "retries: int = 0,")

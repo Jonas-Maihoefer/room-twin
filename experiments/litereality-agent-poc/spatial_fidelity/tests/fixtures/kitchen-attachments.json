@@ -1,0 +1,8 @@
+{
+  "Storage0": {
+    "wall_id": "Wall8",
+    "classification": "explicit source fixture relationship",
+    "face_axis": "depth",
+    "evidence_ref": "investigations/issue-30-spatial-fidelity/report.md#storage0"
+  }
+}

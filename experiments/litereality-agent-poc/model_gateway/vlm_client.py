@@ -147,6 +147,19 @@ def _retry_delay(headers: dict, retry_index: int, message: object = None) -> flo
     return delay if delay <= 120 else -1.0
 
 
+def _explicit_quota_exhaustion(status: int, message: object) -> bool:
+    """Do not retry provider responses that explicitly identify a depleted quota window."""
+    if status != 429:
+        return False
+    value = str(message).lower()
+    return any(marker in value for marker in (
+        "hourly request limit reached",
+        "daily request limit reached",
+        "quota exhausted",
+        "quota exceeded",
+    ))
+
+
 def _send_paced(transport: Transport, url: str, body: dict, key: str, timeout: float,
                 interval_s: float, sleep: Callable[[float], None]) -> tuple[int, dict, object]:
     global _LAST_REQUEST_STARTED
@@ -231,7 +244,8 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
             msg = err.get("message", err) if isinstance(err, dict) else err
             _log(log, ctx, request_id, role, alias, None, started, t0, "error", status, {}, None,
                  f"HTTP {status}: {msg}", headers, attempt=attempt)
-            if status in retryable_statuses and attempt <= max_retries:
+            if (status in retryable_statuses and attempt <= max_retries
+                    and not _explicit_quota_exhaustion(status, msg)):
                 delay = _retry_delay(headers, attempt - 1, msg)
                 if delay >= 0:
                     sleep(delay)

@@ -1,16 +1,17 @@
 # LiteReality model gateway
 
-This PoC routes all non-visual model requests to TUDA GPT DeepSeek, all visual analysis to TUDA GPT
-Qwen, and reference-image generation directly to OpenRouter FLUX. The pipeline uses a scoped
-LiteLLM virtual key. `TUDAGPT2_API_KEY` is injected only into the local gateway container; the
-pipeline and Deep Agents package never receive it. `OPENROUTER_API_KEY` is read by the reference
-image client from the existing experiment `.env` and is never sent to LiteLLM.
+TUDA GPT text, vision and reference-image generation keep their separate routes; reference images
+continue to use OpenRouter FLUX. The pipeline uses a scoped LiteLLM virtual key. Numbered
+`TUDAGPT2_API_KEY_1..3` values are read only by the private `tuda-router` service and never reach
+LiteLLM's model clients or Deep Agents. The old `TUDAGPT2_API_KEY` is used only when no numbered
+key is set. Duplicate values are collapsed. `OPENROUTER_API_KEY` remains in the reference image
+client and is never sent to LiteLLM.
 
 ## Model routing
 
 | Alias / workload | Provider model |
 |---|---|
-| `coding`, `author`, `materials`, `refine`, `procedural` agent sessions | `gwdg/deepseek-v4-flash-0731` |
+| `coding`, `author`, `materials`, `refine`, `procedural` agent sessions | Model locked once per run by `TUDAGPT2_AGENT_MODEL`; default `auto` probes the ordered registry in `resilience.py` |
 | `vision`, `vision-multi`, `classify`, `chair-judge`, `completeness`, direct visual critic calls | `gwdg/qwen3.5-397b-a17b` |
 | `reference-image` | `black-forest-labs/flux-3-image-klein` via OpenRouter Images API |
 
@@ -25,9 +26,47 @@ therefore allow 8,192 output tokens. No provider or model fallbacks are configur
 
 ## Setup
 
+## Quota handling and model selection
+
+`tuda-router` uses numbered credentials in numerical order and shares cooldown/unusable state among
+concurrent gateway requests. It retries the same request only after an upstream 429 that identifies
+an API-key scope and an hourly/quota exhaustion message. It does not rotate on a user, account or
+organization quota, an unscoped hourly error, a short-window rate limit, or a local LiteLLM
+rejection. GWDG documents separate API-key, user-account and organization gates; the smallest
+applicable limit wins, and `x-ratelimit-scope` identifies the gate that rejected a request. The
+observed “user hourly request limit” is shared by keys and must be waited out. [GWDG request-limit
+documentation](https://docs.ai.gwdg.de/en/user/basics/request/).
+
+An upstream request is replayed only after a complete rejected HTTP response, before any response
+bytes are returned. Network timeouts are treated as ambiguous and are never replayed. 503 and
+short-term 429 responses receive at most two bounded retries. Provider retry/reset information is
+used; long waits are returned to the caller. Credentials are never included in router logs. A
+separate durable router `requests.jsonl` in the Compose volume records model, run/session/stage,
+credential alias, status category, retry count, reset time and duration without prompts or secrets;
+LiteLLM and application request ledgers continue to hold token usage.
+
+At the start of each pipeline run, `TUDAGPT2_AGENT_MODEL=auto` probes the ordered registry in
+`resilience.py` through the local LiteLLM gateway. A model must return final text containing the
+correct answer `4`; reasoning-only and length-truncated responses fail. An explicit valid TUDA model
+outside the preference list is registered through LiteLLM's management API and added to the scoped
+key. The selected ID and probe
+outcomes are saved in `.litereality/model-selection.json` and pipeline state before stages begin.
+Resume reuses that ID. A second tool-call probe checks the Deep Agents/LiteLLM path. Probe timeout
+defaults to 100 seconds and is a wall-clock deadline.
+
+Changing `TUDAGPT2_AGENT_MODEL` to an explicit different ID intentionally re-probes and updates the
+saved run lock. Existing stage checkpoints and agent artifacts may have been produced by the prior
+model; start a fresh run when those outputs must not be mixed.
+
+The selected model changes only coding-agent sessions routed through Deep Agents (author,
+materials, quality, refine, procedural and layout). Qwen visual review, FLUX image generation,
+DINO and TRELLIS.2 keep their independent model settings.
+
 Use the existing `experiments/litereality-agent-poc/.env`. Add the variable names from
-`../.env.example` if they are missing, keeping existing keys in place. The only provider
-credentials are `TUDAGPT2_API_KEY` and `OPENROUTER_API_KEY`. Initialize local-only Postgres and
+`../.env.example` if they are missing, keeping existing keys in place. Provider credentials are
+`TUDAGPT2_API_KEY_1..3` and `OPENROUTER_API_KEY`; the legacy single TUDA key remains supported.
+Set `TUDAGPT2_AGENT_MODEL=auto` for a fresh ordered selection, or an exact registered TUDA model ID
+for explicit selection. Initialize local-only Postgres and
 LiteLLM admin secrets once; the command appends only missing settings and does not print values.
 
 From this directory, in PowerShell:

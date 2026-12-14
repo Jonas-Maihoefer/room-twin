@@ -15,6 +15,7 @@ def install(model_factory) -> None:
     from litereality_agent import settings as einstellungen
     from litereality_agent.agent import providers
     from litereality_agent.agent.providers import base
+    from .model_factory import effective_model
 
     if NAME not in base.PROVIDERS:
         base.PROVIDERS = (*base.PROVIDERS, NAME)
@@ -33,13 +34,7 @@ def install(model_factory) -> None:
             # role comes from LiteReality's resolver, while SessionSpec.model contains a legacy
             # Claude/Codex model label. Bind the real role here and never route from spec.model.
             factory = lambda spec: model_factory(spec, role=role)
-            factory.effective_model = lambda _spec: {
-                "author": "gwdg/deepseek-v4-flash-0731",
-                "materials": "gwdg/deepseek-v4-flash-0731",
-                "quality": "gwdg/deepseek-v4-flash-0731",
-                "refine": "gwdg/deepseek-v4-flash-0731",
-                "procedural": "gwdg/deepseek-v4-flash-0731",
-            }.get(role, "gwdg/deepseek-v4-flash-0731")
+            factory.effective_model = lambda _spec: effective_model(role)
             return DeepAgentsHarness(factory)
         return original(role, override)
 
