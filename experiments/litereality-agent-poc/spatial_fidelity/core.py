@@ -580,6 +580,18 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
                 informational=[]
                 if b.get("category") and c.get("category") and b.get("category")!=c.get("category"):
                     informational.append({"code":"category_refined","entity_id":oid,"detail":f"category refined {b['category']} -> {c['category']}; source identity is preserved"})
+                # Authorization belongs to this baseline/candidate entity pair. Resolve it
+                # before any field comparison, and never carry this local set across loop
+                # iterations.
+                corr=correction_map.get(b.get("source_uuid")) or correction_map.get(oid) or correction_map.get(b.get("id"))
+                authorized=set()
+                if corr:
+                    matched=_approved_match(corr,b,c,fp,policy.name)
+                    if matched:
+                        authorized=matched
+                        authorized_by_entity[oid]=authorized
+                        approved.append({"entity_id":oid,"correction_id":corr.get("correction_id"),"authorized_fields":sorted(authorized),"reason":corr.get("reason")})
+                    else: finding("invalid_correction_record",oid,"approval is incomplete, unsupported, mismatched, or authorizes no actual geometry change")
                 # AABB size is world aligned; report limitation and never compare it as local dimensions.
                 bd=b.get("dimensions"); cd=c.get("dimensions") if c.get("geometry_quality")!="world_aabb" else None
                 if coll=="openings" and c.get("geometry_quality")!="world_aabb":
@@ -599,15 +611,6 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
                 row["parent_wall_changed"]=(b.get("parent_wall")!=c.get("parent_wall")) if b.get("parent_wall") is not None and c.get("parent_wall") is not None else None
                 if c.get("attached_to") and not b.get("attachment"):
                     warnings.append({"code":"attachment_classification_unverified","entity_id":oid,"detail":"candidate declares a wall attachment with no explicit source classification"})
-                corr=correction_map.get(b.get("source_uuid")) or correction_map.get(oid)
-                authorized=set()
-                if corr:
-                    matched=_approved_match(corr,b,c,fp,policy.name)
-                    if matched:
-                        authorized=matched
-                        authorized_by_entity[oid]=authorized
-                        approved.append({"entity_id":oid,"correction_id":corr.get("correction_id"),"authorized_fields":sorted(authorized),"reason":corr.get("reason")})
-                    else: finding("invalid_correction_record",oid,"approval is incomplete, unsupported, mismatched, or authorizes no actual geometry change")
                 # explicit attachment checks independent of ordinary movement limits
                 attachment=b.get("attachment") or {}
                 if attachment:

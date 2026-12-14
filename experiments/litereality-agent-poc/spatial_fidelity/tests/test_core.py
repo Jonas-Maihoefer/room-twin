@@ -262,6 +262,185 @@ def test_reversed_wall_endpoints_reverse_opening_offset_without_false_alarm():
     assert not any(v["code"] in {"opening_wall_offset_changed","wall_endpoint_displacement"} for v in result["blocking_violations"])
 
 
+def _opening_fixture(order=("Door0", "Door1"), *, furniture=False):
+    wall={"id":"w","start":[0,0,0],"end":[4,0,0],"height":2.5,"thickness":.1}
+    openings={}
+    for oid in order:
+        index=0 if oid=="Door0" else 1
+        openings[oid]={"id":oid,"source_uuid":f"uuid-{oid}","category":"door",
+            "position":[1.0+index,0,1.0],"width":.9,"height":2.0,"sill":0.0,
+            "parent_wall":"w","wall_offset":1.0+index,"yaw_deg":0.0,
+            "rotation_matrix":[[1,0,0],[0,1,0],[0,0,1]],"geometry_quality":"oriented_local"}
+    objects={}
+    if furniture:
+        objects["Table0"]={"id":"Table0","source_uuid":"uuid-Table0","category":"table",
+            "position":[0,0,0],"dimensions":[1,1,1],"yaw_deg":0.0,
+            "rotation_matrix":[[1,0,0],[0,1,0],[0,0,1]],"geometry_quality":"oriented_local"}
+    base={"objects":objects,"walls":{"w":wall},"openings":openings,"floors":{}}
+    base["baseline_fingerprint"]=_canonical_hash(base)
+    return base
+
+
+def _opening_candidate(base, *, changes=None, reverse=False):
+    changes=changes or {}
+    openings={oid:{**opening,**changes.get(oid,{})} for oid,opening in base["openings"].items()}
+    if reverse:
+        openings=dict(reversed(list(openings.items())))
+    return {"objects":dict(base["objects"]),"walls":dict(base["walls"]),"openings":openings,"floors":{}}
+
+
+def test_opening_only_unauthorized_sill_change_is_a_structured_strict_failure():
+    base=_opening_fixture(("Door0",))
+    candidate=_opening_candidate(base,changes={"Door0":{"sill":.2,"position":[1,0,1.2]}})
+    result=compare(base,candidate,Policy.strict())
+    assert not result["passed"]
+    assert any(v["code"]=="opening_sill_change" and v["entity_id"]=="Door0" for v in result["blocking_violations"])
+
+
+def test_opening_sill_approval_is_field_scoped_and_reported():
+    base=_opening_fixture(("Door0",))
+    old=base["openings"]["Door0"]
+    new={**old,"sill":.2,"position":[1,0,1.2]}
+    approval=_approval(base,old,new,fields=("sill","position"))
+    result=compare(base,_opening_candidate(base,changes={"Door0":{"sill":.2,"position":[1,0,1.2]}}),corrections=[approval])
+    assert not any(v["code"]=="opening_sill_change" for v in result["blocking_violations"])
+    assert {"entity_id":"Door0","correction_id":"approval-1","authorized_fields":["position","sill"],"reason":"verified resurvey"} in result["approved_corrections"]
+    unrelated={**new,"width":1.2,"parent_wall":"other","wall_offset":1.3}
+    bad_scope=_approval(base,old,unrelated,fields=("sill","position"))
+    candidate=_opening_candidate(base,changes={"Door0":{"sill":.2,"position":[1,0,1.2],"width":1.2,"parent_wall":"other","wall_offset":1.3}})
+    rejected=compare(base,candidate,corrections=[bad_scope])
+    codes={v["code"] for v in rejected["blocking_violations"]}
+    assert {"dimension_change","opening_parent_wall_changed","opening_wall_offset_changed"} <= codes
+
+
+def test_opening_approvals_are_independent_of_other_openings_and_iteration_order():
+    findings=[]
+    pass_results=[]
+    for order in (("Door0","Door1"),("Door1","Door0")):
+        base=_opening_fixture(order)
+        old=base["openings"]["Door0"]
+        new={**old,"sill":.2,"position":[1,0,1.2]}
+        approval=_approval(base,old,new,fields=("sill","position"))
+        candidate=_opening_candidate(base,changes={
+            "Door0":{"sill":.2,"position":[1,0,1.2]},
+            "Door1":{"sill":.2,"position":[2,0,1.2]},
+        })
+        result=compare(base,candidate,corrections=[approval])
+        findings.append({(v["code"],v["entity_id"]) for v in result["blocking_violations"]})
+        pass_results.append(result["passed"])
+        assert any(v["code"]=="opening_sill_change" and v["entity_id"]=="Door1" for v in result["blocking_violations"])
+        assert not any(v["code"]=="opening_sill_change" and v["entity_id"]=="Door0" for v in result["blocking_violations"])
+        assert result["approved_corrections"][0]["entity_id"]=="Door0"
+    assert findings[0]==findings[1]
+    assert pass_results==[False,False]
+
+
+def test_preceding_furniture_approval_does_not_authorize_opening_sill():
+    base=_opening_fixture(("Door0",),furniture=True)
+    old_obj=base["objects"]["Table0"]
+    new_obj={**old_obj,"position":[.2,0,0]}
+    furniture_approval=_approval(base,old_obj,new_obj)
+    candidate=_opening_candidate(base,changes={"Door0":{"sill":.2,"position":[1,0,1.2]}})
+    candidate["objects"]["Table0"]=new_obj
+    result=compare(base,candidate,corrections=[furniture_approval])
+    assert any(v["code"]=="opening_sill_change" and v["entity_id"]=="Door0" for v in result["blocking_violations"])
+
+
+def test_preceding_furniture_and_approved_opening_cannot_leak_sill_authority():
+    base=_opening_fixture(("Door0","Door1"),furniture=True)
+    old_obj=base["objects"]["Table0"]
+    new_obj={**old_obj,"position":[.2,0,0]}
+    furniture_approval=_approval(base,old_obj,new_obj)
+    old_opening=base["openings"]["Door0"]
+    new_opening={**old_opening,"sill":.2,"position":[1,0,1.2]}
+    opening_approval=_approval(base,old_opening,new_opening,fields=("sill","position"),correction_id="approval-opening")
+    candidate=_opening_candidate(base,changes={
+        "Door0":{"sill":.2,"position":[1,0,1.2]},
+        "Door1":{"sill":.2,"position":[2,0,1.2]},
+    })
+    candidate["objects"]["Table0"]=new_obj
+    result=compare(base,candidate,corrections=[furniture_approval,opening_approval])
+    sill_findings={v["entity_id"] for v in result["blocking_violations"] if v["code"]=="opening_sill_change"}
+    assert sill_findings=={"Door1"}
+
+
+def test_invalid_opening_approval_does_not_suppress_sill_violation():
+    base=_opening_fixture(("Door0",))
+    old=base["openings"]["Door0"]
+    new={**old,"sill":.2,"position":[1,0,1.2]}
+    invalid=_approval(base,old,new,fields=("sill","position"),baseline_fingerprint="stale")
+    result=compare(base,_opening_candidate(base,changes={"Door0":{"sill":.2,"position":[1,0,1.2]}}),corrections=[invalid])
+    codes={v["code"] for v in result["blocking_violations"]}
+    assert {"invalid_correction_record","opening_sill_change"} <= codes
+
+
+def test_opening_wall_offset_approval_is_resolved_for_the_matching_opening():
+    base=_opening_fixture(("Door0","Door1"))
+    old=base["openings"]["Door0"]
+    new={**old,"wall_offset":1.2,"position":[1.2,0,1.0]}
+    approval=_approval(base,old,new,fields=("wall_offset","position"),source_identity="uuid-Door0",correction_id="offset-approval")
+    candidate=_opening_candidate(base,changes={
+        "Door0":{"wall_offset":1.2,"position":[1.2,0,1.0]},
+        "Door1":{"wall_offset":2.2,"position":[2.2,0,1.0]},
+    })
+    result=compare(base,candidate,corrections=[approval])
+    offset_findings={v["entity_id"] for v in result["blocking_violations"] if v["code"]=="opening_wall_offset_changed"}
+    assert offset_findings=={"Door1"}
+    assert result["approved_corrections"][0]["entity_id"]=="Door0"
+
+
+def test_cli_reports_opening_sill_failure_as_structured_json(tmp_path):
+    from spatial_fidelity.cli import main
+
+    base=_opening_fixture(("Door0",))
+    baseline_path=tmp_path/"baseline.json"
+    save_baseline(baseline_path,base)
+    candidate_path=tmp_path/"candidate.json"
+    candidate_path.write_text(json.dumps({"floor_z":0,"walls":{"w":{"start":[0,0,0],"end":[4,0,0],"height":2.5,"thickness":.1}},
+        "openings":{"Door0":{"wall":"w","offset":1,"width":.9,"height":2,"sill":.2}},"objects":{}}),encoding="utf-8")
+    report_path=tmp_path/"report.json"
+    code=main(["--baseline",str(baseline_path),"--candidate-shell-json",str(candidate_path),"--json-out",str(report_path)])
+    report=json.loads(report_path.read_text(encoding="utf-8"))
+    assert code!=0
+    assert report["passed"] is False
+    assert any(v["code"]=="opening_sill_change" and v["entity_id"]=="Door0" for v in report["blocking_violations"])
+
+
+def test_committed_kitchen_displacements_and_opening_dimensions_remain_blocking():
+    measurements=json.loads((Path(__file__).resolve().parents[4]/"investigations/issue-30-spatial-fidelity/measurements.json").read_text(encoding="utf-8"))
+    items={item["id"]:item for item in measurements["items"]}
+    table=items["Table1"]
+    table_base={"objects":{"Table1":{"id":"Table1","category":"table","position":[*table["source_xy_m"],-1.0395],
+        "dimensions":[1.1897922,.88051164,.75805188],"yaw_deg":table["yaw_source_deg"],"rotation_matrix":[[1,0,0],[0,1,0],[0,0,1]]}},
+        "walls":{},"openings":{},"floors":{}}
+    table_candidate={"objects":{"Table1":{**table_base["objects"]["Table1"],"position":[*table["final_center_xy_m"],-1.1435],
+        "dimensions":[.58,.48,.55]}},"walls":{},"openings":{},"floors":{}}
+    table_codes={v["code"] for v in compare(table_base,table_candidate)["blocking_violations"]}
+    assert {"horizontal_displacement","vertical_displacement","dimension_change"} <= table_codes
+    storage=items["Storage0"]
+    storage_base={"objects":{"Storage0":{"id":"Storage0","category":"storage","position":[*storage["source_xy_m"],-.9495],
+        "dimensions":[1.3443462,.74853534,.9380443],"yaw_deg":storage["yaw_source_deg"],"rotation_matrix":[[1,0,0],[0,1,0],[0,0,1]]}},
+        "walls":{},"openings":{},"floors":{}}
+    storage_layout={"objects":{"Storage0":{**storage_base["objects"]["Storage0"],"position":[*storage["layout_xy_m"],-.9495],
+        "dimensions":[1.2605,.5085,.938]}},"walls":{},"openings":{},"floors":{}}
+    assert compare(storage_base,storage_layout,Policy.upstream())["passed"]
+    storage_final={"objects":{"Storage0":{**storage_layout["objects"]["Storage0"],"position":[*storage["final_center_xy_m"],-.9495]}},
+        "walls":{},"openings":{},"floors":{}}
+    final_row=next(row for row in compare(storage_base,storage_final)["measurements"] if row["entity_id"]=="Storage0")
+    assert final_row["horizontal_displacement_m"]==pytest.approx(storage["final_shift_m"])
+    assert {"horizontal_displacement","dimension_change"} <= {v["code"] for v in compare(storage_base,storage_final)["blocking_violations"]}
+    for door_id,source_xy,final_xyz,source_dims in (
+        ("Door0",items["Door0"]["source_xy_m"],[-2.5841,-.8664,-.3185],[.7351227,2.2353082]),
+        ("Door1",items["Door1"]["source_xy_m"],[2.5472,-.6813,-.3185],[.92185014,2.2208018]),
+    ):
+        opening={"id":door_id,"category":"door","position":[*source_xy,-.30],"width":source_dims[0],"height":source_dims[1],
+            "sill":0,"yaw_deg":0,"rotation_matrix":[[1,0,0],[0,1,0],[0,0,1]]}
+        changed={**opening,"position":final_xyz,"width":.9,"height":2.0}
+        result=compare({"objects":{},"walls":{},"openings":{door_id:opening},"floors":{}},
+            {"objects":{},"walls":{},"openings":{door_id:changed},"floors":{}})
+        assert {"horizontal_displacement","dimension_change"} <= {v["code"] for v in result["blocking_violations"]}
+
+
 def test_fixture_outside_finite_wall_extent_is_reported():
     wall={"id":"w","start":[0,0],"end":[2,0],"thickness":.1,"height":2.5}
     obj={"id":"fixture","category":"storage","position":[1,0,0],"dimensions":[.5,.4,.7],
