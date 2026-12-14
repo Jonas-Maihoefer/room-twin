@@ -107,6 +107,7 @@ def _seed_attestation(root: Path, pipeline: Any) -> str:
         "Room.py": root / "scene_init/scene_stage/room_init/room/Room.py",
         "room_layout.json": root / "scene_init/scene_stage/room_init/room_preview/room_layout.json",
         "Room.blend": root / "scene_init/scene_stage/room_init/room_preview/Room.blend",
+        "spatial_evidence.json": root / "scene_init/scene_stage/room_init/room_preview/spatial_evidence.json",
     }
     for name, path in active.items():
         try:
@@ -115,6 +116,22 @@ def _seed_attestation(root: Path, pipeline: Any) -> str:
         except OSError:
             return "stale"
     return "validated"
+
+
+def _stage_status(stage_map: dict[str, Any], name: str) -> str:
+    record = stage_map.get(name)
+    if not isinstance(record, dict):
+        return "unknown"
+    value = str(record.get("status", "unknown")).casefold()
+    return value or "unknown"
+
+
+def _invalid_stage_status(value: str) -> bool:
+    return value in {"invalidated", "stale", "rejected", "failed", "error"}
+
+
+def _successful_stage(value: str) -> bool:
+    return value in {"completed", "complete", "succeeded", "success", "reused"}
 
 
 class Inspector:
@@ -175,6 +192,8 @@ class Inspector:
         objects: dict[str, dict[str, Any]] = {}
         reconstruct_stage = stage_map.get("reconstruct", {})
         reconstruct_stage = reconstruct_stage if isinstance(reconstruct_stage, dict) else {}
+        reconstruct_status = _stage_status(stage_map, "reconstruct")
+        author_status = _stage_status(stage_map, "author")
         reconstruct_options = reconstruct_stage.get("input_options", {})
         reconstruct_options = reconstruct_options if isinstance(reconstruct_options, dict) else {}
         for oid in getattr(self, "_object_dirs", set()):
@@ -241,19 +260,35 @@ class Inspector:
                 if isinstance(meta_value, dict):
                     visible = {k: v for k, v in meta_value.items() if k.lower() in visible_keys and isinstance(v, (str, int, float, bool))}
                     if visible: model_metadata.append({"file": meta_path.name, "fields": visible})
+            has_reconstruction_glb = any("scene_init" in p.parts for p in glbs)
+            reconstruction_state = "available" if has_reconstruction_glb and _successful_stage(reconstruct_status) else "unknown"
+            if _invalid_stage_status(reconstruct_status):
+                reconstruction_state = reconstruct_status
+            has_authored_glb = any("realism_authoring" in p.parts for p in glbs)
+            artifact_stage_status = author_status if has_authored_glb else reconstruct_status
+            validation_state = "confirmed" if meta_status in {"complete", "completed", "validated"} and glbs and _successful_stage(artifact_stage_status) else ("failed" if meta_status == "failed" else "unknown")
+            if has_reconstruction_glb and _invalid_stage_status(reconstruct_status):
+                validation_state = reconstruct_status
+            if has_authored_glb and _invalid_stage_status(author_status):
+                validation_state = author_status
+            authoring_state = "available" if any("realism_authoring" in p.parts for p in rels) else "unknown"
+            if authoring_state != "unknown":
+                authoring_state = "available" if _successful_stage(author_status) else author_status
             stages = {
                 "crops": "available" if crops else "unknown",
                 "dino": "available" if dino_meta else "unknown",
                 "prompt": "available" if prompt else "unknown",
                 "reference": "available" if refs else "unknown",
-                "reconstruction": "available" if glbs else ("failed" if reconstruct_stage.get("status") == "failed" else "unknown"),
-                "validation": "confirmed" if meta_status in {"complete", "completed", "validated"} and glbs else ("failed" if meta_status == "failed" else "unknown"),
+                "reconstruction": reconstruction_state,
+                "authoring": authoring_state,
+                "validation": validation_state,
             }
             route_hint = (o.get("metadata") or {}).get("route") or (o.get("metadata") or {}).get("reconstruction_route")
             route = route_hint or ("opening" if "Door" in oid or "Window" in oid else "shared asset" if o["shared"] else "procedural" if code else "TRELLIS" if glbs or reconstruct_options.get("trellis_backend") else "unknown")
             def ids(items):
                 return [by_rel[p.as_posix()] for p in items if p.as_posix() in by_rel]
-            object_rows.append({"id": oid, "category": o.get("category") or self._category(oid), "route": route, "shared": sorted(set(o["shared"])), "stages": stages, "availability": {"crops": bool(crops or source_images), "prompt": bool(prompt), "reference": bool(refs), "glb": bool(glbs), "code": bool(code)}, "thumbnail": ids(thumbnails[:1])[0] if thumbnails else None, "sourceImages": ids(source_images), "crops": ids(crops), "dinoMeta": dino_meta, "modelMetadata": model_metadata, "references": ids(refs), "prompts": ids(prompt), "glbs": ids(glbs), "code": ids(code), "previews": ids(preview), "artifacts": [by_rel[p] for p in paths if p in by_rel], "metadata": o.get("metadata", {})})
+            glb_current = bool(glbs) and _successful_stage(artifact_stage_status)
+            object_rows.append({"id": oid, "category": o.get("category") or self._category(oid), "route": route, "shared": sorted(set(o["shared"])), "stages": stages, "availability": {"crops": bool(crops or source_images), "prompt": bool(prompt), "reference": bool(refs), "glb": bool(glbs), "glbCurrent": glb_current, "code": bool(code)}, "thumbnail": ids(thumbnails[:1])[0] if thumbnails else None, "sourceImages": ids(source_images), "crops": ids(crops), "dinoMeta": dino_meta, "modelMetadata": model_metadata, "references": ids(refs), "prompts": ids(prompt), "glbs": ids(glbs), "code": ids(code), "previews": ids(preview), "artifacts": [by_rel[p] for p in paths if p in by_rel], "metadata": o.get("metadata", {})})
 
         rooms = []
         for path, rel, size, mtime in files:

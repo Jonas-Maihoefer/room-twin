@@ -106,6 +106,28 @@ def _compiled_paths(scene_dir: Path, stage: str) -> tuple[Path, Path]:
     return base / "room_preview" / "room_layout.json", base / "room_preview" / "manifest.json"
 
 
+def _compiled_evidence(path: Path, blend_path: Path, layout_path: Path, manifest_path: Path) -> dict:
+    """Load evidence only when it is cryptographically bound to the exact compiled inputs."""
+    if not path.is_file():
+        raise RuntimeError(f"compiled Blender spatial evidence is missing: {path}")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("schema") != "room-twin-compiled-spatial-evidence/v1":
+        raise RuntimeError("compiled Blender spatial evidence schema is missing or unsupported")
+    artifact = payload.get("artifact") or {}
+    if not blend_path.is_file() or artifact.get("path") != blend_path.name or artifact.get("sha256") != "sha256:" + sha256(blend_path):
+        raise RuntimeError("compiled Blender spatial evidence does not match the current Room.blend artifact")
+    if payload.get("layout_sha256") != "sha256:" + sha256(layout_path):
+        raise RuntimeError("compiled Blender spatial evidence does not match the current room_layout.json")
+    if not manifest_path.is_file() or payload.get("manifest_sha256") != "sha256:" + sha256(manifest_path):
+        raise RuntimeError("compiled Blender spatial evidence does not match the current manifest.json")
+    snapshot = payload.get("snapshot")
+    if not isinstance(snapshot, dict) or snapshot.get("schema") != "room-twin-spatial-snapshot/v1":
+        raise RuntimeError("compiled Blender spatial evidence has no canonical geometry snapshot")
+    if snapshot.get("evidence") != "evaluated_blender_meshes":
+        raise RuntimeError("compiled evidence was not extracted from evaluated Blender meshes")
+    return snapshot
+
+
 def validate_checkpoint(context: Any, stage: str, *, write_report: bool = True) -> dict:
     """Validate the relevant geometry for a stage; any missing evidence fails closed."""
     state_dir = Path(context.state_path).parent
@@ -126,6 +148,7 @@ def validate_checkpoint(context: Any, stage: str, *, write_report: bool = True) 
     if stage in {"seed", "author", "publish"}:
         layout_path, manifest_path = _compiled_paths(scene_dir, stage)
         blend_path = layout_path.parent / "Room.blend"
+        evidence_path = layout_path.parent / "spatial_evidence.json"
         if not layout_path.is_file():
             result["blocking_violations"].append({
                 "code": "compiled_geometry_missing", "entity_id": None,
@@ -134,11 +157,6 @@ def validate_checkpoint(context: Any, stage: str, *, write_report: bool = True) 
             result["passed"] = False
         else:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else None
-            compiled = from_room_layout(json.loads(layout_path.read_text(encoding="utf-8")), manifest=manifest)
-            compiled["source_fingerprints"] = {layout_path.name: "sha256:" + sha256(layout_path)}
-            compiled_result = compare(baseline, compiled, Policy.strict(), checkpoint=stage + "-compiled")
-            result["compiled_scene"] = compiled_result
-            result["passed"] = bool(result["passed"] and compiled_result["passed"])
             output_paths.append(layout_path)
             if not blend_path.is_file():
                 result["blocking_violations"].append({
@@ -148,6 +166,41 @@ def validate_checkpoint(context: Any, stage: str, *, write_report: bool = True) 
                 result["passed"] = False
             else:
                 output_paths.append(blend_path)
+            try:
+                compiled = _compiled_evidence(evidence_path, blend_path, layout_path, manifest_path)
+                # Identity and UUID aliases come from the immutable baseline; no geometry is
+                # copied from it. The measured candidate geometry remains entirely Blender-derived.
+                identity_map = {}
+                for collection in ("objects", "walls", "openings", "floors"):
+                    observed = compiled.get(collection, {})
+                    original = baseline.get("geometry", baseline).get(collection, {})
+                    if not isinstance(observed, dict) or not isinstance(original, dict):
+                        continue
+                    for instance_id, measured in observed.items():
+                        source = original.get(instance_id)
+                        if not isinstance(source, dict):
+                            continue
+                        source_uuid = source.get("source_uuid")
+                        if source_uuid:
+                            if measured.get("source_uuid") not in (None, source_uuid):
+                                compiled.setdefault("diagnostics", []).append({
+                                    "severity": "blocking", "code": "compiled_identity_mapping_mismatch",
+                                    "entity": instance_id, "detail": "compiled source UUID does not match the immutable RoomPlan mapping"})
+                            measured["source_uuid"] = source_uuid
+                            identity_map[source_uuid] = instance_id
+                compiled["roomplan_identity_map"] = identity_map
+                result["compiled_identity_map"] = identity_map
+                compiled["source_fingerprints"] = {layout_path.name: "sha256:" + sha256(layout_path),
+                                                   blend_path.name: "sha256:" + sha256(blend_path)}
+                compiled_result = compare(baseline, compiled, Policy.strict(), checkpoint=stage + "-compiled")
+                result["compiled_scene"] = compiled_result
+                result["passed"] = bool(result["passed"] and compiled_result["passed"])
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                result["blocking_violations"].append({"code": "compiled_evidence_invalid", "entity_id": None,
+                                                       "detail": str(exc)})
+                result["passed"] = False
+            if evidence_path.is_file():
+                output_paths.append(evidence_path)
             if stage == "publish":
                 glb_path = layout_path.parent / "Room.glb"
                 if not glb_path.is_file():
@@ -196,7 +249,8 @@ def checkpoint_current(context: Any, stage: str) -> bool:
     """A stage is reusable only while its current inputs, outputs, policy and verdict match."""
     try:
         current = validate_checkpoint(context, stage, write_report=False)
-        report_path = context.state_path.parent / ".litereality" / "spatial_fidelity" / f"{stage}.json"
+        # state_path.parent is already the .litereality directory.
+        report_path = context.state_path.parent / "spatial_fidelity" / f"{stage}.json"
         saved = json.loads(report_path.read_text(encoding="utf-8"))
         return all(saved.get(key) == current.get(key) for key in (
             "schema", "stage", "passed", "baseline_fingerprint", "input_fingerprints",

@@ -20,7 +20,8 @@ def seed_attestation(root: Path) -> None:
     recipe = root / "scene_init/scene_stage/room_init/room/Room.py"
     preview = root / "scene_init/scene_stage/room_init/room_preview"
     layout, blend = preview / "room_layout.json", preview / "Room.blend"
-    for path in (recipe, layout, blend):
+    evidence = preview / "spatial_evidence.json"
+    for path in (recipe, layout, blend, evidence):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(path.name, encoding="utf-8")
     state = root / ".litereality"
@@ -31,7 +32,7 @@ def seed_attestation(root: Path) -> None:
         "schema": "room-twin-spatial-attestation/1", "stage": "seed", "passed": True,
         "policy": "strict", "report": {"passed": True, "compiled_scene": {"passed": True}},
         "output_fingerprints": {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
-                                for p in (recipe, layout, blend)},
+                                for p in (recipe, layout, blend, evidence)},
     }), encoding="utf-8")
     glb(preview / "Room.glb")
 
@@ -147,6 +148,9 @@ class InspectorTests(unittest.TestCase):
         glb(self.root / "scene_init/obj_stage/reconstructed_objs/Chair0.glb")
         self.assertEqual(self.snapshot()["objects"][0]["stages"]["validation"], "unknown")
         p.write_text(json.dumps({"objects":[{"object":"Chair0","category":"chair","status":"validated"}]}), encoding="utf-8")
+        state = self.root / ".litereality/pipeline.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"stages": {"reconstruct": {"status": "completed"}}}), encoding="utf-8")
         d = self.snapshot()
         self.assertEqual(d["objects"][0]["stages"]["validation"], "confirmed")
         self.assertEqual(d["counts"]["confirmed"], 1)
@@ -178,6 +182,36 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(snapshot["seedValidation"], "stale")
         self.assertIsNone(snapshot["room"])
         self.assertFalse(any(".layout-migrations" in p or "/rejected/" in p for p in paths))
+
+    def test_selective_reconstruction_invalidation_marks_leftover_glb_noncurrent(self):
+        status = self.root / ".litereality/pipeline.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"stages": {"reconstruct": {"status": "invalidated"}}}), encoding="utf-8")
+        manifest = self.root / "scene_init/obj_stage/manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"objects": [{"object": "Chair0", "status": "validated"}]}), encoding="utf-8")
+        glb(self.root / "scene_init/obj_stage/reconstructed_objs/Chair0.glb")
+        row = next(x for x in self.snapshot()["objects"] if x["id"] == "Chair0")
+        self.assertTrue(row["availability"]["glb"])
+        self.assertFalse(row["availability"]["glbCurrent"])
+        self.assertEqual(row["stages"]["reconstruction"], "invalidated")
+        self.assertEqual(row["stages"]["validation"], "invalidated")
+
+    def test_rejected_authoring_outputs_are_not_shown_as_current(self):
+        status = self.root / ".litereality/pipeline.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"stages": {"reconstruct": {"status": "completed"}, "author": {"status": "rejected"}}}), encoding="utf-8")
+        generated = self.root / "realism_authoring/objects/Table0/generated"
+        glb(generated / "Table0.glb")
+        rejected = self.root / "realism_authoring/rejected/Table0/Room.py"
+        rejected.parent.mkdir(parents=True)
+        rejected.write_text("rejected recipe", encoding="utf-8")
+        row = next(x for x in self.snapshot()["objects"] if x["id"] == "Table0")
+        paths = {x["path"] for x in row["artifacts"]}
+        self.assertEqual(row["stages"]["authoring"], "rejected")
+        self.assertFalse(row["availability"]["glbCurrent"])
+        self.assertEqual(row["stages"]["validation"], "rejected")
+        self.assertFalse(any("/rejected/" in path for path in paths))
 
     def test_failed_or_rejected_seed_attestation_never_confirms_room(self):
         seed_attestation(self.root)

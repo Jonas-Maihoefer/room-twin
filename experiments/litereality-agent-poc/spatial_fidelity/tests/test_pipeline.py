@@ -56,3 +56,49 @@ def test_rgbd_source_frame_fingerprints_are_part_of_the_immutable_baseline(tmp_p
     with pytest.raises(BaselineError):
         ensure_baseline(source, tmp_path / "scene" / ".litereality", rgbd)
     assert load_baseline(tmp_path / "scene" / ".litereality" / "spatial_baseline.json")["baseline_fingerprint"] == fingerprint
+
+
+def test_compiled_evidence_is_bound_to_exact_blend_and_layout(tmp_path):
+    import hashlib
+    import json
+
+    from spatial_fidelity.pipeline import _compiled_evidence
+
+    blend, layout, manifest, evidence = (tmp_path / name for name in ("Room.blend", "room_layout.json", "manifest.json", "spatial_evidence.json"))
+    blend.write_bytes(b"deterministic blend fixture")
+    layout.write_text('{"objects": []}', encoding="utf-8")
+    manifest.write_text('{"assets": []}', encoding="utf-8")
+    digest = lambda path: "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    snapshot = {"schema": "room-twin-spatial-snapshot/v1", "evidence": "evaluated_blender_meshes"}
+    evidence.write_text(json.dumps({
+        "schema": "room-twin-compiled-spatial-evidence/v1",
+        "artifact": {"path": blend.name, "sha256": digest(blend)},
+        "layout_sha256": digest(layout), "manifest_sha256": digest(manifest), "snapshot": snapshot,
+    }), encoding="utf-8")
+    assert _compiled_evidence(evidence, blend, layout, manifest) == snapshot
+    blend.write_bytes(b"substituted artifact")
+    with pytest.raises(RuntimeError, match="does not match the current Room.blend"):
+        _compiled_evidence(evidence, blend, layout, manifest)
+
+
+def test_compiled_evidence_rejects_aabb_only_and_stale_layout(tmp_path):
+    import hashlib
+    import json
+
+    from spatial_fidelity.pipeline import _compiled_evidence
+
+    blend, layout, manifest, evidence = (tmp_path / name for name in ("Room.blend", "room_layout.json", "manifest.json", "spatial_evidence.json"))
+    blend.write_bytes(b"blend")
+    layout.write_text('{"objects": []}', encoding="utf-8")
+    manifest.write_text('{"assets": []}', encoding="utf-8")
+    digest = lambda path: "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    evidence.write_text(json.dumps({"schema": "room-twin-compiled-spatial-evidence/v1",
+                                    "artifact": {"path": blend.name, "sha256": digest(blend)},
+                                    "layout_sha256": digest(layout), "manifest_sha256": digest(manifest),
+                                    "snapshot": {"schema": "room-twin-spatial-snapshot/v1",
+                                                 "evidence": "compiled world AABBs"}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="not extracted from evaluated Blender meshes"):
+        _compiled_evidence(evidence, blend, layout, manifest)
+    layout.write_text('{"objects": [{"id": "changed"}]}', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="does not match the current room_layout.json"):
+        _compiled_evidence(evidence, blend, layout, manifest)

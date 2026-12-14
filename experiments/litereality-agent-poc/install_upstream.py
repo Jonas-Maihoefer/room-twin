@@ -112,6 +112,7 @@ def install(checkout: Path) -> None:
         _install_layout_fixes(package)
         _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
+        _install_compiled_geometry_exporter(package)
         print(f"Refreshed installed TRELLIS backend router in {checkout}")
         return
     if legacy_trellis_installed and not integration_installed:
@@ -123,6 +124,7 @@ def install(checkout: Path) -> None:
         _install_layout_fixes(package)
         _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
+        _install_compiled_geometry_exporter(package)
         print(f"Migrated existing university TRELLIS checkout in {checkout}")
         return
     if integration_installed and not cli_defaults_patched:
@@ -136,6 +138,7 @@ def install(checkout: Path) -> None:
         _install_layout_fixes(package)
         _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
+        _install_compiled_geometry_exporter(package)
         print(f"Updated LiteReality-Agent CLI defaults in {checkout}")
         return
     if integration_installed and cli_defaults_patched:
@@ -145,6 +148,7 @@ def install(checkout: Path) -> None:
         _install_layout_fixes(package)
         _install_layout_checkpoint_policy(package)
         _install_pipeline_resume_recovery(package)
+        _install_compiled_geometry_exporter(package)
         print(f"University TRELLIS integration is already installed in {checkout}")
         return
 
@@ -471,6 +475,7 @@ def install(checkout: Path) -> None:
     _install_layout_fixes(package)
     _install_layout_checkpoint_policy(package)
     _install_pipeline_resume_recovery(package)
+    _install_compiled_geometry_exporter(package)
     print(f"Installed university TRELLIS adapter into {checkout}")
     print("The original upstream checkout now has local PoC integration edits.")
 
@@ -483,6 +488,44 @@ def _replace_idempotently(source: str, filename: str, old: str, new: str) -> str
     if old_count == 1 and new_count == 0:
         return source.replace(old, new, 1)
     raise RuntimeError(f"Expected one known source block in {filename}; refusing an ambiguous patch.")
+
+
+def _install_compiled_geometry_exporter(package: Path) -> None:
+    """Install the Blender evaluated-mesh exporter and call it after every room compile."""
+    build = package / "room_ops" / "compile" / "build_from_room.py"
+    exporter = package / "room_ops" / "compile" / "room_twin_spatial_export.py"
+    source = build.read_text(encoding="utf-8")
+    marker = "# room-twin: compiled spatial evidence export v1"
+    if marker not in source:
+        old = '''    if not out_glb.is_file():
+        print(console.row("error", "Room.glb", f"missing   {detail}", "yellow"))
+        return 1
+'''
+        new = old + '''
+    # room-twin: compiled spatial evidence export v1
+    # Measure the saved Blender scene in a fresh process. The sidecar includes the exact
+    # Room.blend and room_layout.json digests and is required by the strict acceptance gate.
+    blend_path = preview / "Room.blend"
+    evidence_path = preview / "spatial_evidence.json"
+    exporter_path = Path(__file__).with_name("room_twin_spatial_export.py")
+    spatial = subprocess.run([
+        blender, "-b", str(blend_path), "--python-exit-code", "1", "--python", str(exporter_path),
+        "--", str(blend_path), str(preview / "room_layout.json"), str(preview / "manifest.json"), str(evidence_path),
+    ], capture_output=True, text=True)
+    if spatial.returncode or not evidence_path.is_file():
+        evidence_path.unlink(missing_ok=True)
+        print(console.row("error", "spatial evidence", spatial.stderr[-1000:] or "Blender exporter failed", "yellow"))
+        return 1
+'''
+        source = _replace_idempotently(source, build.name, old, new)
+        build.write_text(source, encoding="utf-8")
+    source_exporter = HERE / "spatial_fidelity" / "blender_export.py"
+    if not source_exporter.is_file():
+        # Tests and relocations may override HERE before the moved package contains every file.
+        source_exporter = Path(__file__).resolve().parent / "spatial_fidelity" / "blender_export.py"
+    if not source_exporter.is_file():
+        raise RuntimeError(f"Compiled geometry exporter source is missing: {source_exporter}")
+    exporter.write_text(source_exporter.read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def _remove_layout_fidelity_clamp(source: str, filename: str) -> str:
@@ -1743,13 +1786,15 @@ def _room_twin_restore_rejected_recipe(context: RunContext, stage: str, path, pr
             '            and (self.by_name[name].is_complete is None or self.by_name[name].is_complete(context))\n'
             '            and (name not in {"ingest", "reconstruct", "seed", "author", "publish"}\n'
             '                 or _room_twin_spatial_gate(context, name, checkpoint=True))\n', 1)
-        text = text.replace(
-            '                    and dependency.is_complete(context)\n'
-            '                    # ROOM TWIN RECOVERY: reuse complete failed prerequisite\n',
-            '                    and dependency.is_complete(context)\n'
+        dependency_gate = (
             '                    and (prerequisite not in {"ingest", "reconstruct", "seed", "author", "publish"}\n'
             '                         or _room_twin_spatial_gate(context, prerequisite, checkpoint=True))\n'
-            '                    # ROOM TWIN RECOVERY: reuse complete failed prerequisite\n', 1)
+        )
+        if '_room_twin_spatial_gate(context, prerequisite, checkpoint=True)' not in text:
+            dep_anchor = '                    and dependency.is_complete(context)\n'
+            if text.count(dep_anchor) != 1:
+                raise RuntimeError("Pinned runner prerequisite completion boundary changed; refusing spatial gate patch")
+            text = text.replace(dep_anchor, dep_anchor + dependency_gate, 1)
         if ('_room_twin_spatial_gate(context, name, checkpoint=True)' not in text
                 or '_room_twin_spatial_gate(context, prerequisite, checkpoint=True)' not in text):
             raise RuntimeError("Pinned runner prerequisite reuse boundary changed; refusing spatial gate patch")
