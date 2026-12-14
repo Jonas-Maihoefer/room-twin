@@ -794,6 +794,8 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
 
     output_root = tmp_path / "custom-output"
@@ -852,6 +854,25 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     assert executions == [True]
 
 
+def test_pipeline_scene_and_nested_scene_data_paths_use_canonical_helpers(tmp_path, upstream):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.scene_init import paths
+    from unittest.mock import patch
+
+    scan = "studio-scan"
+    output_root = tmp_path / "arbitrary-output"
+    context = RunContext.resolve(scan, output_root=output_root)
+    with patch.dict(os.environ, context.environment, clear=True):
+        paths.set_scan(scan)
+        scene_data = paths.scene_data_dir(scan)
+    assert context.scene_dir == output_root / scan
+    assert context.state_path == output_root / scan / ".litereality" / "pipeline.json"
+    assert scene_data == (
+        output_root / scan / "scene_init" / "obj_stage" / "object_init"
+        / "input" / "scene_data" / scan
+    )
+
+
 def test_pipeline_runner_persists_scan_run_and_stage_usage_context(monkeypatch, tmp_path, upstream):
     from litereality_agent.pipeline.context import RunContext
     from litereality_agent.pipeline.result import StageResult, StageStatus
@@ -881,6 +902,8 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
 
     output_root = tmp_path / "output"
@@ -917,6 +940,8 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
 
 
 def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp_path, upstream):
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
 
     output_root = tmp_path / "output"
@@ -940,6 +965,8 @@ def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp
 def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkeypatch, tmp_path, upstream):
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
     from unittest.mock import patch
 
@@ -2191,6 +2218,25 @@ def test_pinned_upstream_rejects_excessive_repair_and_migrates_install(upstream)
     assert "_room_twin_clamp_fidelity" not in migrated
     install(upstream.checkout)
     assert converge_path.read_text(encoding="utf-8") == migrated
+
+
+def test_repeated_upstream_install_retains_layout_completion_guards(upstream):
+    package = upstream.checkout / "src" / "litereality_agent"
+    guarded = {
+        "pipeline/scene_init/ingest/__init__.py": "layout_checkpoint_current",
+        "pipeline/scene_init/reconstruct/__init__.py": "layout_checkpoint_current",
+        "pipeline/scene_init/seed.py": "layout_checkpoint_current",
+        "pipeline/realism_authoring/author/__init__.py": "layout_checkpoint_current",
+        "pipeline/room_qc/publish/__init__.py": "layout_checkpoint_current",
+    }
+    before = {relative: (package / relative).read_bytes() for relative in guarded}
+    assert all(marker in (package / relative).read_text(encoding="utf-8")
+               for relative, marker in guarded.items())
+    install(upstream.checkout)
+    after = {relative: (package / relative).read_bytes() for relative in guarded}
+    assert all(marker in (package / relative).read_text(encoding="utf-8")
+               for relative, marker in guarded.items())
+    assert before == after
 
 
 def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_numeric(

@@ -31,7 +31,7 @@ if ($actualRevision -ne $expectedRevision) {
 # This migration is read-only for conversion/reconstruction outputs and refuses incomplete provenance.
 $scanName = Split-Path -Leaf $Scan
 $migrationScript = Join-Path $PSScriptRoot 'migrate_layout_checkpoint.py'
-& $python $migrationScript (Join-Path $outputPath $scanName) --upstream-root $upstreamRoot
+& $python $migrationScript (Join-Path $outputPath $scanName) --scan $scanName --upstream-root $upstreamRoot
 if ($LASTEXITCODE -ne 0) {
     throw "Layout checkpoint migration failed; pipeline resume was blocked."
 }

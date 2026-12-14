@@ -925,10 +925,21 @@ def layout_checkpoint_current(scene_data_dir):
     ):
         path = package / relative
         text = path.read_text(encoding="utf-8")
-        if "_room_twin_original_complete" in text:
-            continue
         start = text.index("def complete(context: RunContext) -> bool:")
         end = text.index("\n\ndef run(", start)
+        public_complete = text[start:end]
+        if "if not layout_checkpoint_current" in public_complete:
+            continue
+
+        # A previous installer version could leave the helper behind while a later
+        # reconstruction-cache patch rewrote the public complete() function. Remove
+        # that stale helper, then wrap the current implementation again.
+        helper_start = text.find("def _room_twin_original_complete(context: RunContext) -> bool:")
+        if helper_start >= 0:
+            helper_end = text.index("\ndef complete(context: RunContext) -> bool:", helper_start)
+            text = text[:helper_start] + text[helper_end + 1:]
+            start = text.index("def complete(context: RunContext) -> bool:")
+            end = text.index("\n\ndef run(", start)
         original = text[start:end].replace(
             "def complete(context: RunContext) -> bool:",
             "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
@@ -993,6 +1004,16 @@ def _patch_reconstruction_completion(source: str) -> str:
         except (OSError, ValueError, RuntimeError, KeyError):
             return False
     return True'''
+    helper_start = source.find("def _room_twin_original_complete(context: RunContext) -> bool:")
+    if helper_start >= 0:
+        helper_end = source.index("\ndef complete(context: RunContext) -> bool:", helper_start)
+        public_end = source.index("\n\ndef run(", helper_end + 1)
+        public_complete = source[helper_end + 1:public_end]
+        if "if not layout_checkpoint_current" in public_complete:
+            guarded = replacement.replace(
+                "def complete(context: RunContext) -> bool:",
+                "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
+            return source[:helper_start] + guarded + source[helper_end:]
     return source[:start] + replacement + source[end:]
 
 

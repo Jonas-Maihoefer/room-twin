@@ -4,6 +4,7 @@ import math
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -76,10 +77,27 @@ def _migration_modules(monkeypatch, compatible=False):
     module("litereality_agent.pipeline.scene_init")
     module("litereality_agent.pipeline.scene_init.layout")
     module("litereality_agent.pipeline.scene_init.layout.stage",
-           layout_checkpoint_current=lambda scene: compatible)
+           layout_checkpoint_current=lambda scene: compatible and (Path(scene) / "layout_report.json").is_file())
     module("litereality_agent.pipeline.scene_init.ingest")
     module("litereality_agent.pipeline.scene_init.ingest.merge_boxes",
            policy_current=lambda scene: True)
+    class Context:
+        def __init__(self, scene, output):
+            self.scene_dir = scene
+            self.output_root = output
+            self.state_path = scene / ".litereality" / "pipeline.json"
+            self.environment = {"LITEREALITY_FINAL": str(output), "LITEREALITY_OUTPUT": str(output)}
+    class RunContext:
+        @classmethod
+        def resolve(cls, scan, *, output_root):
+            output = Path(output_root)
+            return Context(output / scan, output)
+    module("litereality_agent.pipeline.context", RunContext=RunContext)
+    def scene_data_dir(scan):
+        output = Path(__import__("os").environ["LITEREALITY_FINAL"])
+        return output / scan / "scene_init" / "obj_stage" / "object_init" / "input" / "scene_data" / scan
+    module("litereality_agent.pipeline.scene_init.paths", scene_data_dir=scene_data_dir,
+           set_scan=lambda _scan: None)
     def shell_from_scene_data(probe):
         return {"objects": {"Storage0": {"center": [0, 0, 0], "size": [1, 1, 1], "yaw": 0}}}
     module("litereality_agent.pipeline.scene_init.layout.adapter",
@@ -87,21 +105,25 @@ def _migration_modules(monkeypatch, compatible=False):
 
 
 def _legacy_migration_scene(tmp_path):
-    scene = tmp_path / "scene"
-    scene.mkdir()
+    scan = "kitchen-north"
+    output = tmp_path / "output"
+    scene = output / scan
+    scene.mkdir(parents=True)
+    scene_data = scene / "scene_init" / "obj_stage" / "object_init" / "input" / "scene_data" / scan
+    scene_data.mkdir(parents=True)
     upstream = tmp_path / "upstream"
     (upstream / ".git").mkdir(parents=True)
-    extracted = scene / "objects.extracted.pkl"
+    extracted = scene_data / "objects.extracted.pkl"
     extracted.write_bytes(b"original-extraction")
-    pre_layout = scene / "objects.pre_layout.pkl"
+    pre_layout = scene_data / "objects.pre_layout.pkl"
     pre_layout.write_bytes(b"merged-original-layout-input")
-    (scene / "objects.pkl").write_bytes(b"legacy-clamped-layout")
+    (scene_data / "objects.pkl").write_bytes(b"legacy-clamped-layout")
     baseline = {"source_key": hashlib.sha256(extracted.read_bytes() + FLOOR_POLICY).hexdigest(),
                 "shell": {"objects": {"Storage0": {"center": [0, 0, 0],
                                                             "size": [1, 1, 1], "yaw": 0}}}}
-    (scene / "layout_baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
-    (scene / "merge_review.json").write_text("{}", encoding="utf-8")
-    (scene / "layout_report.json").write_text('{"after": 0}', encoding="utf-8")
+    (scene_data / "layout_baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
+    (scene_data / "merge_review.json").write_text("{}", encoding="utf-8")
+    (scene_data / "layout_report.json").write_text('{"after": 0}', encoding="utf-8")
     state = {"run_id": "synthetic", "stages": {name: {"status": "completed"}
              for name in ("ingest", "reconstruct", "seed", "author", "publish", "simulate", "extra")}}
     (scene / ".litereality").mkdir()
@@ -110,57 +132,138 @@ def _legacy_migration_scene(tmp_path):
     (scene / "scene_init" / "scene_stage" / "room_init" / "Room.py").write_text("seed", encoding="utf-8")
     (scene / "realism_authoring" / "room").mkdir(parents=True)
     (scene / "realism_authoring" / "room" / "Room.py").write_text("authored", encoding="utf-8")
-    (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / "Chair0").mkdir(parents=True)
-    (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / "Chair0" / "reference.png").write_bytes(b"unaffected-reference")
+    (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / scan / "Chair0").mkdir(parents=True)
+    (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / scan / "Chair0" / "reference.png").write_bytes(b"unaffected-reference")
     (scene / "scene_init" / "obj_stage" / "reconstructed_objs").mkdir(parents=True)
     (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Chair0.glb").write_bytes(b"unaffected-asset")
     (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Storage0.glb").write_bytes(b"geometry-dependent-asset")
-    return scene, upstream, baseline
+    return scene, scene_data, upstream, baseline, scan
 
 
 def test_legacy_clamped_checkpoint_restores_immutable_baseline_and_invalidates_dependents(
         tmp_path, monkeypatch):
-    scene, upstream, baseline = _legacy_migration_scene(tmp_path)
+    scene, scene_data, upstream, baseline, scan = _legacy_migration_scene(tmp_path)
     _migration_modules(monkeypatch)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
-    baseline_bytes = (scene / "layout_baseline.json").read_bytes()
+    baseline_bytes = (scene_data / "layout_baseline.json").read_bytes()
 
-    assert migrate(scene, upstream) == "migrated"
-    assert (scene / "objects.pkl").read_bytes() == (scene / "objects.pre_layout.pkl").read_bytes()
-    assert (scene / "layout_baseline.json").read_bytes() == baseline_bytes
-    assert not (scene / "layout_report.json").exists()
+    assert migrate(scene, upstream, scan) == "migrated"
+    # This is the regression: the path passed by run_pipeline.ps1 is the pipeline
+    # scene root, while the actual layout checkpoint is nested in object_init/input.
+    assert not (scene / "objects.pkl").exists()
+    assert (scene_data / "objects.pkl").read_bytes() == (scene_data / "objects.pre_layout.pkl").read_bytes()
+    assert (scene_data / "layout_baseline.json").read_bytes() == baseline_bytes
+    assert not (scene_data / "layout_report.json").exists()
     state = json.loads((scene / ".litereality" / "pipeline.json").read_text())
     assert set(state["stages"]) == {"extra"}
     migration_dirs = list((scene / ".layout-migrations").iterdir())
     assert len(migration_dirs) == 1
     assert (migration_dirs[0] / "realism_authoring" / "room" / "Room.py").is_file()
     assert (migration_dirs[0] / "scene_init" / "scene_stage" / "room_init" / "Room.py").is_file()
-    assert (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / "Chair0" / "reference.png").read_bytes() == b"unaffected-reference"
+    assert (migration_dirs[0] / "scene_init" / "obj_stage" / "object_init" / "input" / "scene_data" / scan / "layout_report.json").is_file()
+    assert (migration_dirs[0] / "scene_data" / "objects.pkl.before-migration").read_bytes() == b"legacy-clamped-layout"
+    assert (scene / "scene_init" / "obj_stage" / "object_init" / "object_refs" / scan / "Chair0" / "reference.png").read_bytes() == b"unaffected-reference"
     assert (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Chair0.glb").read_bytes() == b"unaffected-asset"
     assert (scene / "scene_init" / "obj_stage" / "reconstructed_objs" / "Storage0.glb").read_bytes() == b"geometry-dependent-asset"
-    assert migrate(scene, upstream) == "migrated"  # stable, idempotent resume
+    # A resumed pipeline may write a failed attempt record before it reaches layout.
+    state["stages"]["ingest"] = {"status": "failed"}
+    state_path = scene / ".litereality" / "pipeline.json"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    assert migrate(scene, upstream, scan) == "migrated"  # safe on resume after partial progress
+    assert json.loads(state_path.read_text())["stages"]["ingest"]["status"] == "failed"
+
+
+def test_fresh_run_without_layout_checkpoint_is_allowed(tmp_path, monkeypatch):
+    scene = tmp_path / "output" / "studio-scan"
+    scene.mkdir(parents=True)
+    upstream = tmp_path / "upstream"
+    (upstream / ".git").mkdir(parents=True)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    assert migrate(scene, upstream, "studio-scan") == "fresh"
+    assert not (scene / ".litereality" / "layout_checkpoint_migration.json").exists()
+
+
+def test_objects_only_checkpoint_is_incomplete_not_fresh(tmp_path, monkeypatch):
+    scene = tmp_path / "output" / "capture"
+    scene.mkdir(parents=True)
+    scene_data = scene / "scene_init" / "obj_stage" / "object_init" / "input" / "scene_data" / "capture"
+    scene_data.mkdir(parents=True)
+    (scene_data / "objects.pkl").write_bytes(b"ambiguous-existing-geometry")
+    upstream = tmp_path / "upstream"
+    (upstream / ".git").mkdir(parents=True)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    with pytest.raises(RuntimeError, match="Conflicting/incomplete layout checkpoint"):
+        migrate(scene, upstream, "capture")
+    assert (scene_data / "objects.pkl").read_bytes() == b"ambiguous-existing-geometry"
+
+
+def test_interrupted_migration_resumes_from_journal_without_losing_evidence(tmp_path, monkeypatch):
+    scene, scene_data, upstream, _, scan = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    from migrate_layout_checkpoint import _atomic_copy
+    real_atomic_copy = _atomic_copy
+    failed = False
+
+    def interrupt_restore(source, destination):
+        nonlocal failed
+        if destination == scene_data / "objects.pkl" and not failed:
+            failed = True
+            raise OSError("simulated interruption after preserving legacy objects")
+        return real_atomic_copy(source, destination)
+
+    monkeypatch.setattr("migrate_layout_checkpoint._atomic_copy", interrupt_restore)
+    with pytest.raises(OSError, match="simulated interruption"):
+        migrate(scene, upstream, scan)
+    ledger_path = scene / ".litereality" / "layout_checkpoint_migration.json"
+    assert json.loads(ledger_path.read_text())["phase"] == "prepared"
+    quarantine = next((scene / ".layout-migrations").iterdir())
+    assert (quarantine / "realism_authoring" / "room" / "Room.py").is_file()
+    assert (quarantine / "scene_data" / "objects.pkl.before-migration").read_bytes() == b"legacy-clamped-layout"
+
+    monkeypatch.setattr("migrate_layout_checkpoint._atomic_copy", real_atomic_copy)
+    assert migrate(scene, upstream, scan) == "migrated"
+    assert (scene_data / "objects.pkl").read_bytes() == (scene_data / "objects.pre_layout.pkl").read_bytes()
+    assert json.loads(ledger_path.read_text())["phase"] == "complete"
+
+
+def test_corrupt_baseline_provenance_fails_before_mutation(tmp_path, monkeypatch):
+    scene, scene_data, upstream, _, scan = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    baseline_path = scene_data / "layout_baseline.json"
+    baseline = json.loads(baseline_path.read_text())
+    baseline["source_key"] = "conflicting-extraction"
+    baseline_path.write_text(json.dumps(baseline))
+    before = (scene_data / "objects.pkl").read_bytes()
+    with pytest.raises(RuntimeError, match="Immutable layout baseline does not match"):
+        migrate(scene, upstream, scan)
+    assert (scene_data / "objects.pkl").read_bytes() == before
+    assert (scene / "realism_authoring" / "room" / "Room.py").is_file()
 
 
 def test_current_compatible_layout_checkpoint_is_reused_without_mutation(tmp_path, monkeypatch):
-    scene, upstream, _ = _legacy_migration_scene(tmp_path)
+    scene, scene_data, upstream, _, scan = _legacy_migration_scene(tmp_path)
     _migration_modules(monkeypatch, compatible=True)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
-    before = (scene / "objects.pkl").read_bytes()
-    assert migrate(scene, upstream) == "current"
-    assert (scene / "objects.pkl").read_bytes() == before
-    assert (scene / "layout_report.json").is_file()
+    before = (scene_data / "objects.pkl").read_bytes()
+    assert migrate(scene, upstream, scan) == "current"
+    assert (scene_data / "objects.pkl").read_bytes() == before
+    assert (scene_data / "layout_report.json").is_file()
 
 
 def test_unknown_layout_provenance_fails_closed_without_mutation(tmp_path, monkeypatch):
-    scene, upstream, _ = _legacy_migration_scene(tmp_path)
+    scene, scene_data, upstream, _, scan = _legacy_migration_scene(tmp_path)
     _migration_modules(monkeypatch)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
-    (scene / "objects.pre_layout.pkl").unlink()
-    before = (scene / "objects.pkl").read_bytes()
-    with pytest.raises(RuntimeError, match="Cannot establish original layout input"):
-        migrate(scene, upstream)
-    assert (scene / "objects.pkl").read_bytes() == before
-    assert (scene / "layout_baseline.json").is_file()
+    (scene_data / "objects.pre_layout.pkl").unlink()
+    before = (scene_data / "objects.pkl").read_bytes()
+    with pytest.raises(RuntimeError, match="Conflicting/incomplete layout checkpoint"):
+        migrate(scene, upstream, scan)
+    assert (scene_data / "objects.pkl").read_bytes() == before
+    assert (scene_data / "layout_baseline.json").is_file()
 
 
 def test_installed_layout_policy_guards_all_downstream_completion_checks(tmp_path):
