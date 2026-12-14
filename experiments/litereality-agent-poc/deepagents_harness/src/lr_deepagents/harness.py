@@ -18,7 +18,7 @@ from .capability_tools import make_capability_tools
 from .events import AgentMessage, TextBlock, ist_fehler, uebersetze_update
 from .execution import DockerExecution, make_execution_tool
 from .file_tools import make_file_tools
-from .guard import ToolAllowlist
+from .guard import LocalRequestLimitRetry, ToolAllowlist, redact_gateway_key_identifier
 from .mcp_tools import make_mcp_tools
 from .model_factory import mark_successful_tool
 from .sandbox import PathPolicy
@@ -141,7 +141,8 @@ class DeepAgentsHarness:
                 agent = create_deep_agent(
                     model=self._model_factory(spec),
                     tools=tools,
-                    middleware=[TodoListMiddleware(), ToolAllowlist([t.name for t in tools] + ["write_todos"])],
+                    middleware=[TodoListMiddleware(), LocalRequestLimitRetry(),
+                                ToolAllowlist([t.name for t in tools] + ["write_todos"])],
                 )
                 config = {"recursion_limit": spec.max_turns * SCHRITTE_PRO_RUNDE + RESERVE_SCHRITTE}
                 recovery = (
@@ -294,7 +295,7 @@ class DeepAgentsHarness:
                 letzter_text = f"max_turns {spec.max_turns} reached"
             except Exception as fehler:  # noqa: BLE001
                 ergebnis.is_error = True
-                detail = str(fehler)
+                detail = redact_gateway_key_identifier(str(fehler))
                 if "429" in detail or "rate limit" in detail.lower() or "rate_limit" in detail.lower():
                     ergebnis.stopped = "rate limit exhausted; bounded client retries were exhausted"
                     letzter_text = f"rate-limit exhaustion: {detail}"
@@ -303,7 +304,7 @@ class DeepAgentsHarness:
                                     if first_failure else
                                     "unexpected agent termination after an empty or incomplete model response")
                 else:
-                    letzter_text = f"{type(fehler).__name__}: {fehler}"
+                    letzter_text = f"{type(fehler).__name__}: {detail}"
             finally:
                 if stream is not None:
                     await stream.aclose()
