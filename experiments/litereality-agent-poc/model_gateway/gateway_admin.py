@@ -23,9 +23,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = "http://127.0.0.1:4000"
 
-# Scoped aliases only; the virtual key cannot request arbitrary provider model identifiers.
+# Scoped stable aliases and the ordered agent model candidates.
+from resilience import MODELS
+
 ROLE_ALIASES = ["coding", "vision", "vision-multi", "author", "materials", "critic", "refine",
-                "procedural", "classify", "chair-judge", "completeness"]
+                "procedural", "classify", "chair-judge", "completeness", *MODELS]
 
 
 def read_env(path: Path) -> dict[str, str]:

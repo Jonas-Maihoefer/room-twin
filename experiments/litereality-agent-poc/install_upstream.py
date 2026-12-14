@@ -1142,8 +1142,13 @@ def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
             "        state = self._read_state(context)\n"
             "        run_id = state.setdefault(\"run_id\", uuid.uuid4().hex)  # room-twin: stable run context\n")
         text = _replace_once(text, runner.name,
+            "        run_id = state.setdefault(\"run_id\", uuid.uuid4().hex)  # room-twin: stable run context\n",
+            "        run_id = state.setdefault(\"run_id\", uuid.uuid4().hex)  # room-twin: stable run context\n"
+            "        from resilience import select_for_pipeline_run  # room-twin: locked coding model\n"
+            "        selected_agent_model = select_for_pipeline_run(state, context.state_path)\n")
+        text = _replace_once(text, runner.name,
             "                    with patch.dict(os.environ, context.environment, clear=True):",
-            "                    with patch.dict(os.environ, {**context.environment, \"LR_RUN_ID\": run_id, \"LR_STAGE_ID\": stage.name}, clear=True):")
+            "                    with patch.dict(os.environ, {**context.environment, \"LR_RUN_ID\": run_id, \"LR_SELECTED_AGENT_MODEL\": selected_agent_model, \"LR_STAGE_ID\": stage.name}, clear=True):")
     state_run = '        run_id = state.setdefault("run_id", uuid.uuid4().hex)  # room-twin: stable run context'
     if state_run in text and "room-twin: persist run identity" not in text:
         text = text.replace(state_run, state_run + '\n        self._write_state(context, state)  # room-twin: persist run identity', 1)

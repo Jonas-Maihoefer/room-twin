@@ -22,14 +22,25 @@ def test_model_factory_uses_role_and_ignores_legacy_model(tmp_path, monkeypatch)
     monkeypatch.setenv("LR_GATEWAY_TIMEOUT_SECONDS", "31")
     model = make_model(SimpleNamespace(model="claude-opus-5", timeout_seconds=10), role="author")
 
-    assert model.model_name == "coding"
+    assert model.model_name == CODING_MODEL
     assert model.openai_api_base == "http://127.0.0.1:4999/v1"
     assert model.request_timeout == 31
-    assert model.max_retries == 2
+    assert model.max_retries == 0
     assert model.max_tokens == 8192
     assert model.reasoning_effort is None
     assert model.streaming is True and model.stream_usage is True
     assert effective_model("quality") == CODING_MODEL
+
+
+def test_model_factory_routes_the_run_locked_provider_model(tmp_path, monkeypatch):
+    client_env = tmp_path / ".env.client"
+    client_env.write_text("LITELLM_BASE_URL=http://127.0.0.1:4999\nLITELLM_VIRTUAL_KEY=sk-scoped-test\n")
+    monkeypatch.setenv("LITELLM_CLIENT_ENV", str(client_env))
+    monkeypatch.setenv("LR_SELECTED_AGENT_MODEL", "gwdg/glm-5.3")
+    model = make_model(SimpleNamespace(timeout_seconds=10), role="author")
+    assert model.model_name == "gwdg/glm-5.3"
+    assert effective_model("author") == "gwdg/glm-5.3"
+    assert model.reasoning_effort is None
 
 
 def test_procedural_model_gets_higher_response_budget_only_by_default(tmp_path, monkeypatch):
@@ -40,7 +51,7 @@ def test_procedural_model_gets_higher_response_budget_only_by_default(tmp_path, 
     procedural = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="procedural")
     layout = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="layout")
     author = make_model(SimpleNamespace(model="legacy", timeout_seconds=10), role="author")
-    assert procedural.model_name == author.model_name == "coding"
+    assert procedural.model_name == author.model_name == CODING_MODEL
     assert procedural.max_tokens == 16384
     assert layout.max_tokens == 2048
     assert author.max_tokens == 8192
