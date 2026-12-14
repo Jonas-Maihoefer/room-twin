@@ -28,6 +28,7 @@ credentials.json
 
 # Private captures and generated model output
 scan-captures/
+/outputs/
 
 ios/
 android/
