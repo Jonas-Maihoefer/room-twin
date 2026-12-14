@@ -2281,7 +2281,7 @@ def _install_procedural_checkpoint(package: Path) -> None:
                 checkpoint_current, publish_checkpoint,
             )
             # room-twin: validated procedural checkpoint
-            if not checkpoint_current(job.glb.parent):
+            if not checkpoint_current(job.glb.parent, job.image):
                 physics = await asyncio.to_thread(physics_report, job)
                 completeness = (await asyncio.to_thread(completeness_report, job)
                                 if physics.get("pass") is True else {"pass": False})
@@ -2305,6 +2305,9 @@ def _install_procedural_checkpoint(package: Path) -> None:
                     drop_build_recipe(job.glb.parent)'''
         text = _replace_once(text, generator.name, old_pass, new_pass)
         generator.write_text(text, encoding="utf-8")
+    elif "checkpoint_current(job.glb.parent)" in text:
+        text = text.replace("checkpoint_current(job.glb.parent)", "checkpoint_current(job.glb.parent, job.image)")
+        generator.write_text(text, encoding="utf-8")
     flow = package / "pipeline" / "scene_init" / "flow.py"
     text = flow.read_text(encoding="utf-8")
     text = _replace_idempotently(text, flow.name,
@@ -2312,8 +2315,25 @@ def _install_procedural_checkpoint(package: Path) -> None:
         '    if (recon / f"{name}.glb").is_file() and (recon / f"{name}.trellis.json").is_file():\n        return True')
     old = '''    return any(d.glob("*.glb")) and (d / "object.py").is_file() and (d / "object.md").is_file()'''
     new = '''    from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
+    work = config.work_root()
+    scan = config.current_scan()
+    opening_reference = work / "opening_refs" / scan / name / "reference_1024.png"
+    if opening_reference.is_file():
+        return checkpoint_current(d, opening_reference)
+    try:
+        routing = json.loads((work / "routing" / "routing_manifest.json").read_text(encoding="utf-8"))
+        entries = routing.get("scans", {}).get(scan, [])
+        references = [row["reference"] for row in entries if row.get("name") == name
+                      and row.get("route") == "procedural"]
+        return len(references) == 1 and checkpoint_current(d, references[0])
+    except (OSError, KeyError, TypeError, ValueError):
+        return False'''
+    previous = '''    from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
     return checkpoint_current(d)'''
-    text = _replace_idempotently(text, flow.name, old, new)
+    if previous in text:
+        text = _replace_once(text, flow.name, previous, new)
+    else:
+        text = _replace_idempotently(text, flow.name, old, new)
     flow.write_text(text, encoding="utf-8")
 
 

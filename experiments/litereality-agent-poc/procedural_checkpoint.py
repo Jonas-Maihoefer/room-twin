@@ -27,11 +27,13 @@ def _files(directory, reference):
     return [glbs[0], directory / "object.py", directory / "object.md", reference, *previews, *textures]
 
 
-def checkpoint_current(directory):
+def checkpoint_current(directory, expected_reference=None):
     directory = Path(directory)
     try:
         data = json.loads((directory / CHECKPOINT).read_text(encoding="utf-8"))
         if data.get("schema") != VERSION or not data.get("reference"):
+            return False
+        if expected_reference is not None and Path(data["reference"]).resolve() != Path(expected_reference).resolve():
             return False
         files = _files(directory, Path(data["reference"]))
         return data.get("fingerprints") == {str(path.resolve()): _digest(path) for path in files}

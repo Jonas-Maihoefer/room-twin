@@ -1028,7 +1028,8 @@ def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp
         helper.set_scan(context.scan)
         routing = helper.work_root() / "routing" / "routing_manifest.json"
         routing.parent.mkdir(parents=True)
-        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Cabinet0", "route": "procedural"}]}}))
+        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Cabinet0", "route": "procedural",
+                                                                  "reference": str(reference)}]}}))
     # There is no TRELLIS workload; the procedural GLB plus its source sentinels are complete.
     assert upstream.stage.complete(context) is True
 
@@ -1050,7 +1051,7 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
         routing.parent.mkdir(parents=True)
         routing.write_text(json.dumps({"scans": {context.scan: [
             {"name": "ChairCluster0", "route": "trellis"},
-            {"name": "Cabinet0", "route": "procedural"},
+            {"name": "Cabinet0", "route": "procedural", "reference": str(tmp_path / "procedural-reference.png")},
         ]}}), encoding="utf-8")
         chair_refs = helper.chair_clusters_root() / context.scan / "references"
         chair_refs.mkdir(parents=True)
@@ -2133,6 +2134,7 @@ def test_legacy_procedural_reuse_revalidates_all_gates(upstream, tmp_path, monke
     from litereality_agent.models.object_generation import generate
     from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
     from litereality_agent.pipeline.scene_init.flow import _asset_is_built
+    from litereality_agent.pipeline.scene_init import paths
 
     root = tmp_path / "asset"
     previews = root / "previews"
@@ -2142,6 +2144,13 @@ def test_legacy_procedural_reuse_revalidates_all_gates(upstream, tmp_path, monke
                  previews / "front.png", previews / "closed.png", reference):
         path.write_bytes(b"fixture")
     job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "fixture")
+    routing = tmp_path / "routing"
+    routing.mkdir()
+    (routing / "routing_manifest.json").write_text(json.dumps({"scans": {"scan": [
+        {"name": "asset", "route": "procedural", "reference": str(reference)}
+    ]}}), encoding="utf-8")
+    monkeypatch.setattr(paths, "work_root", lambda: tmp_path)
+    monkeypatch.setattr(paths, "current_scan", lambda: "scan")
     calls = []
     monkeypatch.setattr(generate, "verify_reasons", lambda _job: [])
     monkeypatch.setattr(generate, "physics_report", lambda _job: calls.append("physics") or {"pass": True})
