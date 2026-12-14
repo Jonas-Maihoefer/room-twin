@@ -21,12 +21,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.request
-from io import BytesIO
+from contextlib import closing
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 from typing import Callable
 
@@ -62,6 +64,33 @@ class BudgetExceeded(ImageStageError):
 
 class Cancelled(ImageStageError):
     pass
+
+
+@dataclass(frozen=True)
+class ImageBudgetLedger:
+    """Keep ambiguous attempts at their reserved cost, even after process exit."""
+
+    path: Path
+
+    def reserve(self, request_id, attempt, ctx, model, estimate, limit):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS image_attempts (
+                request_id TEXT, attempt INTEGER, run_id TEXT, asset TEXT, model TEXT,
+                estimate_usd REAL NOT NULL, actual_usd REAL,
+                PRIMARY KEY (request_id, attempt))""")
+            spent = db.execute(
+                "SELECT COALESCE(SUM(COALESCE(actual_usd, estimate_usd)), 0) FROM image_attempts"
+            ).fetchone()[0]
+            if spent + estimate > limit:
+                raise BudgetExceeded(f"{request_id}: shared image budget of {limit} USD exhausted")
+            db.execute("INSERT INTO image_attempts VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                       (request_id, attempt, ctx.run_id, ctx.object_name, model, estimate))
+
+    def settle(self, request_id, attempt, actual):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE image_attempts SET actual_usd = ? WHERE request_id = ? AND attempt = ?",
+                       (actual, request_id, attempt))
 
 
 def urllib_transport(url: str, body: dict, key: str, timeout: float) -> tuple[int, dict, object]:
@@ -155,6 +184,8 @@ class ImageClient:
         result = ImageResult(request_id, None, None, None, 0, None)
         attempt = 0
         last_error = None
+        ledger_path = os.environ.get("LR_IMAGE_BUDGET_LEDGER")
+        ledger = ImageBudgetLedger(Path(ledger_path)) if ledger_path else None
         for m_index, model in enumerate(models):
             for try_no in range(self.max_retries + 1):
                 if cancel is not None and cancel.is_set():
@@ -174,8 +205,21 @@ class ImageClient:
                     raise BudgetExceeded(f"{request_id}: budget {self.budget_usd} USD would be exceeded")
                 attempt += 1
                 try:
+                    if ledger:
+                        # Published flat image pricing reaches $0.036 at 4K.
+                        # Reserve $0.05 for any resolution until actual cost is known.
+                        ledger.reserve(request_id, attempt, ctx, model, DEFAULT_EST_USD, self.budget_usd)
                     rec, png, media, retry_after, retryable = self._attempt(
                         ctx, request_id, attempt, m_index > 0, role, model, {**body_base, "model": model})
+                    if ledger and rec.cost_status == "known":
+                        ledger.settle(request_id, attempt, rec.cost_usd)
+                        if rec.cost_usd > DEFAULT_EST_USD:
+                            self.blocked = f"charge for {request_id} exceeded the configured reservation"
+                except BudgetExceeded as exc:
+                    with self._lock:
+                        self._reserved_usd -= estimate
+                    self._skip(ctx, result, request_id, attempt, m_index > 0, role, model, "skipped_budget", str(exc))
+                    raise
                 except BaseException:
                     with self._lock:
                         self._reserved_usd -= estimate

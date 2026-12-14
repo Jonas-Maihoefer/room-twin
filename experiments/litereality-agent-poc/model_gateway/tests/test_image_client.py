@@ -157,6 +157,24 @@ def test_spent_accumulates_and_stops_the_next_request(tmp_path):
     assert len(transport.calls) == 1
 
 
+@pytest.mark.parametrize("charge_known", [True, False])
+def test_experiment_ledger_accounts_for_previous_process(tmp_path, monkeypatch, charge_known):
+    monkeypatch.setenv("LR_IMAGE_BUDGET_LEDGER", str(tmp_path / "experiment.sqlite"))
+    first, _, _, ctx = make(tmp_path, {FLUX: [ok(cost=0.009 if charge_known else None)]}, budget=0.06)
+    first.generate(ctx, "p", PNG, [FLUX])
+    next_dir = tmp_path / "another-run"
+    next_dir.mkdir()
+    resumed, transport, log, ctx = make(next_dir, {FLUX: [ok()]}, budget=0.06)
+    if charge_known:
+        resumed.generate(ctx, "p", PNG, [FLUX])
+        assert len(transport.calls) == 1
+    else:
+        with pytest.raises(ic.BudgetExceeded, match="shared image budget"):
+            resumed.generate(ctx, "p", PNG, [FLUX])
+        assert not transport.calls
+        assert log.read()[0]["status"] == "skipped_budget"
+
+
 def test_unknown_cost_keeps_image_but_blocks_further_requests(tmp_path):
     client, transport, log, ctx = make(tmp_path, {FLUX: [ok(cost=None), ok()]})
     res = client.generate(ctx, "p", PNG, [FLUX])

@@ -10,7 +10,11 @@ param(
 
     [switch]$ContinueAfterSeedApproval,
 
-    [string]$RoomPlanSource
+    [string]$RoomPlanSource,
+
+    [switch]$IngestOnly,
+
+    [string]$ImageBudgetLedger
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,9 +67,13 @@ $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
 $env:LR_REQUEST_RECORDS = Join-Path $runRoot 'request_records.jsonl'
 $env:LR_DINO_USAGE_LOG = Join-Path $runRoot 'dino_usage.jsonl'
 $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv
-# The author previously exhausted all 8,192 output tokens on hidden reasoning.
-# Low reasoning preserves tool use and leaves room for a concise repair proposal.
-$env:LR_DEEPSEEK_REASONING_EFFORT = 'low'
+if (-not $env:LR_DEEPSEEK_REASONING_EFFORT) { $env:LR_DEEPSEEK_REASONING_EFFORT = 'high' }
+if (-not $env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT) { $env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT = 'high' }
+if (-not $env:LR_GATEWAY_MAX_TOKENS) { $env:LR_GATEWAY_MAX_TOKENS = '16384' }
+if (-not $env:LR_LAYOUT_GATEWAY_MAX_TOKENS) { $env:LR_LAYOUT_GATEWAY_MAX_TOKENS = $env:LR_GATEWAY_MAX_TOKENS }
+$env:LR_RUN_ID = Split-Path -Leaf $runRoot
+if ($ImageBudgetLedger) { $env:LR_IMAGE_BUDGET_LEDGER = $ImageBudgetLedger }
+if ($IngestOnly -and $ContinueAfterSeedApproval) { throw 'Select only one stage boundary.' }
 
 $authoringRoot = Join-Path $outputPath 'input\realism_authoring'
 $acceptancePath = Join-Path $authoringRoot 'room_preview\author_acceptance.json'
@@ -165,7 +173,10 @@ if (Test-Path -LiteralPath $acceptancePath) {
 
 Push-Location $repoRoot
 try {
-    if ($ContinueAfterSeedApproval) {
+    if ($IngestOnly) {
+        & $python -m litereality_agent.cli run $Scan --use-dino --strict --through ingest --output-root $outputPath
+    }
+    elseif ($ContinueAfterSeedApproval) {
         & $python -m litereality_agent.cli run $Scan --from author --through publish --strict --author-provider deepagents --author-profile resume --output-root $outputPath
     }
     else {
