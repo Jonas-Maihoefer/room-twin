@@ -11,7 +11,8 @@ from typing import Any
 
 # Deliberately skip datasets and operational logs: the inspector is for visual artifacts,
 # not a general filesystem browser or a telemetry/log viewer.
-SKIP_DIRS = {"rgbd", "usdz_files", "_responses", "logs", ".git", "__pycache__", ".live"}
+SKIP_DIRS = {"rgbd", "usdz_files", "_responses", "logs", ".git", "__pycache__", ".live",
+             ".layout-migrations", "quarantine", "quarantined", "rejected", "invalidated", "stale"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_EXTS = IMAGE_EXTS | {".glb", ".txt", ".md", ".py", ".json"}
 DENY_NAMES = {".env", ".env.local", ".env.production", "credentials.json", "secrets.json"}
@@ -63,6 +64,59 @@ def _valid_glb(path: Path) -> bool:
         return False
 
 
+def _archived_component(name: str) -> bool:
+    value = name.casefold().replace("_", "-")
+    return value in SKIP_DIRS or value.startswith(("quarantine-", "quarantined-", "rejected-", "invalidated-", "stale-"))
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _seed_attestation(root: Path, pipeline: Any) -> str:
+    """Trust a seed only when its strict report still matches active geometry outputs."""
+    stages = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
+    seed = stages.get("seed", {}) if isinstance(stages, dict) else {}
+    status = str(seed.get("status", "unknown")).casefold() if isinstance(seed, dict) else "unknown"
+    if status in {"invalidated", "stale"}:
+        return "stale"
+    if status in {"rejected", "failed", "error"}:
+        return "rejected"
+    if status not in {"completed", "complete", "succeeded", "success", "reused"}:
+        return "unknown"
+    report_path = root / ".litereality" / "spatial_fidelity" / "seed.json"
+    if _safe_relative(report_path, root) is None:
+        return "unverified"
+    record = _json(report_path)
+    report = record.get("report") if isinstance(record, dict) else None
+    compiled = report.get("compiled_scene") if isinstance(report, dict) else None
+    if (not isinstance(record, dict) or record.get("schema") != "room-twin-spatial-attestation/1"
+            or record.get("stage") != "seed" or record.get("passed") is not True
+            or record.get("policy") != "strict" or not isinstance(report, dict)
+            or report.get("passed") is not True or not isinstance(compiled, dict)
+            or compiled.get("passed") is not True):
+        return "rejected" if isinstance(record, dict) and record.get("passed") is False else "unverified"
+    expected = record.get("output_fingerprints")
+    if not isinstance(expected, dict):
+        return "unverified"
+    active = {
+        "Room.py": root / "scene_init/scene_stage/room_init/room/Room.py",
+        "room_layout.json": root / "scene_init/scene_stage/room_init/room_preview/room_layout.json",
+        "Room.blend": root / "scene_init/scene_stage/room_init/room_preview/Room.blend",
+    }
+    for name, path in active.items():
+        try:
+            if not path.is_file() or expected.get(name) != "sha256:" + _sha256(path):
+                return "stale"
+        except OSError:
+            return "stale"
+    return "validated"
+
+
 class Inspector:
     """Build small snapshots from a run directory. No writes or generated-code execution."""
 
@@ -77,10 +131,13 @@ class Inspector:
         for base, dirs, names in os.walk(self.root, followlinks=False):
             base_path = Path(base)
             tail = base_path.parts
+            if any(_archived_component(x) for x in tail[len(self.root.parts):]):
+                dirs[:] = []
+                continue
             in_object_container = any(x in {"parsed_images", "object_refs", "opening_refs", "references", "objects", "procedural_objs", "generated_objects"} for x in tail[-3:])
             if in_object_container:
                 self._object_dirs.update(d for d in dirs if OBJECT_ID.fullmatch(d) and not d.startswith("ChairCluster"))
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (base_path / d).is_symlink()]
+            dirs[:] = [d for d in dirs if not _archived_component(d) and not (base_path / d).is_symlink()]
             for name in names:
                 path = base_path / name
                 rel = _safe_relative(path, self.root)
@@ -114,6 +171,7 @@ class Inspector:
             manifest = {}
         stage_map = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
         stage_map = stage_map if isinstance(stage_map, dict) else {}
+        seed_validation = _seed_attestation(self.root, pipeline)
         objects: dict[str, dict[str, Any]] = {}
         reconstruct_stage = stage_map.get("reconstruct", {})
         reconstruct_stage = reconstruct_stage if isinstance(reconstruct_stage, dict) else {}
@@ -203,8 +261,11 @@ class Inspector:
                 item = by_rel[rel].copy()
                 item["readable"] = _valid_glb(path)
                 rooms.append(item)
-        rooms.sort(key=lambda x: x["mtime"], reverse=True)
-        room = next((r for r in rooms if r["readable"]), None)
+        for item in rooms:
+            item["validation"] = seed_validation if "scene_init" in Path(item["path"]).parts else "unknown"
+            item["current"] = item["readable"] and item["validation"] == "validated"
+        rooms.sort(key=lambda x: (x["current"], x["mtime"]), reverse=True)
+        room = next((r for r in rooms if r["current"]), None)
         scan = self.root.name
         if isinstance(pipeline, dict) and isinstance(pipeline.get("scan"), str):
             scan = pipeline["scan"]
@@ -212,7 +273,7 @@ class Inspector:
         available_glb = sum(x["availability"]["glb"] for x in object_rows)
         confirmed = sum(x["stages"]["validation"] == "confirmed" for x in object_rows)
         last_mtime = max((x[2] for x in files), default=0)
-        return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
+        return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "seedValidation": seed_validation, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
 
     @staticmethod
     def _category(oid: str) -> str:

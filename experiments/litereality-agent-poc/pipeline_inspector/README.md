@@ -28,7 +28,7 @@ The inspector discovers runs below `--runs-root` through `/api/runs` and polls t
 
 It correlates projected crops (`parsed_images`), source evidence images, object/opening references, prompts, reference images and `reference_meta.json`, procedural source/render artifacts and GLBs. Shared chair cluster files are linked to member IDs without claiming a per-chair mesh. Discovery skips RGB-D datasets, USDZ files, raw request/trace logs and common scratch paths. It does not recursively serve arbitrary paths.
 
-Persisted `.litereality/pipeline.json` stage states are shown as recorded. Artifact presence is shown as availability, not proof of stage execution. Validation is `confirmed` only when available per-object metadata explicitly reports completion/validation and a GLB exists. No current stage is inferred from absent output. A room candidate is selected by newest modification time among known `Room.glb` locations and must have a complete GLB v2 header before the browser tries to load it.
+Persisted `.litereality/pipeline.json` stage states are shown as recorded, including reused, failed, rejected, stale and invalidated states. Artifact presence is shown as availability, not proof of stage execution. Per-object QC metadata is distinct from integrated spatial fidelity. The room viewer only loads a seed GLB when the seed stage is complete/reused, a strict spatial attestation passes for both recipe and compiled scene, and its recorded hashes still match the active `Room.py`, `room_layout.json` and `Room.blend`. Missing or mismatched evidence leaves the room hidden and marks the seed unverified or stale. Quarantine, migration, rejected, invalidated and stale directory trees are excluded from current-artifact discovery. A successfully attested seed with no author or publish stage is shown as `seed ready`, matching the intentional stop after seed generation.
 
 ## Supported artifact types
 
@@ -56,7 +56,8 @@ Tests use temporary fixture directories and verify failed, finished, incomplete 
 ## Known limitations and next steps
 
 - Three.js comes from a CDN; package it locally if offline browser use becomes necessary.
+- The inspector checks the persisted strict seed report and output hashes; it does not rerun the spatial validator or independently verify the attestation's provenance chain.
 - The first version uses file-tree conventions plus the existing manifest and does not interpret every upstream trace format.
 - Camera source metadata is available as related JSON paths; this version does not build a dedicated camera metadata table or compare an unpreserved pre-DINO crop.
-- The inspected Issue #30 run is failed at reconstruction and has no reconstructed GLBs or assembled room output yet. Other runs remain available in the picker.
+- Runs without current seed attestations remain selectable, but any room GLB is withheld from the current validated room viewer.
 - Future work can add focused readers for additional upstream manifests and validation reports, with fixtures for each new layout. No generated source should be executed.
