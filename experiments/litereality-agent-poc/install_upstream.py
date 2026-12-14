@@ -1150,10 +1150,14 @@ def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
     if "room-twin: locked coding model" not in text:
         persist_identity = "        self._write_state(context, state)  # room-twin: persist run identity"
         text = _replace_once(text, runner.name, persist_identity,
-            persist_identity + "\n        from resilience import select_for_pipeline_run  # room-twin: locked coding model\n"
+            persist_identity + "\n        from litereality_agent.models.gateway_vlm import select_for_pipeline_run"
+            "  # room-twin: locked coding model\n"
             "        selected_agent_model = select_for_pipeline_run(state, context.state_path)")
         text = _replace_once(text, runner.name, '"LR_RUN_ID": run_id, "LR_STAGE_ID": stage.name',
             '"LR_RUN_ID": run_id, "LR_SELECTED_AGENT_MODEL": selected_agent_model, "LR_STAGE_ID": stage.name')
+    text = text.replace("from resilience import select_for_pipeline_run  # room-twin: locked coding model",
+                        "from litereality_agent.models.gateway_vlm import select_for_pipeline_run"
+                        "  # room-twin: locked coding model")
     runner.write_text(text, encoding="utf-8")
 
 

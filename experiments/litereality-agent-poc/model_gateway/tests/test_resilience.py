@@ -177,8 +177,9 @@ def test_run_selection_is_retained_and_metadata_has_no_key_values(tmp_path, monk
 
 def test_explicit_model_change_reprobes_and_records_prior_model(tmp_path, monkeypatch):
     monkeypatch.setattr(resilience, "load_experiment_env", lambda: {
-        "TUDAGPT2_API_KEY_1": "secret-one", "TUDAGPT2_AGENT_MODEL": "gwdg/glm-5.3",
+        "TUDAGPT2_API_KEY_1": "secret-one", "TUDAGPT2_AGENT_MODEL": "auto",
         "TUDAGPT2_MODEL_PROBE_TIMEOUT_SECONDS": "100"})
+    monkeypatch.setenv("TUDAGPT2_AGENT_MODEL", "gwdg/glm-5.3")
     async def probe(**kwargs):
         assert kwargs["mode"] == "explicit" and kwargs["explicit_model"] == "gwdg/glm-5.3"
         return "gwdg/glm-5.3", {"mode": "explicit", "selected_model": "gwdg/glm-5.3", "models_tested": []}

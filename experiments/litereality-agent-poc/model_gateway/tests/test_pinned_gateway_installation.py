@@ -57,7 +57,15 @@ def test_combined_installation_contains_gateway_patches(monkeypatch, tmp_path):
     install(checkout)  # migrate a pre-model-selection runner with existing run identities
     upgraded_runner = runner_path.read_text(encoding="utf-8")
     assert upgraded_runner.count("select_for_pipeline_run(state, context.state_path)") == 1
+    assert "from litereality_agent.models.gateway_vlm import select_for_pipeline_run" in upgraded_runner
     assert '"LR_SELECTED_AGENT_MODEL": selected_agent_model' in upgraded_runner
+    subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import sys; sys.path.insert(0, sys.argv[1]); "
+         "from litereality_agent.models.gateway_vlm import select_for_pipeline_run; "
+         "assert callable(select_for_pipeline_run)", str(checkout / "src")],
+        check=True,
+    )
     expected = {
         package / "models" / "gateway_vlm.py": "issue #29: routed through the litellm gateway",
         package / "agent" / "tools" / "_vlm.py": "issue #29: routed through the litellm gateway",

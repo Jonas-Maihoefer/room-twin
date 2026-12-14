@@ -348,7 +348,7 @@ def select_for_pipeline_run(state: dict, state_path: Path) -> str:
     env = dict(os.environ)
     env.update(configured)
     aliases = validate_credentials(env)
-    mode_value = (env.get("TUDAGPT2_AGENT_MODEL") or "auto").strip()
+    mode_value = (os.environ.get("TUDAGPT2_AGENT_MODEL") or configured.get("TUDAGPT2_AGENT_MODEL") or "auto").strip()
     timeout_s = float(env.get("TUDAGPT2_MODEL_PROBE_TIMEOUT_SECONDS") or "100")
     if not (1 <= timeout_s <= 100):
         raise ValueError("TUDAGPT2_MODEL_PROBE_TIMEOUT_SECONDS must be between 1 and 100 seconds.")
