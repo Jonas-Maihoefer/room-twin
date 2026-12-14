@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .artifacts import Inspector, SKIP_DIRS, _json
+from .artifacts import Inspector, SKIP_DIRS, _json, _seed_attestation
 
 
 class RunCatalog:
@@ -44,12 +44,31 @@ class RunCatalog:
             stages = stages if isinstance(stages, dict) else {}
             values = [str(v.get("status", "")).lower() for v in stages.values() if isinstance(v, dict)]
             terminal = str(status.get("status", "")).lower() if isinstance(status, dict) else ""
-            if terminal in {"failed", "error"} or "failed" in values:
+            seed_status = str(stages.get("seed", {}).get("status", "")).lower() if isinstance(stages.get("seed"), dict) else ""
+            seed_validation = _seed_attestation(candidate, status)
+            if terminal in {"failed", "error", "rejected"} or any(v in {"failed", "error", "rejected"} for v in values):
                 outcome = "failed"
-            elif terminal in {"completed", "complete", "succeeded", "success"} or len(values) >= 5 and all(v in {"completed", "complete", "succeeded", "success"} for v in values):
-                outcome = "completed"
             elif "running" in values or "in_progress" in values:
                 outcome = "running"
+            elif seed_status in {"invalidated", "stale"} or seed_validation == "stale":
+                outcome = "stale"
+            elif seed_status in {"completed", "complete", "succeeded", "success", "reused"} and seed_validation != "validated":
+                outcome = "incomplete"
+            elif seed_validation == "validated":
+                downstream = [str(stages.get(name, {}).get("status", "")).lower()
+                              for name in ("author", "publish") if isinstance(stages.get(name), dict)]
+                if not downstream or all(value in {"", "unknown", "pending", "skipped"} for value in downstream):
+                    outcome = "seed ready"
+                elif all(str(stages.get(name, {}).get("status", "")).lower()
+                         in {"completed", "complete", "succeeded", "success", "reused"}
+                         for name in ("author", "publish")):
+                    outcome = "completed"
+                else:
+                    outcome = "incomplete"
+            elif terminal in {"completed", "complete", "succeeded", "success"} or len(values) >= 5 and all(v in {"completed", "complete", "succeeded", "success", "reused"} for v in values):
+                outcome = "completed"
+            elif any(v in {"invalidated", "stale"} for v in values):
+                outcome = "stale"
             else:
                 outcome = "incomplete"
             markers = [candidate / ".litereality" / "pipeline.json", candidate / "scene_init", candidate / "realism_authoring"]

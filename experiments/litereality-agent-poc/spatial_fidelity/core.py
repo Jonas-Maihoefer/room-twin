@@ -191,6 +191,21 @@ def from_roomplan(room: dict, *, source_id: str, metadata: dict | None = None,
                 if length > EPS: g["wall_offset"] = sum((g["position"][i]-wall["start"][i])*ax[i]/length for i in range(3))
             if g["id"] in snap["openings"]: snap["diagnostics"].append({"severity":"blocking","code":"duplicate_identity","entity":g["id"]})
             else: snap["openings"][g["id"]] = g
+    # Optional measured architecture extensions are part of the immutable source document,
+    # not inferred from Room.py. They let captures that carry an explicit surveyed ceiling
+    # plane or floor outline participate in the strict policy.
+    if room.get("ceiling_elevation") is not None:
+        value = room["ceiling_elevation"]
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            snap["ceiling_elevation"] = float(value)
+        else:
+            snap["diagnostics"].append({"severity": "blocking", "code": "invalid_ceiling_elevation", "entity": "ceiling"})
+    if room.get("floor_polygon") is not None:
+        polygon = room["floor_polygon"]
+        if isinstance(polygon, list) and len(polygon) >= 3 and all(_finite(point) and len(point) == 2 for point in polygon):
+            snap["floor_polygon"] = [[float(point[0]), float(point[1])] for point in polygon]
+        else:
+            snap["diagnostics"].append({"severity": "blocking", "code": "invalid_floor_polygon", "entity": "floor"})
     snap["source_metadata"] = metadata or {}
     return snap
 
@@ -409,8 +424,9 @@ def _snapshot_evidence(snapshot, label):
             dims=item.get("dimensions")
             if dims is not None:
                 if not _finite(dims) or len(dims)!=3: faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"dimensions must contain three finite numbers"})
-                elif collection!="openings" and any(float(x)<=0 for x in dims) and not (isinstance(item.get("category"),str) and item.get("category") in {"door","window","opening"} and dims[0]>0 and dims[1]>=0 and dims[2]>0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"object dimensions must be positive except zero-thickness openings"})
-                elif collection=="openings" and (dims[0]<=0 or dims[2]<=0 or dims[1]<0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"opening width and height must be positive; thickness nonnegative"})
+                elif collection in {"walls", "openings"} and (dims[0]<=0 or dims[2]<=0 or dims[1]<0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":f"{collection[:-1]} width and height must be positive; thickness nonnegative"})
+                elif collection=="floors" and (dims[0]<=0 or dims[1]<=0 or dims[2]<0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"floor plan dimensions must be positive; thickness nonnegative"})
+                elif collection=="objects" and any(float(x)<=0 for x in dims) and not (isinstance(item.get("category"),str) and item.get("category") in {"door","window","opening"} and dims[0]>0 and dims[1]>=0 and dims[2]>0): faults.append({"code":"invalid_dimensions","entity":str(key),"detail":"object dimensions must be positive except zero-thickness architectural objects"})
             if collection=="openings" and item.get("geometry_quality")=="oriented_local":
                 for field in ("width","height","sill"):
                     x=item.get(field)

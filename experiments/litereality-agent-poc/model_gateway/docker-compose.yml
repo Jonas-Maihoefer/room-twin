@@ -6,6 +6,28 @@
 name: litereality-model-gateway
 
 services:
+  tuda-router:
+    # Reuse the already pinned LiteLLM image so the provider bridge adds no mutable image.
+    image: ghcr.io/berriai/litellm-database:v1.108.21@sha256:416d3a6b9adfb69002e9a4f9fc5a4eb4c77fd8fba4809f38256ea589c85eaac7
+    entrypoint: ["python"]
+    command: ["/app/tuda_router.py"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      TUDAGPT2_API_KEY_1: ${TUDAGPT2_API_KEY_1:-}
+      TUDAGPT2_API_KEY_2: ${TUDAGPT2_API_KEY_2:-}
+      TUDAGPT2_API_KEY_3: ${TUDAGPT2_API_KEY_3:-}
+      TUDAGPT2_API_KEY: ${TUDAGPT2_API_KEY:-}
+      TUDA_ROUTER_LEDGER: /var/lib/tuda-router/requests.jsonl
+    volumes:
+      - ./tuda_router.py:/app/tuda_router.py:ro
+      - tuda-router-state:/var/lib/tuda-router
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   db:
     # postgres 17.7-alpine, digest checked 2026-12-01
     image: postgres:17.7-alpine@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
@@ -28,13 +50,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      tuda-router:
+        condition: service_healthy
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
-      # Provider key: only the gateway sees it. The pipeline gets a scoped virtual key.
-      TUDAGPT2_API_KEY: ${TUDAGPT2_API_KEY:?set TUDAGPT2_API_KEY in ../.env}
+      # Provider credentials are held by tuda-router, never by LiteLLM or pipeline processes.
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@db:5432/litellm
-      STORE_MODEL_IN_DB: "False" # models come only from litellm_config.yaml
+      STORE_MODEL_IN_DB: "True" # permits explicit TUDA model IDs chosen by the operator
     volumes:
       - ./litellm_config.yaml:/app/config.yaml:ro
     ports:
@@ -43,3 +66,4 @@ services:
 
 volumes:
   gateway-db:
+  tuda-router-state:

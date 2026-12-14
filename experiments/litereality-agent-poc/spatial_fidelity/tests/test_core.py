@@ -80,6 +80,14 @@ def test_walls_reversed_endpoints_and_opening_moves_with_parent_still_fails():
     assert {v["code"] for v in together["blocking_violations"]}>={"horizontal_displacement","wall_endpoint_displacement"}
 
 
+def test_zero_thickness_roomplan_wall_is_valid_baseline_geometry():
+    wall={"identifier":"w","category":{"wall":{}},"dimensions":[4,2.4,0],
+          "transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+    baseline=from_roomplan(source(walls=[wall]),source_id="zero-thickness-wall")
+    report=compare(baseline,baseline,Policy.diagnostic())
+    assert not any(v["code"]=="invalid_baseline_invalid_dimensions" for v in report["blocking_violations"])
+
+
 def test_missing_identity_invalid_numbers_and_duplicate_ids():
     base=from_roomplan(source(objects=[item("x"),item("y")]),source_id="s")
     cand={"objects":{"x":{**base["objects"]["x"],"position":[float("nan"),0,0]}},"walls":{},"openings":{},"floors":{}}

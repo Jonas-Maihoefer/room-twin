@@ -22,9 +22,9 @@ def test_gateway_routes_only_to_the_selected_tuda_models():
     assert all("max_tokens" not in models[role] for role in
                ("author", "materials", "refine", "procedural"))
     assert models["coding"]["api_base"] == models["vision"]["api_base"] == models["vision-multi"]["api_base"] == \
-        "https://tudagpt2.hrz.tu-darmstadt.de/api"
+        "http://tuda-router:8001/v1"
     assert models["coding"]["api_key"] == models["vision"]["api_key"] == \
-        models["vision-multi"]["api_key"] == "os.environ/TUDAGPT2_API_KEY"
+        models["vision-multi"]["api_key"] == "os.environ/LITELLM_MASTER_KEY"
     for role in ("author", "materials", "refine", "procedural"):
         assert models[role]["model"] == models["coding"]["model"]
     for role in ("critic", "classify", "chair-judge", "completeness"):
@@ -32,12 +32,18 @@ def test_gateway_routes_only_to_the_selected_tuda_models():
     assert not config["router_settings"].get("fallbacks")
     assert config["router_settings"]["num_retries"] == 0
     assert all("openrouter" not in str(entry).lower() for entry in config["model_list"])
+    from resilience import MODELS
+    assert [entry["model_name"] for entry in config["model_list"] if entry["model_name"] in MODELS] == MODELS
+    assert all(next(entry for entry in config["model_list"] if entry["model_name"] == model)
+               ["litellm_params"]["api_key"] == "os.environ/LITELLM_MASTER_KEY" for model in MODELS)
 
 
 def test_gateway_compose_never_receives_openrouter_key():
     compose = yaml.safe_load((GATEWAY / "docker-compose.yml").read_text(encoding="utf-8"))
     environment = compose["services"]["litellm"]["environment"]
-    assert "TUDAGPT2_API_KEY" in environment
+    provider_env = compose["services"]["tuda-router"]["environment"]
+    assert all(f"TUDAGPT2_API_KEY_{index}" in provider_env for index in range(1, 4))
+    assert not any(key.startswith("TUDAGPT2_API_KEY") for key in environment)
     assert "OPENROUTER_API_KEY" not in environment
 
 
@@ -47,9 +53,10 @@ def test_admin_scopes_virtual_keys_to_role_aliases_only():
     sys.path.insert(0, str(GATEWAY))
     import gateway_admin
 
+    from resilience import MODELS
     assert set(gateway_admin.ROLE_ALIASES) == {
         "coding", "vision", "vision-multi", "author", "materials", "critic", "refine", "procedural",
-        "classify", "chair-judge", "completeness",
+        "classify", "chair-judge", "completeness", *MODELS,
     }
     assert not any(name.startswith("or/") for name in gateway_admin.ROLE_ALIASES)
 

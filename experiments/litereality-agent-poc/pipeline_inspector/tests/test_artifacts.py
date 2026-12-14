@@ -16,6 +16,27 @@ def glb(path: Path, payload: bytes = b"{}") -> None:
     path.write_bytes(b"glTF" + (2).to_bytes(4, "little") + (12 + len(data)).to_bytes(4, "little") + data)
 
 
+def seed_attestation(root: Path) -> None:
+    recipe = root / "scene_init/scene_stage/room_init/room/Room.py"
+    preview = root / "scene_init/scene_stage/room_init/room_preview"
+    layout, blend = preview / "room_layout.json", preview / "Room.blend"
+    evidence = preview / "spatial_evidence.json"
+    for path in (recipe, layout, blend, evidence):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(path.name, encoding="utf-8")
+    state = root / ".litereality"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "pipeline.json").write_text(json.dumps({"stages": {"seed": {"status": "reused"}}}), encoding="utf-8")
+    (state / "spatial_fidelity").mkdir()
+    (state / "spatial_fidelity/seed.json").write_text(json.dumps({
+        "schema": "room-twin-spatial-attestation/1", "stage": "seed", "passed": True,
+        "policy": "strict", "report": {"passed": True, "compiled_scene": {"passed": True}},
+        "output_fingerprints": {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+                                for p in (recipe, layout, blend, evidence)},
+    }), encoding="utf-8")
+    glb(preview / "Room.glb")
+
+
 class InspectorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -110,12 +131,15 @@ class InspectorTests(unittest.TestCase):
     def test_new_room_glb_discovered_and_replacement(self):
         p = self.root / "scene_init/scene_stage/room_init/room_preview/Room.glb"
         glb(p)
-        first = self.snapshot()["room"]
+        first = self.snapshot()["rooms"][0]
         self.assertTrue(first["readable"])
+        self.assertFalse(first["current"])
+        self.assertIsNone(self.snapshot()["room"])
         p.write_bytes(b"glTF\x02\x00\x00\x00\x40\x00\x00\x00short")
         self.assertIsNone(self.snapshot()["room"])
         glb(self.root / "realism_authoring/published/room_preview/Room.glb")
-        self.assertIsNotNone(self.snapshot()["room"])
+        # A GLB is an available artifact, but without a current strict attestation it is not current.
+        self.assertIsNone(self.snapshot()["room"])
 
     def test_validation_requires_explicit_completion_and_glb(self):
         p = self.root / "scene_init/obj_stage/manifest.json"
@@ -124,9 +148,81 @@ class InspectorTests(unittest.TestCase):
         glb(self.root / "scene_init/obj_stage/reconstructed_objs/Chair0.glb")
         self.assertEqual(self.snapshot()["objects"][0]["stages"]["validation"], "unknown")
         p.write_text(json.dumps({"objects":[{"object":"Chair0","category":"chair","status":"validated"}]}), encoding="utf-8")
+        state = self.root / ".litereality/pipeline.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"stages": {"reconstruct": {"status": "completed"}}}), encoding="utf-8")
         d = self.snapshot()
         self.assertEqual(d["objects"][0]["stages"]["validation"], "confirmed")
         self.assertEqual(d["counts"]["confirmed"], 1)
+
+    def test_seed_room_requires_current_strict_attestation_and_exact_outputs(self):
+        seed_attestation(self.root)
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["seedValidation"], "validated")
+        self.assertTrue(snapshot["room"]["current"])
+        (self.root / "scene_init/scene_stage/room_init/room_preview/Room.blend").write_text("changed", encoding="utf-8")
+        stale = self.snapshot()
+        self.assertEqual(stale["seedValidation"], "stale")
+        self.assertIsNone(stale["room"])
+
+    def test_invalidated_seed_and_quarantine_rejection_are_not_current_artifacts(self):
+        active = self.root / "scene_init/scene_stage/room_init/room_preview/Room.glb"
+        glb(active)
+        status = self.root / ".litereality/pipeline.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"stages": {"seed": {"status": "invalidated"}}}), encoding="utf-8")
+        archived = self.root / "scene_init/scene_stage/room_init/.layout-migrations/m1/Room.glb"
+        glb(archived)
+        rejected = self.root / ".litereality/spatial_fidelity/rejected/Room.py"
+        rejected.parent.mkdir(parents=True)
+        rejected.write_text("rejected", encoding="utf-8")
+        snapshot = self.snapshot()
+        paths = {a["path"] for o in snapshot["objects"] for a in o["artifacts"]}
+        paths.update(a["path"] for a in snapshot["rooms"])
+        self.assertEqual(snapshot["seedValidation"], "stale")
+        self.assertIsNone(snapshot["room"])
+        self.assertFalse(any(".layout-migrations" in p or "/rejected/" in p for p in paths))
+
+    def test_selective_reconstruction_invalidation_marks_leftover_glb_noncurrent(self):
+        status = self.root / ".litereality/pipeline.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"stages": {"reconstruct": {"status": "invalidated"}}}), encoding="utf-8")
+        manifest = self.root / "scene_init/obj_stage/manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"objects": [{"object": "Chair0", "status": "validated"}]}), encoding="utf-8")
+        glb(self.root / "scene_init/obj_stage/reconstructed_objs/Chair0.glb")
+        row = next(x for x in self.snapshot()["objects"] if x["id"] == "Chair0")
+        self.assertTrue(row["availability"]["glb"])
+        self.assertFalse(row["availability"]["glbCurrent"])
+        self.assertEqual(row["stages"]["reconstruction"], "invalidated")
+        self.assertEqual(row["stages"]["validation"], "invalidated")
+
+    def test_rejected_authoring_outputs_are_not_shown_as_current(self):
+        status = self.root / ".litereality/pipeline.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"stages": {"reconstruct": {"status": "completed"}, "author": {"status": "rejected"}}}), encoding="utf-8")
+        generated = self.root / "realism_authoring/objects/Table0/generated"
+        glb(generated / "Table0.glb")
+        rejected = self.root / "realism_authoring/rejected/Table0/Room.py"
+        rejected.parent.mkdir(parents=True)
+        rejected.write_text("rejected recipe", encoding="utf-8")
+        row = next(x for x in self.snapshot()["objects"] if x["id"] == "Table0")
+        paths = {x["path"] for x in row["artifacts"]}
+        self.assertEqual(row["stages"]["authoring"], "rejected")
+        self.assertFalse(row["availability"]["glbCurrent"])
+        self.assertEqual(row["stages"]["validation"], "rejected")
+        self.assertFalse(any("/rejected/" in path for path in paths))
+
+    def test_failed_or_rejected_seed_attestation_never_confirms_room(self):
+        seed_attestation(self.root)
+        report = self.root / ".litereality/spatial_fidelity/seed.json"
+        record = json.loads(report.read_text(encoding="utf-8"))
+        record["passed"] = False
+        record["report"]["passed"] = False
+        report.write_text(json.dumps(record), encoding="utf-8")
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["seedValidation"], "rejected")
+        self.assertIsNone(snapshot["room"])
 
     def test_updated_artifact_revision(self):
         p = self.root / "object_refs/Chair0/prompt.txt"
@@ -181,7 +277,9 @@ class InspectorTests(unittest.TestCase):
                 (base / "scene_init").mkdir(parents=True, exist_ok=True)
             return base
         complete = {n:{"status":"completed"} for n in ("ingest","reconstruct","seed","author","publish")}
-        make_run("finished", complete)
+        finished = make_run("finished", complete)
+        seed_attestation(finished)
+        (finished / ".litereality/pipeline.json").write_text(json.dumps({"status":"completed","stages":complete}), encoding="utf-8")
         make_run("broken", {"ingest":{"status":"completed"},"reconstruct":{"status":"failed"}})
         make_run("partial", None, artifacts=True)
         catalog = RunCatalog(self.root)
@@ -192,6 +290,22 @@ class InspectorTests(unittest.TestCase):
         make_run("later", {"ingest":{"status":"running"}})
         second = catalog.refresh()
         self.assertTrue(any(x["outcome"] == "running" for x in second))
+
+    def test_current_validated_seed_is_reported_as_seed_ready(self):
+        scan = self.root / "Kitchen"
+        seed_attestation(scan)
+        entry = RunCatalog(self.root).refresh()[0]
+        self.assertEqual(entry["outcome"], "seed ready")
+
+    def test_completed_terminal_marker_cannot_override_invalidated_seed(self):
+        scan = self.root / "Kitchen"
+        state = scan / ".litereality/pipeline.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"status": "completed", "stages": {
+            "seed": {"status": "invalidated"}, "author": {"status": "completed"},
+            "publish": {"status": "completed"},
+        }}), encoding="utf-8")
+        self.assertEqual(RunCatalog(self.root).refresh()[0]["outcome"], "stale")
 
     def test_catalog_selects_historical_run_after_completion(self):
         scan = self.root / "earlier" / "output" / "Kitchen"

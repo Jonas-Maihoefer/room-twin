@@ -498,9 +498,15 @@ def upstream():
     if not checkout_value:
         pytest.fail("LITEREALITY_UPSTREAM_CHECKOUT is required; pinned integration tests must run.")
     checkout = Path(checkout_value).resolve()
-    head = __import__("subprocess").run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    ).stdout.strip()
+    # Match the installer: an incomplete Desktop-injected GIT_CONFIG_COUNT can make
+    # this read-only revision check fail before pinned integration coverage starts.
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+    revision = __import__("subprocess").run(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True, env=git_env
+    )
+    if revision.returncode:
+        pytest.fail(f"Could not verify pinned upstream revision: {revision.stderr.strip()}")
+    head = revision.stdout.strip()
     if head != PIN:
         pytest.fail(f"Expected pinned upstream {PIN}, found {head}.")
     install(checkout)
@@ -586,6 +592,47 @@ def upstream():
 def _valid_glb() -> bytes:
     chunk = b"{}  "
     return struct.pack("<4sII", b"glTF", 2, 20 + len(chunk)) + struct.pack("<II", len(chunk), 0x4E4F534A) + chunk
+
+
+def _write_spatial_test_shell(context):
+    """Write a minimal candidate matching the immutable synthetic RoomPlan source."""
+    from unittest.mock import patch
+
+    paths = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
+    with patch.dict(os.environ, context.environment, clear=True):
+        candidate_scan = Path(context.scene_dir).name
+        paths.set_scan(candidate_scan)
+        candidate = paths.scene_data_dir(candidate_scan) / "layout_shell.json"
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    candidate.write_text(json.dumps({
+        "objects": {"Table1": {"center": [0, 0, 0], "size": [1, 1, 1], "yaw": 0, "category": "table"}},
+        "walls": {}, "openings": {}, "floor": {"verts": []},
+    }), encoding="utf-8")
+    return candidate
+
+
+def _install_spatial_test_evidence(context, monkeypatch, upstream, *, stages=("ingest",)):
+    """Provide valid source, identity, geometry and stage attestations for runner tests."""
+    root = Path(__file__).resolve().parents[1]
+    source = context.capture_dir / "synthetic-roomplan-source"
+    source.mkdir(parents=True, exist_ok=True)
+    uid = "F9D740F5-2A86-4F5A-9FEB-85763749ECAF"  # stable Table1 mapping in the fixture
+    room = {
+        "objects": [{"identifier": uid, "category": {"table": {}}, "dimensions": [1, 1, 1],
+                     "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}],
+        "walls": [], "doors": [], "windows": [], "openings": [], "floors": [],
+    }
+    (source / "room.json").write_text(json.dumps(room), encoding="utf-8")
+    monkeypatch.setenv("LR_SPATIAL_FIDELITY_ROOT", str(root))
+    monkeypatch.setenv("LR_SPATIAL_SOURCE_DIR", str(source))
+    monkeypatch.delenv("LR_SPATIAL_EVIDENCE_DIR", raising=False)
+    _write_spatial_test_shell(context)
+    from spatial_fidelity.pipeline import validate_checkpoint
+    for stage in stages:
+        record = validate_checkpoint(context, stage)
+        assert record["passed"], record["report"].get("blocking_violations")
+        from spatial_fidelity.pipeline import checkpoint_current
+        assert checkpoint_current(context, stage)
 
 
 def _mock_api(monkeypatch, remote_module, *, failed=False):
@@ -733,11 +780,12 @@ def test_real_pipeline_runner_invalidates_fast_mode_and_preserves_downstream_inv
     from litereality_agent.pipeline.runner import PipelineRunner
     from litereality_agent.pipeline.stage import Stage
 
-    scene = tmp_path / "scene"
+    scene = tmp_path / "scan-a"
     context = RunContext(
         scan="scan-a", capture_dir=tmp_path, scene_dir=scene, output_root=tmp_path,
         repo_root=tmp_path, settings=_Settings(),
     )
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("reconstruct",))
     helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
     from unittest.mock import patch
 
@@ -782,7 +830,7 @@ def test_real_pipeline_runner_invalidates_fast_mode_and_preserves_downstream_inv
     author = Stage("author", lambda _context, _options: StageResult("author", StageStatus.COMPLETED))
     result = PipelineRunner((reconstruct, author)).run_stage(context, "reconstruct")
     saved = json.loads(context.state_path.read_text(encoding="utf-8"))
-    assert result.status == StageStatus.COMPLETED
+    assert result.status == StageStatus.COMPLETED, result.error
     assert ran == [True]
     assert "author" not in saved["stages"]
     assert saved["stages"]["reconstruct"]["input_options"]["trellis_mode"] == "normal"
@@ -807,6 +855,7 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
         repo_root=upstream.checkout,
         settings=_Settings(),
     )
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("reconstruct",))
     helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
     from unittest.mock import patch
 
@@ -849,7 +898,7 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     runner = PipelineRunner((reconstruct_stage,))
     first = runner.run_stage(context, "reconstruct")
     second = runner.run_stage(context, "reconstruct")
-    assert first.status == StageStatus.COMPLETED
+    assert first.status == StageStatus.COMPLETED, first.error
     assert second.status == StageStatus.REUSED
     assert executions == [True]
 
@@ -1693,6 +1742,7 @@ def test_public_cli_runs_pinned_cpu_detection_embedding_and_propagates_worker_fa
         {"mesh_id": "Table0", "bbox": [1.0, 1.0, 0.7], "position": [1, 0, 0]},
     ]), ("wall_holes", []), ("floor", {})):
         (scene_data / f"{name}.pkl").write_bytes(pickle.dumps(value))
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("ingest",))
 
     monkeypatch.setattr(ingest_flow.merge_boxes, "policy_current", lambda _path: True)
     monkeypatch.setattr(ingest_flow.merge_boxes, "merge_for_scan", lambda _scan: {"merged": {}})
@@ -1803,7 +1853,7 @@ for line in sys.stdin:
                               "dino_model": "detector-old", "dino_embed_model": "embedder-old"},
         }, "reconstruct": {"stage": "reconstruct", "status": "completed", "input_options": {}}},
     }
-    context.state_path.parent.mkdir(parents=True)
+    context.state_path.parent.mkdir(parents=True, exist_ok=True)
     context.state_path.write_text(json.dumps(state), encoding="utf-8")
 
     from litereality_agent.pipeline.scene_init import ingest as ingest_stage
@@ -1820,7 +1870,9 @@ for line in sys.stdin:
         detector.set_service(None)
         previous_cwd = Path.cwd()
         try:
-            return ingest_flow.main([str(arg) for arg in args]), "pinned ingest flow executed"
+            result = ingest_flow.main([str(arg) for arg in args])
+            _write_spatial_test_shell(context)
+            return result, "pinned ingest flow executed"
         finally:
             os.chdir(previous_cwd)
 
@@ -1859,6 +1911,7 @@ def test_real_ingest_cache_reuses_valid_identity_but_invalidates_checkpoint_chan
         "scan-cache", tmp_path, tmp_path / "scene", tmp_path, tmp_path,
         _Settings(dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-a"),
     )
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("ingest",))
     stage = Stage(
         "ingest",
         lambda _context, options: (
@@ -1908,13 +1961,15 @@ def test_real_ingest_cache_reuses_valid_identity_but_invalidates_checkpoint_chan
     assert len(executions) == 1
 
 
-def test_failed_prerequisite_reuses_a_valid_checkpoint(upstream, tmp_path):
+def test_failed_prerequisite_without_spatial_evidence_fails_closed(upstream, tmp_path, monkeypatch):
     from litereality_agent.pipeline.context import RunContext
     from litereality_agent.pipeline.result import StageResult, StageStatus
     from litereality_agent.pipeline.runner import PipelineRunner
     from litereality_agent.pipeline.stage import Stage
 
     context = RunContext("resume", tmp_path, tmp_path / "scene", tmp_path)
+    monkeypatch.delenv("LR_SPATIAL_FIDELITY_ROOT", raising=False)
+    monkeypatch.delenv("LR_SPATIAL_SOURCE_DIR", raising=False)
     context.state_path.parent.mkdir(parents=True, exist_ok=True)
     context.state_path.write_text(json.dumps({
         "version": 1,
@@ -1924,22 +1979,21 @@ def test_failed_prerequisite_reuses_a_valid_checkpoint(upstream, tmp_path):
             "error": "an earlier authoring attempt failed after saving its recipe",
         }},
     }), encoding="utf-8")
-    author = Stage(
-        "author", lambda *_args: pytest.fail("valid author checkpoint should be reused"),
-        is_complete=lambda _context: True,
-    )
+    author = Stage("author", lambda *_args: StageResult("author", StageStatus.COMPLETED),
+                   is_complete=lambda _context: True)
     publish = Stage(
         "publish", lambda *_args: StageResult("publish", StageStatus.COMPLETED),
         prerequisites=("author",),
     )
 
-    results = PipelineRunner((author, publish)).run(
-        context, start="publish", through="publish", strict=True,
-    )
+    with pytest.raises(RuntimeError, match="LR_SPATIAL_FIDELITY_ROOT is required"):
+        PipelineRunner((author, publish)).run(
+            context, start="publish", through="publish", strict=True,
+        )
 
     saved = json.loads(context.state_path.read_text(encoding="utf-8"))
-    assert saved["stages"]["author"]["status"] == StageStatus.REUSED.value
-    assert results[-1].status == StageStatus.COMPLETED
+    assert saved["stages"]["author"]["status"] == StageStatus.FAILED.value
+    assert "publish" not in saved["stages"]
 
 
 def test_visual_renderer_accepts_configured_executable_wrapper(upstream, tmp_path, monkeypatch):
@@ -2237,6 +2291,27 @@ def test_repeated_upstream_install_retains_layout_completion_guards(upstream):
     assert all(marker in (package / relative).read_text(encoding="utf-8")
                for relative, marker in guarded.items())
     assert before == after
+
+
+def test_compiled_geometry_exporter_installation_is_idempotent(tmp_path):
+    import install_upstream as installer
+
+    package = tmp_path / "src" / "litereality_agent"
+    compile_dir = package / "room_ops" / "compile"
+    compile_dir.mkdir(parents=True)
+    build = compile_dir / "build_from_room.py"
+    build.write_text('''    if not out_glb.is_file():
+        print(console.row("error", "Room.glb", f"missing   {detail}", "yellow"))
+        return 1
+''', encoding="utf-8")
+    installer._install_compiled_geometry_exporter(package)
+    first = build.read_text(encoding="utf-8")
+    exporter = compile_dir / "room_twin_spatial_export.py"
+    assert exporter.is_file()
+    installer._install_compiled_geometry_exporter(package)
+    assert build.read_text(encoding="utf-8") == first
+    assert first.count("# room-twin: compiled spatial evidence export v1") == 1
+    assert "evaluated_depsgraph_get" in exporter.read_text(encoding="utf-8")
 
 
 def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_numeric(
