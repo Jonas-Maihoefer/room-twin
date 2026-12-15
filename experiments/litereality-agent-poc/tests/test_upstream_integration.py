@@ -2369,9 +2369,14 @@ def test_pinned_upstream_rejects_excessive_repair_and_migrates_install(upstream)
     converge_source = converge_path.read_text(encoding="utf-8")
     assert "_room_twin_clamp_fidelity" not in converge_source
     converge = importlib.import_module("litereality_agent.pipeline.scene_init.layout.converge")
+    # A displacement can be legal under upstream's 0.60 m cleanup check and still
+    # violate Room Twin's 5 mm seed contract. Catch that case before a layout checkpoint
+    # is published.
     baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
-    proposed = {"objects": {"Storage0": {"category": "storage", "center": [0.6008, 0, 0], "size": [1, 1, 1]}}}
+    proposed = {"objects": {"Storage0": {"category": "storage", "center": [0.145, 0, 0], "size": [1, 1, 1]}}}
     assert converge.fidelity_errors(proposed, baseline) == ["Storage0"]
+    within_contract = {"objects": {"Storage0": {"category": "storage", "center": [0.004, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(within_contract, baseline) == []
 
     legacy_clamp = '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
     return shell
@@ -2441,7 +2446,7 @@ def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_num
     baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
     shell = copy.deepcopy(baseline)
     proposed = copy.deepcopy(baseline)
-    proposed["objects"]["Storage0"]["center"] = [0.6008, 0, 0]
+    proposed["objects"]["Storage0"]["center"] = [0.145, 0, 0]
     monkeypatch.setattr(repair_module, "repair", lambda _shell: (copy.deepcopy(proposed), [], []))
     monkeypatch.setattr(converge, "check", lambda _shell: [])
 
@@ -2449,7 +2454,7 @@ def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_num
     assert accepted["objects"] == shell["objects"]
     assert any(item.get("action") == "fidelity_rejected" for item in decisions)
     assert progress["fidelity_errors"] == []
-    assert progress["raw_deterministic_candidate"]["objects"]["Storage0"]["center"] == [0.6008, 0, 0]
+    assert progress["raw_deterministic_candidate"]["objects"]["Storage0"]["center"] == [0.145, 0, 0]
 
     stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
     repaired = copy.deepcopy(baseline)

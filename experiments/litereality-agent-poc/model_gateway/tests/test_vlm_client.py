@@ -58,7 +58,7 @@ def test_message_order_alias_and_key(env):
     assert call["url"] == "http://127.0.0.1:4999/v1/chat/completions" and call["key"] == KEY
     body = call["body"]
     assert body["model"] == "vision" and body["metadata"]["run_id"] == "run_x"
-    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in body
     content = body["messages"][-1]["content"]
     assert [c["type"] for c in content] == ["text", "image_url", "text"]
     assert content[1]["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(img.read_bytes()).decode()
@@ -106,7 +106,7 @@ def test_multi_image_request_routes_alias_and_preserves_role(env, tmp_path):
            ctx=ctx, log=log, transport=fake)
     body = fake.calls[0]["body"]
     assert body["model"] == "vision-multi"
-    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in body
     content = body["messages"][-1]["content"]
     assert [p["text"] for p in content if p["type"] == "text"] == ["IMAGE 1 — reference", "IMAGE 2 — preview"]
     assert [p["image_url"]["url"].split(",", 1)[0] for p in content if p["type"] == "image_url"] == [
@@ -286,13 +286,13 @@ def test_malformed_success_response_fails_explicitly(env):
     assert log.read()[0]["status"] == "error"
 
 
-def test_json_visual_request_preserves_json_mode_and_disables_thinking(env):
+def test_json_visual_request_preserves_json_mode_and_default_thinking(env):
     img, log, ctx = env
     fake = Fake(reply())
     vc.ask("classify", ["return JSON", img], json_object=True, ctx=ctx, log=log, transport=fake)
     body = fake.calls[0]["body"]
     assert body["response_format"] == {"type": "json_object"}
-    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in body
 
 
 def test_empty_reasoning_only_response_has_durable_diagnostics(env):
@@ -311,7 +311,7 @@ def test_empty_reasoning_only_response_has_durable_diagnostics(env):
     assert record["diagnostics"]["reasoning_length"] == len("private reasoning text")
     assert "private reasoning text" not in log.path.read_text(encoding="utf-8")
     assert record["diagnostics"]["images"] == [{"format": "JPEG", "width": 40, "height": 30}]
-    assert record["diagnostics"]["thinking_disabled"] is True
+    assert record["diagnostics"]["thinking_disabled"] is False
 
 
 def test_truncated_response_reports_usage_and_persists_response_shape(env):

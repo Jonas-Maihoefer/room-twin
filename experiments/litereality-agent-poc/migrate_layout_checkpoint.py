@@ -245,10 +245,23 @@ def migrate(scene_root: Path, upstream_root: Path, scan: str | None = None) -> s
             if not _pre_layout_matches_baseline(scene_data, pre_layout, baseline, upstream_root):
                 raise RuntimeError("Pre-layout geometry does not match the immutable extraction baseline; refusing migration.")
             saved_report = json.loads(report_path.read_text(encoding="utf-8"))
+            record = saved_report.get("layout_checkpoint", {})
+            if record.get("policy") == "room-twin-layout-v1":
+                expected = {
+                    "baseline_source_key": baseline.get("source_key"),
+                    "baseline_sha256": _sha256(baseline_path),
+                    "extraction_sha256": _sha256(extracted),
+                    "pre_layout_sha256": _sha256(pre_layout),
+                    "accepted_objects_sha256": _sha256(scene_data / "objects.pkl"),
+                    "accepted_shell_sha256": _sha256(scene_data / "layout_shell.json"),
+                }
+                if any(record.get(name) != value for name, value in expected.items()):
+                    raise RuntimeError(
+                        "Existing v1 layout checkpoint fingerprints do not match; "
+                        "preserve artifacts and inspect provenance before migrating."
+                    )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError(f"Layout provenance is incomplete; refusing migration: {exc}") from exc
-        if saved_report.get("layout_checkpoint", {}).get("policy") == "room-twin-layout-v1":
-            raise RuntimeError("Layout checkpoint claims current policy but its geometry hashes do not match; refusing migration.")
         if state is None:
             raise RuntimeError("Pipeline state is missing; cannot safely invalidate dependent stages.")
         plan = [str(path) for path in STALE_OUTPUTS

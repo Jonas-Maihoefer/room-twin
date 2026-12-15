@@ -869,12 +869,48 @@ def _install_shell_geometry_fix(package: Path) -> None:
 
 def _install_layout_checkpoint_policy(package: Path) -> None:
     """Fingerprint accepted layouts and fail closed on legacy layout checkpoints."""
+    # Layout repair is upstream's 0.60 m cleanup pass, but its output feeds the Room Twin
+    # seed, whose spatial contract is 5 mm. Keep a repair from becoming a checkpoint when it
+    # would make the seed irreconcilable with the immutable source. The upstream repair still
+    # runs and records its proposed geometry; converge.solve rejects the candidate and the
+    # normal layout gate reports the unresolved source conflict.
+    converge = package / "pipeline" / "scene_init" / "layout" / "converge.py"
+    converge_text = converge.read_text(encoding="utf-8")
+    fidelity_limit_marker = "# room-twin: seed spatial fidelity limit v1"
+    if "# room-twin: seed spatial fidelity limit v2" in converge_text:
+        if "math.dist(obj['center'][:2], old['center'][:2]) > 0.005" not in converge_text:
+            raise RuntimeError("Installed seed spatial fidelity policy is inconsistent.")
+    elif fidelity_limit_marker in converge_text:
+        converge_text = converge_text.replace(
+            fidelity_limit_marker, "# room-twin: seed spatial fidelity limit v2", 1
+        )
+    elif "math.dist(obj['center'][:2], old['center'][:2]) > 0.005" not in converge_text:
+        converge_text = _replace_idempotently(
+            converge_text, converge.name,
+            "or math.dist(obj['center'][:2], old['center'][:2]) > 0.6",
+            "or math.dist(obj['center'][:2], old['center'][:2]) > 0.005",
+        )
+        converge_text = converge_text.replace(
+            "def fidelity_errors(shell, baseline):\n",
+            f"{fidelity_limit_marker}\ndef fidelity_errors(shell, baseline):\n",
+            1,
+        )
+        converge_text = converge_text.replace(
+            fidelity_limit_marker, "# room-twin: seed spatial fidelity limit v2", 1
+        )
+    converge.write_text(converge_text, encoding="utf-8")
+
     stage = package / "pipeline" / "scene_init" / "layout" / "stage.py"
     text = stage.read_text(encoding="utf-8")
-    marker = "# room-twin: corrected layout checkpoint provenance v1"
+    old_marker = "# room-twin: corrected layout checkpoint provenance v1"
+    marker = "# room-twin: corrected layout checkpoint provenance v2"
+    if old_marker in text:
+        text = text.replace(old_marker, marker, 1)
+        text = text.replace('LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v1"',
+                            'LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v2"', 1)
     if marker not in text:
-        helper = '''\n\n# room-twin: corrected layout checkpoint provenance v1
-LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v1"
+        helper = '''\n\n# room-twin: corrected layout checkpoint provenance v2
+LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v2"
 
 def _checkpoint_hash(path):
     import hashlib

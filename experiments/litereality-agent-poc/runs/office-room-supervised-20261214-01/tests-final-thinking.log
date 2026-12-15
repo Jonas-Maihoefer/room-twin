@@ -1,0 +1,6 @@
+Final offline regression command, with the pinned checkout configured:
+python -m pytest -p no:cacheprovider --basetemp runs/office-room-supervised-20261214-01/pytest-final-thinking-confirm experiments/litereality-agent-poc/tests experiments/litereality-agent-poc/spatial_fidelity/tests experiments/litereality-agent-poc/deepagents_harness/tests -q -rs
+
+Result: 312 passed, 1 skipped in 25.27s.
+Skipped: spatial_fidelity/tests/test_blender_evidence_e2e.py requires LR_BLENDER_BIN.
+The asyncio fixture loop-scope deprecation warning remains.

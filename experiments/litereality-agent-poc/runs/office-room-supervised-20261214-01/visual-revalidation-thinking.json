@@ -1,0 +1,36 @@
+[
+  {
+    "asset": "Table0",
+    "pass": true,
+    "missing": [],
+    "notes": "The render accurately captures the geometry of the round pedestal table, including the circular top, central column, and round base.",
+    "exit_code": 0,
+    "render_count": 2
+  },
+  {
+    "asset": "Table1",
+    "pass": false,
+    "missing": [
+      "horizontal crossbar/beam connecting the legs underneath the tabletop"
+    ],
+    "notes": "The renders depict the desk with independent legs attached directly to the underside, missing the prominent horizontal support beam connecting the leg columns seen in the reference.",
+    "exit_code": 1,
+    "render_count": 3
+  },
+  {
+    "asset": "Wall1_Door_0",
+    "pass": true,
+    "missing": [],
+    "notes": "The 3D model accurately captures the door, frame, handle placement (right), and hinge count/placement (two on the left).",
+    "exit_code": 0,
+    "render_count": 3
+  },
+  {
+    "asset": "Wall5_Window_0",
+    "pass": true,
+    "missing": [],
+    "notes": "The render captures the 3x2 grid structure, the vertical pleated blind/shutter on the left, the two handles on the lower sashes, and the top center latch.",
+    "exit_code": 0,
+    "render_count": 3
+  }
+]

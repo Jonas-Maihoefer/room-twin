@@ -212,9 +212,9 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
         body["temperature"] = temperature
     if json_object:
         body["response_format"] = {"type": "json_object"}
-    thinking_disabled = alias in {"vision", "vision-multi"}
-    if thinking_disabled:
-        body["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+    # Qwen3.5 enables its reasoning mode by default. Keep that default for
+    # visual inspection instead of forcing the provider into non-thinking mode.
+    thinking_disabled = False
     image_metadata = _image_metadata(parts)
 
     request_id = new_id("req")

@@ -254,6 +254,43 @@ def test_current_compatible_layout_checkpoint_is_reused_without_mutation(tmp_pat
     assert (scene_data / "layout_report.json").is_file()
 
 
+def test_v1_layout_checkpoint_migrates_only_when_every_fingerprint_matches(tmp_path, monkeypatch):
+    scene, scene_data, upstream, baseline, scan = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    shell_path = scene_data / "layout_shell.json"
+    shell_path.write_text("{}", encoding="utf-8")
+    digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    record = {
+        "policy": "room-twin-layout-v1",
+        "baseline_source_key": baseline["source_key"],
+        "baseline_sha256": digest(scene_data / "layout_baseline.json"),
+        "extraction_sha256": digest(scene_data / "objects.extracted.pkl"),
+        "pre_layout_sha256": digest(scene_data / "objects.pre_layout.pkl"),
+        "accepted_objects_sha256": digest(scene_data / "objects.pkl"),
+        "accepted_shell_sha256": digest(shell_path),
+    }
+    (scene_data / "layout_report.json").write_text(json.dumps({"layout_checkpoint": record}), encoding="utf-8")
+    assert migrate(scene, upstream, scan) == "migrated"
+
+
+def test_v1_layout_checkpoint_with_stale_fingerprints_is_preserved(tmp_path, monkeypatch):
+    scene, scene_data, upstream, baseline, scan = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1\n"))
+    shell_path = scene_data / "layout_shell.json"
+    shell_path.write_text("{}", encoding="utf-8")
+    (scene_data / "layout_report.json").write_text(json.dumps({"layout_checkpoint": {
+        "policy": "room-twin-layout-v1", "baseline_source_key": baseline["source_key"],
+        "accepted_shell_sha256": "stale",
+    }}), encoding="utf-8")
+    original = (scene_data / "objects.pkl").read_bytes()
+    with pytest.raises(RuntimeError, match="v1 layout checkpoint fingerprints do not match"):
+        migrate(scene, upstream, scan)
+    assert (scene_data / "objects.pkl").read_bytes() == original
+    assert not (scene / ".layout-migrations").exists()
+
+
 def test_unknown_layout_provenance_fails_closed_without_mutation(tmp_path, monkeypatch):
     scene, scene_data, upstream, _, scan = _legacy_migration_scene(tmp_path)
     _migration_modules(monkeypatch)
@@ -270,6 +307,11 @@ def test_installed_layout_policy_guards_all_downstream_completion_checks(tmp_pat
     package = tmp_path / "src" / "litereality_agent"
     layout = package / "pipeline" / "scene_init" / "layout"
     layout.mkdir(parents=True)
+    (layout / "converge.py").write_text(
+        "import math\ndef fidelity_errors(shell, baseline):\n"
+        "    if False or math.dist(obj['center'][:2], old['center'][:2]) > 0.6: return []\n",
+        encoding="utf-8",
+    )
     (layout / "stage.py").write_text(
         'import json\ndef run_layout(scan, scene_data_dir=None):\n'
         '    if not before and not fidelity_errors:\n'
