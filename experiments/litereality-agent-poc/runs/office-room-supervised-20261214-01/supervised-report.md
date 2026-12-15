@@ -5,6 +5,46 @@
 **Branch:** `codex/office-room-supervised`
 
 **Pinned upstream:** `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`
+## Latest status (16 December 2026)
+
+The existing run now has a validated seed. This section supersedes the earlier `Result` and pipeline-record paragraphs below, which describe the pre-fix state. The original source baseline remains unchanged; automatic upstream layout reconciliation accepted the deterministic Table1/Chair1 correction, and the validated layout became immutable State B.
+
+- **State A:** `spatial_baseline.json` fingerprint `63126c3c1e347de5e0bddc3fd3f9ef71b4c04f63e4226286f066aac9a217050b`; source-matched USDZ baseline fingerprint `6a833e88038c9bb36f066264dab156f562d52bd347cf1542c3376a2e8a3288dd`.
+- **State B:** fingerprint `58b3aea22386a8872f8764e2da0c420030b65d37d83bf86db583c4d33f99cac2`, from the successfully validated layout. Table1 moved 145.007 mm horizontally and 0.048 mm vertically; Chair1 moved 145.004 mm horizontally and 0.002 mm vertically. Dimensions remain equal to rounding. These changes are within the restored upstream envelope, and the upstream geometric checks passed.
+- **Seed:** `output/office_room/.litereality/spatial_fidelity/seed.json` passes validator `/4`, State B strict comparison, cumulative State A comparison and independently evaluated Blender geometry checks. Coverage is complete with zero blockers and zero unresolved evidence; 7 objects, 9 walls, 2 openings, exact floor surface, valid opening cutouts and no Blender diagnostics.
+- **Preview:** `evidence/seed-preview-20261216/overview_topdown.png` and `evidence/seed-preview-20261216/overview_three_quarter.png`. These are geometry-review renders, not final appearance validation. Human seed approval is pending. Authoring, refinement and publication are not yet run.
+- **Reuse/migration:** standard launcher v3 migration succeeded and is current. Existing extraction, references, reconstructed assets and the valid Table1 procedural checkpoint were reused. The prior compiled attestations and room assembly were invalidated for migration and validator `/4` revalidation. The original migration archives and clearly labelled failed previews remain intact.
+- **Spending:** images `$0.072` billed of `$2.00`; Modal `$0.260183471` estimated of `$2.00`, zero outstanding; 115 additional DeepSeek/Qwen calls recorded `$0.00` under student policy (invoice not independently verified). No new image or TRELLIS jobs.
+- **Runtime:** pinned upstream `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1` has the current repository patch installed. To continue after approval, use the standard launcher with the same run, ledgers, DeepSeek model, high reasoning, and `-ContinueAfterSeedApproval -Polish`; do not start a new experiment or bypass approval.
+
+
+After human seed approval, resume from the repository root with the existing run and ledgers:
+
+```powershell
+$p = 'experiments/litereality-agent-poc'
+$run = (Resolve-Path "$p/runs/office-room-supervised-20261214-01").Path
+$scan = 'C:/Users/Jonas/code-repos/example-scans/office_room'
+$upstream = Join-Path $env:LOCALAPPDATA 'Temp/room-twin-litereality-agent-28ffe1fd'
+
+& "$p/.venv/Scripts/python.exe" "$p/install_upstream.py" $upstream
+
+$env:TRELLIS_BACKEND = 'modal'
+$env:LR_MODAL_BUDGET_LEDGER = Join-Path $run 'modal-budget.sqlite'
+$env:LR_MODAL_BUDGET_USD = '2.00'
+$env:LR_IMAGE_BUDGET_USD = '2.00'
+$env:TUDAGPT2_AGENT_MODEL = 'gwdg/deepseek-v4.1-flash-1017'
+$env:LR_LAYOUT_AGENT = '1'
+$env:LR_DEEPSEEK_REASONING_EFFORT = 'high'
+$env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT = 'high'
+
+& "$p/run_pipeline.ps1" `
+  -Scan $scan `
+  -RoomPlanSource $scan `
+  -OutputRoot (Join-Path $run 'output') `
+  -ImageBudgetLedger (Join-Path $run 'image-budget.sqlite') `
+  -ContinueAfterSeedApproval -Polish
+```
+The detailed chronology, regressions and checkpoint fingerprints are in `supervision.md`.
 
 ## Result
 

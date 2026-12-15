@@ -736,7 +736,13 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
     if base.get("floor_polygon") is not None:
         poly=candidate.get("floor_polygon")
         if poly is None: unresolved.append({"entity_id":"floor","limitation":"candidate floor boundary polygon unavailable"})
-        elif not _polygons_equivalent(base["floor_polygon"],poly,policy.wall_endpoint_m): finding("floor_boundary_change","floor","floor boundary differs beyond tolerance")
+        # Some accepted RoomPlan shells store a repeated, unordered vertex bag from the
+        # triangulated floor mesh in floor_polygon. When both snapshots also carry measured
+        # floor surfaces, the geometric surface comparison below is the authoritative boundary
+        # check and compares their full evaluated planar coverage without assuming ring order.
+        elif not (base.get("floor_surface") is not None and candidate.get("floor_surface") is not None) \
+                and not _polygons_equivalent(base["floor_polygon"],poly,policy.wall_endpoint_m):
+            finding("floor_boundary_change","floor","floor boundary differs beyond tolerance")
     if base.get("floor_surface") is not None:
         if candidate.get("floor_surface") is None:
             unresolved.append({"entity_id": "floor", "limitation": "candidate evaluated floor surface is unavailable"})

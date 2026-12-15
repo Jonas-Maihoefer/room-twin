@@ -22,7 +22,7 @@ from .core import (
 )
 
 PIN = "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"
-VALIDATOR = "room-twin-spatial-fidelity/3"
+VALIDATOR = "room-twin-spatial-fidelity/4"
 BASELINE_NAME = "spatial_baseline.json"
 RECONCILED_NAME = "reconciled_layout.json"
 LAYOUT_POLICY_VERSION = "room-twin-layout-v3"

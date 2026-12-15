@@ -77,11 +77,19 @@ def test_evaluated_blender_fixture_passes_strict_seed_then_detects_scene_move(tm
     assert gate_stage(context, "ingest")["passed"]
     record = gate_stage(context, "seed")
     assert record["passed"] and record["report"]["compiled_scene"]["passed"]
+    assert record["report"]["compiled_scene"]["verification_coverage"] == "complete"
     assert record["report"]["compiled_scene"]["checked_counts"] == {
         "objects": 1, "walls": 1, "openings": 1, "floors": 0,
     }
+    assert not any(item["entity_id"] == "Door_Leaf"
+                   for item in record["report"]["compiled_scene"]["warnings"])
     assert any(item.get("kind") == "floor" for item in record["report"]["compiled_scene"]["measurements"])
     assert checkpoint_current(context, "seed")
+    compiled = json.loads(evidence.read_text(encoding="utf-8"))["snapshot"]
+    assert compiled["openings"]["Door0"]["parent_wall"] == "Wall0"
+    assert compiled["openings"]["Door0"]["cutout_validation"]["passed"]
+    assert compiled["walls"]["Wall0"]["dimensions"] == pytest.approx([4, 0.1, 2.5])
+    assert abs(compiled["ceiling_elevation"] - 2.45) <= 0.005
 
     _run_blender(["-b", str(preview / "Room.blend"), "--python",
                   str(FIXTURES / "mutate_blender_room_fixture.py"), "--", "move_table"], tmp_path)
@@ -94,3 +102,29 @@ def test_evaluated_blender_fixture_passes_strict_seed_then_detects_scene_move(tm
     assert any(item["code"] == "horizontal_displacement"
                for item in attestation["report"]["compiled_scene"]["blocking_violations"])
     assert not checkpoint_current(context, "seed")
+
+    _run_blender(["-b", str(preview / "Room.blend"), "--python",
+                  str(FIXTURES / "mutate_blender_room_fixture.py"), "--", "move_aperture"], tmp_path)
+    _run_blender(["-b", str(preview / "Room.blend"), "--python", str(exporter), "--",
+                  str(preview / "Room.blend"), str(preview / "room_layout.json"),
+                  str(preview / "manifest.json"), str(preview / "spatial_evidence.json")], tmp_path)
+    with pytest.raises(RuntimeError, match="Spatial fidelity gate rejected seed"):
+        gate_stage(context, "seed")
+    attestation = json.loads((scene / ".litereality/spatial_fidelity/seed.json").read_text(encoding="utf-8"))
+    codes = {item["code"] for item in attestation["report"]["compiled_scene"]["blocking_violations"]}
+    assert {"opening_cutout_blocked", "horizontal_displacement", "opening_wall_offset_changed"} <= codes
+
+    # Rebuild a clean fixture so the following mutation proves the wall mesh check itself.
+    _run_blender(["-b", "--python", str(FIXTURES / "build_blender_room_fixture.py"), "--", str(fixture)], tmp_path)
+    shutil.copy2(fixture / "Room.blend", preview / "Room.blend")
+
+    _run_blender(["-b", str(preview / "Room.blend"), "--python",
+                  str(FIXTURES / "mutate_blender_room_fixture.py"), "--", "fill_door_cutout"], tmp_path)
+    _run_blender(["-b", str(preview / "Room.blend"), "--python", str(exporter), "--",
+                  str(preview / "Room.blend"), str(preview / "room_layout.json"),
+                  str(preview / "manifest.json"), str(preview / "spatial_evidence.json")], tmp_path)
+    with pytest.raises(RuntimeError, match="Spatial fidelity gate rejected seed"):
+        gate_stage(context, "seed")
+    attestation = json.loads((scene / ".litereality/spatial_fidelity/seed.json").read_text(encoding="utf-8"))
+    assert any(item["code"] == "opening_cutout_blocked"
+               for item in attestation["report"]["compiled_scene"]["blocking_violations"])

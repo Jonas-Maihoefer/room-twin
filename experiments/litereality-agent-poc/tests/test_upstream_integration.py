@@ -2719,6 +2719,51 @@ def test_compiled_geometry_exporter_installation_is_idempotent(tmp_path):
     package = tmp_path / "src" / "litereality_agent"
     compile_dir = package / "room_ops" / "compile"
     compile_dir.mkdir(parents=True)
+    builder = compile_dir / "build_room.py"
+    builder.write_text('''class RoomScene:
+    def build(self):
+        imported, mapping = self._load_shell()
+        walls = [o for o in imported if o.type == "MESH" and re.match(r"Wall\\d+$", o.name)]
+        floors = [o for o in imported if o.type == "MESH" and category_of(o.name) == "floor"]
+        object_box_names = [
+            o.name
+            for o in imported
+            if o.type == "MESH" and o not in walls and o not in floors and o.name not in mapping
+        ]
+        for o in walls + floors:
+            move_to_collection(o, shell)
+        n_thick = thicken_walls(walls, room_center, floor_tris=_floor_triangles(floors))
+        n_cut = sum(cut_opening(op, wall) for op, wall in mapping.items())
+        placed = self._place_all_assets()
+        # bake shell transforms LAST so local coords == world metres (downstream)
+        self._apply_shell_transforms()
+    def _load_shell(self):
+        pass
+    def _build_shell_from_compact(self, S):
+        if S.get("floor"):  # the floor polygon, kept faithful
+            f = S["floor"]
+        rm = S.get("root_matrix")
+    def _place_in_box(self, glb_path, box_name):
+        # the placeholder box is consumed; free its name for the asset handle
+        bpy.data.objects.remove(box, do_unlink=True)
+        coll = get_or_make_collection(COLL_OPEN if is_open else COLL_FURN)
+        handle = self._wrap_handle(
+            box_name, cat, roots, imported, coll, source=os.path.basename(glb_path)
+        )
+        return handle is not None
+    def _wrap_handle(self, name, cat, roots, all_objs, coll, source=None):
+        """Create a named empty parent for an asset and move it into a collection."""
+        handle = bpy.data.objects.new(name, None)
+        handle.empty_display_size = 0.1
+        handle["room_id"] = name
+        handle["category"] = cat
+        if source:
+            handle["source_glb"] = source
+        coll.objects.link(handle)
+    def _apply_blank_shell(self):
+            if o.type == "MESH" and (re.match(r"Wall\\d+$", o.name) or o.name == "Floor0"):
+                o.data.materials.append(mat)
+''', encoding="utf-8")
     build = compile_dir / "build_from_room.py"
     build.write_text('''    if not out_glb.is_file():
         print(console.row("error", "Room.glb", f"missing   {detail}", "yellow"))
@@ -2726,10 +2771,20 @@ def test_compiled_geometry_exporter_installation_is_idempotent(tmp_path):
 ''', encoding="utf-8")
     installer._install_compiled_geometry_exporter(package)
     first = build.read_text(encoding="utf-8")
+    first_builder = builder.read_text(encoding="utf-8")
+    assert "_room_twin_keep_apertures" in first_builder
+    assert "_room_twin_parent_apertures(mapping)" in first_builder
+    assert 'aperture.parent = handle' in first_builder
+    assert 'aperture["room_id"]' not in first_builder
+    assert "thicken_walls(visual_walls if self._room_twin_compact_shell else walls" in first_builder
+    assert "def _room_twin_make_visual_walls" in first_builder
+    assert "ceiling_mesh.from_pydata" in first_builder
+    assert "self._apply_shell_transforms()" not in first_builder
     exporter = compile_dir / "room_twin_spatial_export.py"
     assert exporter.is_file()
     installer._install_compiled_geometry_exporter(package)
     assert build.read_text(encoding="utf-8") == first
+    assert builder.read_text(encoding="utf-8") == first_builder
     assert first.count("# room-twin: compiled spatial evidence export v1") == 1
     assert "evaluated_depsgraph_get" in exporter.read_text(encoding="utf-8")
 

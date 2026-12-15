@@ -257,6 +257,22 @@ def test_floor_polygon_order_equivalence_and_shape_change():
     assert any(v["code"]=="floor_boundary_change" for v in compare(base,changed)["blocking_violations"])
 
 
+def test_floor_surface_supersedes_unordered_floor_vertex_bag_but_still_checks_shape():
+    surface = [[[0, 0], [4, 0], [4, 3], [0, 3]]]
+    vertex_bag = [[0, 0], [4, 0], [4, 3], [0, 3], [0, 0], [2, 0], [4, 0]]
+    base = {"objects": {}, "walls": {}, "openings": {}, "floors": {},
+            "floor_polygon": vertex_bag, "floor_surface": surface,
+            "floor_elevation": 0, "ceiling_elevation": 3}
+    same_surface = {**base, "floor_polygon": [[2, 0], [4, 3], [0, 3], [4, 0]],
+                    "floor_surface": [[surface[0][i] for i in (0, 1, 2, 3)]]}
+    assert compare(base, same_surface, Policy.strict())["passed"]
+
+    changed = {**same_surface, "floor_surface": [[[0, 0], [3.5, 0], [3.5, 3], [0, 3]]]}
+    result = compare(base, changed, Policy.strict())
+    assert not result["passed"]
+    assert [violation["code"] for violation in result["blocking_violations"]] == ["floor_surface_change"]
+
+
 def test_missing_orientation_and_malformed_canonical_collections_fail_closed():
     base=from_roomplan(source(objects=[item("x",category="chair")]),source_id="s"); obj=base["objects"]["x"]
     candidate={"objects":{"x":{k:v for k,v in obj.items() if k!="rotation_matrix"}},"walls":{},"openings":{},"floors":{}}

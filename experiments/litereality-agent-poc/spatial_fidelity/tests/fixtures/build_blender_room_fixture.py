@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import bpy
+from mathutils import Matrix
 
 root = Path(sys.argv[sys.argv.index("--") + 1])
 root.mkdir(parents=True, exist_ok=True)
@@ -32,13 +33,57 @@ table_mesh.parent = table
 table_mesh.location = (0, 0, 0)
 bevel = table_mesh.modifiers.new("fixture evaluated bevel", "BEVEL")
 bevel.width = 0.01
-cube("Wall0", (0, 0, 1.25), (4, 0.1, 2.5), "wall")
+# Keep the opening physically clear in evaluated wall geometry. Separate wall blocks are
+# joined into one semantic wall object, matching the builder's applied boolean result.
+wall_parts = [
+    cube("WallPartLeft", (-0.725, 0, 1.25), (2.55, 0.1, 2.5), "wall"),
+    cube("WallPartRight", (1.725, 0, 1.25), (0.55, 0.1, 2.5), "wall"),
+    cube("WallPartHeader", (1.0, 0, 2.3), (0.9, 0.1, 0.4), "wall"),
+]
+bpy.ops.object.select_all(action="DESELECT")
+for part in wall_parts:
+    part.select_set(True)
+bpy.context.view_layer.objects.active = wall_parts[0]
+bpy.ops.object.join()
+wall = bpy.context.object
+wall.name = "Wall0"
+wall["category"] = "wall"
+visual_wall = bpy.data.objects.new("Wall0_Visual", wall.data.copy())
+bpy.context.scene.collection.objects.link(visual_wall)
+visual_wall.matrix_world = wall.matrix_world.copy()
+visual_wall["category"] = "wall_visual"
+visual_wall["semantic_role"] = "wall_visual"
+visual_wall["source_wall"] = "Wall0"
+wall.hide_render = True
 # RoomPlan's floor position is the walking surface; this Blender cube is centered
 # on its thickness, so place its top face at z=0 to match the source plane.
 cube("Floor0", (0, 0, -0.05), (4, 4, 0.1), "floor")
 cube("Ceiling0", (0, 0, 2.5), (4, 4, 0.1), "ceiling")
-door = cube("Door0", (1, 0, 1.05), (0.9, 0.1, 2.1), "door")
+door = bpy.data.objects.new("Door0", None)
+bpy.context.scene.collection.objects.link(door)
+door.matrix_world = Matrix.Translation((1, 0, 1.05))
+door["room_id"] = "Door0"
+door["category"] = "door"
 door["attached_to"] = "Wall0"
+door_world = door.matrix_world.copy()
+door.parent = wall
+door.matrix_world = door_world
+door_visual = cube("Door0Visual", (1, 0, 1.155), (0.99, 0.15, 2.31), "opening_visual")
+door_visual["semantic_role"] = "opening_visual"
+door_visual_world = door_visual.matrix_world.copy()
+door_visual.parent = door
+door_visual.matrix_world = door_visual_world
+door_leaf = cube("Door_Leaf", (1, 0, 1.05), (0.8, 0.05, 2.1), "door_component")
+door_leaf_world = door_leaf.matrix_world.copy()
+door_leaf.parent = door
+door_leaf.matrix_world = door_leaf_world
+aperture = cube("Door0_Aperture", (1, 0, 1.05), (0.9, 0.02, 2.1), "opening_aperture")
+aperture["semantic_role"] = "opening_aperture"
+aperture["attached_to"] = "Wall0"
+aperture.hide_render = True
+aperture_world = aperture.matrix_world.copy()
+aperture.parent = door
+aperture.matrix_world = aperture_world
 bpy.ops.wm.save_as_mainfile(filepath=str(root / "Room.blend"))
 
 layout = {"scene": "blender-fixture", "coordinate_frame": {"units": "meters", "up": "Z"},

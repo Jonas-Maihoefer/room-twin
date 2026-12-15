@@ -490,8 +490,210 @@ def _replace_idempotently(source: str, filename: str, old: str, new: str) -> str
     raise RuntimeError(f"Expected one known source block in {filename}; refusing an ambiguous patch.")
 
 
+def _patch_compiled_scene_builder(source: str, filename: str = "build_room.py") -> str:
+    """Keep compact RoomPlan geometry measurable through compiled-scene assembly."""
+    aperture_room_id = '            aperture["room_id"] = opening_name\n'
+    if source.count(aperture_room_id) == 1:
+        # bind_supports treats every room_id object as a support handle. The aperture marker is
+        # semantic evidence owned by the Door/Window handle, not an independently bound support.
+        source = source.replace(aperture_room_id, "", 1)
+    elif source.count(aperture_room_id) > 1:
+        raise RuntimeError(f"Found duplicate aperture-marker metadata in {filename}; refusing an ambiguous patch.")
+    source = _replace_idempotently(
+        source, filename,
+        '        imported, mapping = self._load_shell()\n',
+        '        imported, mapping = self._load_shell()\n'
+        '        self._room_twin_compact_shell = isinstance(globals().get("SHELL"), dict) and bool((globals().get("SHELL") or {}).get("walls"))\n'
+        '        self._room_twin_opening_to_wall = dict(mapping)\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        floors = [o for o in imported if o.type == "MESH" and category_of(o.name) == "floor"]\n',
+        '        floors = [o for o in imported if o.type == "MESH" and category_of(o.name) == "floor"]\n'
+        '        ceilings = [o for o in imported if o.type == "MESH" and re.match(r"Ceiling\\d+$", o.name)]\n'
+        '        visual_walls = self._room_twin_make_visual_walls(walls) if self._room_twin_compact_shell else []\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '            if o.type == "MESH" and o not in walls and o not in floors and o.name not in mapping\n',
+        '            if o.type == "MESH" and o not in walls and o not in floors and o not in ceilings and o.name not in mapping\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        for o in walls + floors:\n',
+        '        for o in walls + floors + ceilings + visual_walls:\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        n_thick = thicken_walls(walls, room_center, floor_tris=_floor_triangles(floors))\n',
+        '        n_thick = thicken_walls(visual_walls if self._room_twin_compact_shell else walls, room_center, floor_tris=_floor_triangles(floors))\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        n_cut = sum(cut_opening(op, wall) for op, wall in mapping.items())\n',
+        '        n_cut = 0\n'
+        '        for opening_name, wall_name in mapping.items():\n'
+        '            semantic_cut = cut_opening(opening_name, wall_name)\n'
+        '            visual_name = wall_name + "_Visual"\n'
+        '            visual_cut = cut_opening(opening_name, visual_name) if bpy.data.objects.get(visual_name) is not None else True\n'
+        '            n_cut += int(bool(semantic_cut) and bool(visual_cut))\n'
+        '        self._room_twin_keep_apertures(mapping)\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        placed = self._place_all_assets()\n',
+        '        placed = self._place_all_assets()\n'
+        '        self._room_twin_parent_apertures(mapping)\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        # bake shell transforms LAST so local coords == world metres (downstream)\n'
+        '        self._apply_shell_transforms()\n',
+        '        # room-twin: retain semantic object frames for evaluated geometry evidence\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '    def _load_shell(self):\n',
+        '''    def _room_twin_make_visual_walls(self, walls):
+        """Build visible thick shells while retaining exact compact wall geometry for validation."""
+        visual_walls = []
+        for wall in walls:
+            name = wall.name + "_Visual"
+            existing = bpy.data.objects.get(name)
+            if existing is not None:
+                bpy.data.objects.remove(existing, do_unlink=True)
+            visual = bpy.data.objects.new(name, wall.data.copy())
+            bpy.context.scene.collection.objects.link(visual)
+            visual.matrix_world = wall.matrix_world.copy()
+            visual["category"] = "wall_visual"
+            visual["semantic_role"] = "wall_visual"
+            visual["source_wall"] = wall.name
+            visual_walls.append(visual)
+            wall.hide_render = True
+        return visual_walls
+
+    def _room_twin_keep_apertures(self, mapping):
+        """Retain exact compact aperture geometry after its placeholder is replaced by a model."""
+        for opening_name, wall_name in mapping.items():
+            placeholder = bpy.data.objects.get(opening_name)
+            if placeholder is None or placeholder.type != "MESH":
+                continue
+            name = opening_name + "_Aperture"
+            existing = bpy.data.objects.get(name)
+            if existing is not None:
+                bpy.data.objects.remove(existing, do_unlink=True)
+            aperture = bpy.data.objects.new(name, placeholder.data.copy())
+            bpy.context.scene.collection.objects.link(aperture)
+            aperture.matrix_world = placeholder.matrix_world.copy()
+            aperture["category"] = "opening_aperture"
+            aperture["semantic_role"] = "opening_aperture"
+            aperture["attached_to"] = wall_name
+            aperture.hide_render = True
+
+    def _room_twin_parent_apertures(self, mapping):
+        """Attach semantic aperture markers to replacement handles without moving them."""
+        for opening_name, wall_name in mapping.items():
+            aperture = bpy.data.objects.get(opening_name + "_Aperture")
+            handle = bpy.data.objects.get(opening_name)
+            if aperture is None or handle is None:
+                continue
+            world = aperture.matrix_world.copy()
+            aperture.parent = handle
+            aperture.matrix_world = world
+            aperture["attached_to"] = wall_name
+        bpy.context.view_layer.update()
+
+    def _load_shell(self):
+''',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        if S.get("floor"):  # the floor polygon, kept faithful\n',
+        '        if S.get("floor"):  # the floor polygon, kept faithful\n',
+    )
+    # Add a measured ceiling polygon from the same authoritative floor boundary.
+    source = _replace_idempotently(
+        source, filename,
+        '        rm = S.get("root_matrix")\n',
+        '''        if S.get("floor"):
+            floor = S["floor"]
+            ceiling_verts = [(v[0], v[1], cz) for v in floor["verts"]]
+            ceiling_mesh = bpy.data.meshes.new("Ceiling0")
+            ceiling_mesh.from_pydata(ceiling_verts, [], [tuple(face) for face in floor["faces"]])
+            ceiling_mesh.update()
+            ceiling = bpy.data.objects.new("Ceiling0", ceiling_mesh)
+            ceiling["category"] = "ceiling"
+            bpy.context.scene.collection.objects.link(ceiling)
+            imported.append(ceiling)
+
+        rm = S.get("root_matrix")
+''',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '        # the placeholder box is consumed; free its name for the asset handle\n'
+        '        bpy.data.objects.remove(box, do_unlink=True)\n'
+        '        coll = get_or_make_collection(COLL_OPEN if is_open else COLL_FURN)\n'
+        '        handle = self._wrap_handle(\n'
+        '            box_name, cat, roots, imported, coll, source=os.path.basename(glb_path)\n'
+        '        )\n'
+        '        return handle is not None\n',
+        '''        # Keep the semantic frame on the named root; evaluated child geometry remains in world space.
+        target_matrix = box.matrix_world.copy()
+        attached_to = self._room_twin_opening_to_wall.get(box_name) if is_open else None
+        # the placeholder box is consumed; free its name for the asset handle
+        bpy.data.objects.remove(box, do_unlink=True)
+        coll = get_or_make_collection(COLL_OPEN if is_open else COLL_FURN)
+        handle = self._wrap_handle(
+            box_name, cat, roots, imported, coll, source=os.path.basename(glb_path),
+            matrix_world=target_matrix, attached_to=attached_to,
+        )
+        aperture = bpy.data.objects.get(box_name + "_Aperture") if is_open else None
+        if handle is not None and aperture is not None:
+            aperture_world = aperture.matrix_world.copy()
+            aperture.parent = handle
+            aperture.matrix_world = aperture_world
+        return handle is not None
+''',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '    def _wrap_handle(self, name, cat, roots, all_objs, coll, source=None):\n'
+        '        """Create a named empty parent for an asset and move it into a collection."""\n'
+        '        handle = bpy.data.objects.new(name, None)\n'
+        '        handle.empty_display_size = 0.1\n'
+        '        handle["room_id"] = name\n'
+        '        handle["category"] = cat\n'
+        '        if source:\n'
+        '            handle["source_glb"] = source\n'
+        '        coll.objects.link(handle)\n',
+        '    def _wrap_handle(self, name, cat, roots, all_objs, coll, source=None, matrix_world=None, attached_to=None):\n'
+        '        """Create a named empty parent for an asset and move it into a collection."""\n'
+        '        handle = bpy.data.objects.new(name, None)\n'
+        '        handle.empty_display_size = 0.1\n'
+        '        handle["room_id"] = name\n'
+        '        handle["category"] = cat\n'
+        '        if source:\n'
+        '            handle["source_glb"] = source\n'
+        '        if attached_to:\n'
+        '            handle["attached_to"] = attached_to\n'
+        '        coll.objects.link(handle)\n'
+        '        if matrix_world is not None:\n'
+        '            handle.matrix_world = matrix_world\n',
+    )
+    source = _replace_idempotently(
+        source, filename,
+        '            if o.type == "MESH" and (re.match(r"Wall\\d+$", o.name) or o.name == "Floor0"):\n',
+        '            if o.type == "MESH" and (re.match(r"Wall\\d+(?:_Visual)?$", o.name) or re.match(r"Ceiling\\d+$", o.name) or o.name == "Floor0"):\n',
+    )
+    return source
+
+
 def _install_compiled_geometry_exporter(package: Path) -> None:
     """Install the Blender evaluated-mesh exporter and call it after every room compile."""
+    builder = package / "room_ops" / "compile" / "build_room.py"
+    builder_source = _patch_compiled_scene_builder(builder.read_text(encoding="utf-8"), builder.name)
+    builder.write_text(builder_source, encoding="utf-8")
     build = package / "room_ops" / "compile" / "build_from_room.py"
     exporter = package / "room_ops" / "compile" / "room_twin_spatial_export.py"
     source = build.read_text(encoding="utf-8")

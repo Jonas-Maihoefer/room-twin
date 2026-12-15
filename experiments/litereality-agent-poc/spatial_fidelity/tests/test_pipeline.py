@@ -310,6 +310,29 @@ def test_validated_layout_becomes_immutable_reference_and_strict_checks_use_it(t
     assert (scene / ".litereality" / "reconciled_layout.json").read_bytes() == reference_bytes
 
 
+def test_checkpoint_current_invalidates_attestation_from_older_validator(tmp_path, monkeypatch):
+    state_dir = tmp_path / "scene" / ".litereality"
+    report_dir = state_dir / "spatial_fidelity"
+    report_dir.mkdir(parents=True)
+    context = SimpleNamespace(scene_dir=state_dir.parent, capture_dir=tmp_path / "source",
+                              state_path=state_dir / "pipeline.json", environment={})
+    current = {
+        "schema": "room-twin-spatial-attestation/v1", "stage": "seed", "passed": True,
+        "baseline_fingerprint": "a" * 64, "input_fingerprints": {},
+        "reconciled_layout_fingerprint": "b" * 64, "layout_artifact_fingerprints": {},
+        "output_fingerprints": {}, "validator": pipeline.VALIDATOR,
+        "policy": {}, "upstream_revision": pipeline.PIN,
+    }
+    monkeypatch.setattr(pipeline, "validate_checkpoint",
+                        lambda _context, _stage, write_report=True: current)
+    report_path = report_dir / "seed.json"
+    report_path.write_text(json.dumps({**current, "validator": "room-twin-spatial-fidelity/3"}),
+                           encoding="utf-8")
+    assert not pipeline.checkpoint_current(context, "seed")
+    report_path.write_text(json.dumps(current), encoding="utf-8")
+    assert pipeline.checkpoint_current(context, "seed")
+
+
 def test_failed_layout_or_tampered_reference_never_establishes_or_replaces_state_b(tmp_path, monkeypatch):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
