@@ -127,3 +127,40 @@ async def test_vision_analysis_checkpoint_survives_tool_rebuild_and_validates_im
     image.write_bytes(b"changed image bytes")
     assert await analysis_after_restart.ainvoke(request) == "visible: pale tiled floor"
     assert len(calls) == 2
+
+
+async def test_vision_analysis_bounds_image_size_and_cache_identity(tmp_path, monkeypatch):
+    from PIL import Image
+
+    image = tmp_path / "reference.jpg"
+    Image.new("RGB", (2000, 1500), "white").save(image)
+    cache = tmp_path / "vision-cache.json"
+    monkeypatch.setenv("LR_VISION_CACHE", str(cache))
+    calls = []
+
+    class Vision:
+        def ask(self, _role, parts, **kwargs):
+            image_paths = [part for part in parts if isinstance(part, Path)]
+            assert len(image_paths) == 1 and image_paths[0].is_file()
+            with Image.open(image_paths[0]) as sent:
+                calls.append((sent.size, kwargs["timeout"]))
+            return "visible: desk edge and wall"
+
+    module = types.ModuleType("litereality_agent.models.gateway_vlm")
+    module.vlm = Vision()
+    monkeypatch.setitem(sys.modules, "litereality_agent.models.gateway_vlm", module)
+    analysis = next(tool for tool in make_file_tools(PathPolicy(tmp_path)) if tool.name == "analyze_images")
+    request = {
+        "image_paths": [str(image)], "question": "Describe the desk edge",
+        "max_image_dimension": 1280,
+    }
+
+    assert await analysis.ainvoke(request) == "visible: desk edge and wall"
+    assert calls == [((1280, 960), 360.0)]
+    with Image.open(image) as original:
+        assert original.size == (2000, 1500)
+    # Identical requests are cached, but a different sent-image resolution is a new request.
+    assert await analysis.ainvoke(request) == "visible: desk edge and wall"
+    assert len(calls) == 1
+    await analysis.ainvoke({**request, "timeout_seconds": 300, "max_image_dimension": 720})
+    assert calls[-1] == ((720, 540), 300.0)

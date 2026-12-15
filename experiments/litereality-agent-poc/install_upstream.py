@@ -1218,6 +1218,8 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     _install_procedural_validation_fail_closed(package)
     _install_procedural_box_axes(package)
     _install_procedural_resume_progress(package)
+    _install_procedural_artifact_freshness(package)
+    _install_procedural_rate_limit_backoff(package)
     _install_procedural_checkpoint(package)
     _install_sim_validation_checkpoints(package)
     _install_authoring_prompt_efficiency(package)
@@ -2202,7 +2204,11 @@ def _install_procedural_workspace(package: Path) -> None:
         )
     elif legacy_fixed in text:
         text = text.replace(legacy_fixed, fixed, 1)
-    elif fixed not in text:
+    elif fixed not in text and not (
+            "cwd=job.glb.parent," in text
+            and "read_roots=tuple([job.image, job.glb.parent" in text
+            and 'capability_tools=("fetch_material",)' in text
+            and "capability_scene=job.glb.parent" in text):
         raise RuntimeError(
             "Expected one pinned procedural SessionSpec workspace block; refusing to patch "
             "an incompatible upstream layout."
@@ -2319,12 +2325,18 @@ def _install_procedural_checkpoint(package: Path) -> None:
             # room-twin: validated procedural checkpoint
             if not checkpoint_current(job.glb.parent, job.image):
                 physics = await asyncio.to_thread(physics_report, job)
+                job.physics = physics
                 completeness = (await asyncio.to_thread(completeness_report, job)
                                 if physics.get("pass") is True else {"pass": False})
+                job.completeness = completeness
                 if physics.get("pass") is True and completeness.get("pass") is True:
                     publish_checkpoint(job.glb.parent, job.image)
                 else:
-                    reasons.append("saved physics or visual completeness could not be verified")
+                    if physics.get("pass") is not True:
+                        reasons.append("saved physics validation failed")
+                    else:
+                        missing = "; ".join(completeness.get("missing") or [])
+                        reasons.append("saved visual completeness failed" + (f": {missing}" if missing else ""))
             if not reasons:
                 job.status = "skipped"
                 drop_build_recipe(job.glb.parent)
@@ -2343,6 +2355,31 @@ def _install_procedural_checkpoint(package: Path) -> None:
         generator.write_text(text, encoding="utf-8")
     elif "checkpoint_current(job.glb.parent)" in text:
         text = text.replace("checkpoint_current(job.glb.parent)", "checkpoint_current(job.glb.parent, job.image)")
+        generator.write_text(text, encoding="utf-8")
+    elif "job.completeness = completeness" not in text:
+        text = _replace_once(
+            text, generator.name,
+            '                physics = await asyncio.to_thread(physics_report, job)\n'
+            '                completeness = (await asyncio.to_thread(completeness_report, job)\n'
+            '                                if physics.get("pass") is True else {"pass": False})\n'
+            '                if physics.get("pass") is True and completeness.get("pass") is True:\n'
+            '                    publish_checkpoint(job.glb.parent, job.image)\n'
+            '                else:\n'
+            '                    reasons.append("saved physics or visual completeness could not be verified")\n',
+            '                physics = await asyncio.to_thread(physics_report, job)\n'
+            '                job.physics = physics\n'
+            '                completeness = (await asyncio.to_thread(completeness_report, job)\n'
+            '                                if physics.get("pass") is True else {"pass": False})\n'
+            '                job.completeness = completeness\n'
+            '                if physics.get("pass") is True and completeness.get("pass") is True:\n'
+            '                    publish_checkpoint(job.glb.parent, job.image)\n'
+            '                else:\n'
+            '                    if physics.get("pass") is not True:\n'
+            '                        reasons.append("saved physics validation failed")\n'
+            '                    else:\n'
+            '                        missing = "; ".join(completeness.get("missing") or [])\n'
+            '                        reasons.append("saved visual completeness failed" + (f": {missing}" if missing else ""))\n',
+        )
         generator.write_text(text, encoding="utf-8")
     flow = package / "pipeline" / "scene_init" / "flow.py"
     text = flow.read_text(encoding="utf-8")
@@ -2395,7 +2432,73 @@ def _install_procedural_resume_progress(package: Path) -> None:
                 )
         for attempt in range(1, args.retries + 2):'''
         text = _replace_once(text, generator.name, old, new)
+    context_marker = "# room-twin: procedural repair context v1"
+    if context_marker not in text:
+        text = _replace_once(
+            text, generator.name,
+            '    existing = [p.name for p in sorted(d.glob("build_*.py"))]\n'
+            '    existing += [n for n in ("object.py",) if (d / n).is_file()]\n',
+            '    existing = [p.name for p in sorted(d.glob("build_*.py"))]\n'
+            '    existing += [n for n in (job.glb.name, "object.py", "object.md") if (d / n).is_file()]\n'
+            '    existing += [str(p.relative_to(d)) for p in sorted((d / "previews").glob("*.png"))]\n',
+        )
+        text = _replace_once(
+            text, generator.name,
+            '+ "Read the build recipe, make the SMALLEST change that fixes the issues below, then "\n',
+            '+ "Inspect the existing GLB, object.py recipe, object.md and previews before editing. "\n'
+            '+ "Make the SMALLEST change that fixes the issues below, then "\n',
+        )
+        text = _replace_once(
+            text, generator.name,
+            '    # room-twin: controlled PBR texture retrieval\n',
+            '    # room-twin: procedural repair context v1\n'
+            '    source_evidence = os.environ.get("LR_SPATIAL_EVIDENCE_DIR", "").strip()\n'
+            '    if source_evidence and Path(source_evidence).is_dir():\n'
+            '        prompt += ("\\n\\nORIGINAL SCAN EVIDENCE (read-only): " + str(Path(source_evidence).resolve())\n'
+            '                   + ". Confirm reported visual features against relevant original RGB frames. "\n'
+            '                   + "Preserve the RoomPlan dimensions and placement supplied above.")\n'
+            '    # room-twin: controlled PBR texture retrieval\n',
+        )
+        roots_old = "        read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME),\n"
+        roots_new = (
+            "        read_roots=tuple([job.image, job.glb.parent, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME]\n"
+            "                         + ([Path(source_evidence).resolve()]\n"
+            "                            if source_evidence and Path(source_evidence).is_dir() else [])),\n"
+        )
+        if roots_old in text:
+            text = _replace_once(text, generator.name, roots_old, roots_new)
+        elif roots_new not in text:
+            raise RuntimeError("Procedural recovery marker found with unknown read-root configuration")
+        text = _replace_once(
+            text, generator.name,
+            '                    "Preserve the current geometry unless evidence supports a change."\n'
+            '                )\n'
+            '        for attempt in range(1, args.retries + 2):',
+            '                    "Preserve the current geometry unless evidence supports a change."\n'
+            '                )\n'
+            '            if job.physics and job.physics.get("pass") is not True:\n'
+            '                feedback += physics_feedback(job.physics)\n'
+            '            if job.completeness and job.completeness.get("pass") is not True:\n'
+            '                feedback += completeness_feedback(job.completeness)\n'
+            '        for attempt in range(1, args.retries + 2):',
+        )
+        text = text.replace(
+            '                    feedback = resume_note(job) + physics_feedback(physics)\n',
+            '                    job.physics = physics\n'
+            '                    feedback = resume_note(job) + physics_feedback(physics)\n',
+        )
+        text = text.replace(
+            '                job.status = "failed"\n'
+            '                job.error = "incomplete: " + "; ".join(comp.get("missing") or [])[:150]\n',
+            '                job.status = "failed"\n'
+            '                job.completeness = comp\n'
+            '                job.error = "incomplete: " + "; ".join(comp.get("missing") or [])[:150]\n',
+        )
         generator.write_text(text, encoding="utf-8")
+    elif ('job.completeness and job.completeness.get("pass") is not True' not in text
+          or "ORIGINAL SCAN EVIDENCE (read-only)" not in text
+          or "Inspect the existing GLB, object.py recipe, object.md and previews" not in text):
+        raise RuntimeError("Procedural recovery marker found with incomplete repair context")
 
 
 def _install_procedural_validation_fail_closed(package: Path) -> None:
@@ -2480,6 +2583,36 @@ def _install_procedural_validation_fail_closed(package: Path) -> None:
         path.write_text(text, encoding="utf-8")
     elif 'if comp.get("pass", False):' not in text:
         raise RuntimeError("Final completeness gate marker found with incompatible process check")
+
+    # The completeness checker uses exit status 1 for a valid structured rejection.
+    # Preserve its JSON finding so procedural retries receive the exact missing feature
+    # instead of a generic subprocess error. Exit 2 and malformed output still fail closed.
+    report_marker = "# room-twin: preserve structured completeness rejection"
+    report_old = (
+        '        if proc.returncode != 0:\n'
+        '            raise RuntimeError(f"completeness check exited {proc.returncode}: {proc.stderr[-1000:]}")\n'
+        '        return json.loads(proc.stdout)\n'
+    )
+    report_new = (
+        '        # room-twin: preserve structured completeness rejection\n'
+        '        report = json.loads(proc.stdout)\n'
+        '        if not isinstance(report, dict) or type(report.get("pass")) is not bool:\n'
+        '            raise RuntimeError("completeness checker returned an invalid report schema")\n'
+        '        if proc.returncode == 0:\n'
+        '            return report\n'
+        '        if proc.returncode == 1 and report.get("pass") is False:\n'
+        '            return report\n'
+        '        raise RuntimeError(\n'
+        '            f"completeness check exited {proc.returncode}: "\n'
+        '            f"{proc.stderr[-1000:]} {proc.stdout[-1000:]}"\n'
+        '        )\n'
+    )
+    if report_marker not in text:
+        text = _replace_once(text, path.name, report_old, report_new)
+    elif report_new not in text:
+        raise RuntimeError("Completeness report marker found with incompatible result handling")
+    path.write_text(text, encoding="utf-8")
+
     physics_marker = "# room-twin: upstream physics gate"
     physics_code = '''# room-twin: upstream physics gate
 def physics_report(job: Job) -> dict:
@@ -2627,6 +2760,165 @@ def physics_feedback(report: dict) -> str:
         completeness.write_text(ctext, encoding="utf-8")
     elif '"deferred": True' not in ctext or 'if not Path(gateway_dir).is_dir()' not in ctext:
         raise RuntimeError("Completeness deferral marker found with incompatible checker source")
+
+
+def _install_procedural_artifact_freshness(package: Path) -> None:
+    """Reject saved recipes, GLBs and previews that do not describe the same build."""
+    path = package / "models" / "object_generation" / "generate.py"
+    text = path.read_text(encoding="utf-8")
+    marker = "# room-twin: procedural artifacts must be fresh"
+    if marker not in text:
+        helper = '''# room-twin: procedural artifacts must be fresh
+def _artifact_staleness_reasons(job: Job) -> list[str]:
+    if not job.glb.is_file():
+        return []
+    try:
+        glb_mtime = job.glb.stat().st_mtime_ns
+        recipe = job.glb.parent / "object.py"
+        reasons = []
+        if recipe.is_file() and recipe.stat().st_mtime_ns > glb_mtime:
+            reasons.append("GLB is older than object.py; rebuild the current recipe")
+        if recipe.is_file():
+            for builder in sorted(job.glb.parent.glob("build_*.py")):
+                if builder.stat().st_mtime_ns > recipe.stat().st_mtime_ns:
+                    reasons.append(
+                        f"object.py is older than {builder.name}; regenerate object.py from it with "
+                        "make_selfcontained.py before rebuilding"
+                    )
+        previews = job.glb.parent / "previews"
+        current = ([p for p in previews.glob("*.png")
+                    if p.stat().st_mtime_ns >= glb_mtime] if previews.is_dir() else [])
+        if len(current) < 2:
+            reasons.append("fewer than two render previews are current with the GLB; rebuild then rerender")
+        return reasons
+    except OSError as exc:
+        return [f"could not verify recipe/render freshness: {type(exc).__name__}: {exc}"]
+
+'''
+        text = _replace_once(
+            text, path.name, "def verify_reasons(job: Job) -> list[str]:\n",
+            helper + "def verify_reasons(job: Job) -> list[str]:\n",
+        )
+        text = _replace_once(
+            text, path.name,
+            '    n_prev = len(list(previews.glob("*.png"))) if previews.is_dir() else 0\n'
+            '    missing = []\n',
+            '    n_prev = len(list(previews.glob("*.png"))) if previews.is_dir() else 0\n'
+            '    missing = _artifact_staleness_reasons(job)\n',
+        )
+        text = _replace_once(
+            text, path.name,
+            '        job.glb.is_file()\n'
+            '        and n_prev >= 2\n',
+            '        job.glb.is_file()\n'
+            '        and not _artifact_staleness_reasons(job)\n'
+            '        and n_prev >= 2\n',
+        )
+        text = _replace_once(
+            text, path.name,
+            '            saved = resume_note(job)\n'
+            '            if saved:\n'
+            '                # room-twin: procedural interrupted-work recovery\n',
+            '            saved = resume_note(job)\n'
+            '            if saved:\n'
+            '                stale = _artifact_staleness_reasons(job)\n'
+            '                if stale:\n'
+            '                    saved += ("\\n\\n## STALE BUILD OR RENDER ARTIFACTS\\n"\n'
+            '                              + "\\n".join(f"- {item}" for item in stale)\n'
+            '                              + "\\nRebuild the GLB from the current object.py recipe, then render "\n'
+            '                                "at least two fresh previews of that GLB before validation.")\n'
+            '                # room-twin: procedural interrupted-work recovery\n',
+        )
+        text = _replace_once(
+            text, path.name,
+            '            feedback = resume_note(job) + probe_feedback(job.probe)\n',
+            '            feedback = resume_note(job) + probe_feedback(job.probe)\n'
+            '            stale = _artifact_staleness_reasons(job)\n'
+            '            if stale:\n'
+            '                feedback += ("\\n\\n## STALE BUILD OR RENDER ARTIFACTS\\n"\n'
+            '                             + "\\n".join(f"- {item}" for item in stale)\n'
+            '                             + "\\nRebuild the GLB from the current object.py recipe, then render "\n'
+            '                               "at least two fresh previews of that GLB before validation.")\n',
+        )
+        path.write_text(text, encoding="utf-8")
+    else:
+        if "object.py is older than {builder.name}" not in text:
+            old_recipe_check = (
+                '        if recipe.is_file() and recipe.stat().st_mtime_ns > glb_mtime:\n'
+                '            reasons.append("GLB is older than object.py; rebuild the current recipe")\n'
+            )
+            new_recipe_check = old_recipe_check + (
+                '        if recipe.is_file():\n'
+                '            for builder in sorted(job.glb.parent.glob("build_*.py")):\n'
+                '                if builder.stat().st_mtime_ns > recipe.stat().st_mtime_ns:\n'
+                '                    reasons.append(\n'
+                '                        f"object.py is older than {builder.name}; regenerate object.py from it with "\n'
+                '                        "make_selfcontained.py before rebuilding"\n'
+                '                    )\n'
+            )
+            text = _replace_once(text, path.name, old_recipe_check, new_recipe_check)
+        if ("fewer than two render previews are current with the GLB" not in text
+                or "STALE BUILD OR RENDER ARTIFACTS" not in text
+                or "and not _artifact_staleness_reasons(job)" not in text):
+            raise RuntimeError("Procedural artifact freshness marker found with incomplete checks")
+        path.write_text(text, encoding="utf-8")
+
+
+def _install_procedural_rate_limit_backoff(package: Path) -> None:
+    """Honor explicit provider reset advice before opening another procedural session."""
+    path = package / "models" / "object_generation" / "generate.py"
+    text = path.read_text(encoding="utf-8")
+    marker = "# room-twin: procedural retry honors provider reset"
+    if marker not in text:
+        helper = '''# room-twin: procedural retry honors provider reset
+def _provider_rate_limit_retry_delay(error: str) -> float | None:
+    import re
+    detail = str(error or "")
+    if "429" not in detail and "rate limit" not in detail.lower():
+        return None
+    match = re.search(
+        r"\\b(?:try again|retry)\\s+(?:in|after)\\s+(?P<count>\\d+|a|an|one)\\s*"
+        r"(?P<unit>seconds?|secs?|minutes?|mins?)\\b",
+        detail, re.IGNORECASE,
+    )
+    if not match:
+        return None
+    count_text = match.group("count").lower()
+    count = 1.0 if count_text in {"a", "an", "one"} else float(count_text)
+    multiplier = 60.0 if match.group("unit").lower().startswith("min") else 1.0
+    return count * multiplier + 0.5
+
+'''
+        text = _replace_once(
+            text, path.name, "async def process(job: Job, sem: asyncio.Semaphore, args) -> None:\n",
+            helper + "async def process(job: Job, sem: asyncio.Semaphore, args) -> None:\n",
+        )
+        text = _replace_once(
+            text, path.name,
+            '            try:\n'
+            '                await run_one(job, args, feedback)\n'
+            '            except Exception as e:  # noqa: BLE001\n'
+            '                job.error = f"{type(e).__name__}: {e}"\n'
+            '            # deliverables exist AND geometric QC probe passes (stashes job.probe)\n',
+            '            try:\n'
+            '                await run_one(job, args, feedback)\n'
+            '            except Exception as e:  # noqa: BLE001\n'
+            '                job.error = f"{type(e).__name__}: {e}"\n'
+            '            if "429" in (job.error or "") or "rate limit" in (job.error or "").lower():\n'
+            '                delay = _provider_rate_limit_retry_delay(job.error)\n'
+            '                if delay is None or attempt > args.retries:\n'
+            '                    job.status = "failed"\n'
+            '                    print(f"[fail] {job.scan}/{job.name}: {job.error}", file=sys.stderr)\n'
+            '                    break\n'
+            '                print(f"[wait] provider rate limit; respecting {delay:g}s reset", flush=True)\n'
+            '                await asyncio.sleep(delay)\n'
+            '                continue\n'
+            '            # deliverables exist AND geometric QC probe passes (stashes job.probe)\n',
+        )
+        path.write_text(text, encoding="utf-8")
+    elif ("def _provider_rate_limit_retry_delay" not in text
+          or "respecting {delay:g}s reset" not in text):
+        raise RuntimeError("Procedural provider retry marker found with incomplete backoff")
 
 
 def _install_sim_validation_checkpoints(package: Path) -> None:

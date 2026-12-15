@@ -35,12 +35,12 @@ def _last_successful_tool(session_id: str | None) -> str | None:
 
 
 def _token_limit(role: str) -> int:
-    default = "16384" if role == "procedural" else "8192"
+    default = "16384" if role in {"procedural", "layout"} else "8192"
     configured = int(os.environ.get("LR_GATEWAY_MAX_TOKENS") or default)
     if role == "layout":
-        # Layout proposals are short JSON decisions. Keep that role bounded even when the
-        # established global allowance is larger; the global setting remains an upper ceiling.
-        return min(configured, int(os.environ.get("LR_LAYOUT_GATEWAY_MAX_TOKENS") or "2048"))
+        # Layout repair needs enough completion budget for high-reasoning spatial review. Keep
+        # the role-specific override available, while matching the established 16k default.
+        return min(configured, int(os.environ.get("LR_LAYOUT_GATEWAY_MAX_TOKENS") or "16384"))
     return configured
 ROLE_TO_ALIAS = {
     "author": "coding",
@@ -193,21 +193,21 @@ def make_model(spec, *, role: str | None = None):
     # first pinned-upstream run reached exactly 8,192 completion tokens and produced no build
     # recipe; raise only this role. An explicit operator setting still overrides the defaults.
     token_limit = _token_limit(selected_role)
-    # Live issue-44 runs showed the provider default spending most of long procedural turns on
-    # hidden reasoning before the first recipe. The tested `low` setting retained tool use and
-    # produced the first Blender script/GLB quickly; keep higher settings operator-selectable.
+    # Complex code, asset generation and spatial repair keep the established high-reasoning
+    # policy unless an operator explicitly selects another supported effort.
     model_id = effective_model(selected_role)
     supports_deepseek_reasoning = model_id.startswith("gwdg/deepseek-")
     if not supports_deepseek_reasoning:
         reasoning_effort = ""
-    elif selected_role == "layout":
-        # Live layout requests consumed their full output allowance on hidden reasoning. This
-        # narrow role defaults to no hidden reasoning while existing roles keep their setting.
-        reasoning_effort = os.environ.get("LR_LAYOUT_DEEPSEEK_REASONING_EFFORT", "none").strip().lower()
     else:
-        reasoning_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
-        if not reasoning_effort and selected_role == "procedural":
-            reasoning_effort = "low"
+        global_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower() or "high"
+        if selected_role == "layout":
+            reasoning_effort = (
+                os.environ.get("LR_LAYOUT_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
+                or global_effort
+            )
+        else:
+            reasoning_effort = global_effort
     if reasoning_effort and reasoning_effort not in {"none", "low", "high", "max"}:
         raise ValueError("LR_DEEPSEEK_REASONING_EFFORT must be one of: none, low, high, max")
     return ChatOpenAI(

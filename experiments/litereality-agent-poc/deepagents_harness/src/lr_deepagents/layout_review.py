@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,13 +16,23 @@ from .sandbox import PathPolicy
 
 
 def review_layout(prompt: str, image_paths: list[str], *, read_root: str | Path,
-                  timeout_seconds: float = 240) -> str:
+                  timeout_seconds: float = 300) -> str:
     """Ask DeepSeek to review one layout issue after a Qwen visual check.
 
     The agent can only call the existing, sandboxed ``analyze_images`` tool. It cannot run
     commands or edit the scene; the upstream geometry solver validates any returned proposal.
     """
     root = Path(read_root).resolve()
+    review_images = list(image_paths)
+    source_image_path = os.environ.get("LR_LAYOUT_SOURCE_EVIDENCE_IMAGE", "").strip()
+    if source_image_path:
+        source_image = Path(source_image_path).expanduser().resolve()
+        if not source_image.is_file():
+            raise FileNotFoundError(f"layout source evidence image does not exist: {source_image}")
+        staged_image = root / "source-geometry-evidence.png"
+        if source_image != staged_image:
+            shutil.copyfile(source_image, staged_image)
+        review_images.append(str(staged_image))
     policy = PathPolicy(cwd=root, read_roots=(root,), read_only=True)
     vision_tools = [tool for tool in make_file_tools(policy) if tool.name == "analyze_images"]
     if not vision_tools:
@@ -31,7 +43,9 @@ def review_layout(prompt: str, image_paths: list[str], *, read_root: str | Path,
         tools=[],
         system_prompt=(
             "You review one room layout issue. Use the supplied measurements and Qwen visual "
-            "findings. Return only the requested JSON object with no explanation outside it. "
+            "findings, including any supplemental source measurements. Keep the stated source "
+            "fidelity bounds; do not treat evidence as permission to change them. Return only "
+            "the requested JSON object with no explanation outside it. "
             "Prefer action none when the evidence does not justify a bounded correction."
         ),
     )
@@ -39,14 +53,18 @@ def review_layout(prompt: str, image_paths: list[str], *, read_root: str | Path,
     async def invoke() -> str:
         findings = await asyncio.wait_for(
             vision_tools[0].ainvoke({
-                "image_paths": image_paths,
+                "image_paths": review_images,
                 "question": (
-                    "Inspect the room photographs and report only visual facts relevant to the "
-                    "target object's likely placement, contact with nearby objects or walls, "
-                    "and whether the measured box appears plausible. Do not propose coordinates."
+                    "Inspect the supplied room photographs and any supplemental geometry "
+                    "evidence image. Distinguish photographed facts from plotted measurements, "
+                    "proxies, and uncertainty. Report only facts relevant to the target object's "
+                    "placement, contact with nearby objects or walls, and whether the measured "
+                    "box appears plausible. Do not propose coordinates."
                 ),
-                "labels": [Path(path).name for path in image_paths],
+                "labels": [Path(path).name for path in review_images],
                 "json_mode": False,
+                "timeout_seconds": timeout_seconds,
+                "max_image_dimension": 1280,
             }),
             timeout=timeout_seconds,
         )
@@ -59,11 +77,19 @@ def review_layout(prompt: str, image_paths: list[str], *, read_root: str | Path,
             'Read their member_images too, then use "split" to restore the original members.',
             'Use the supplied Qwen member-image findings, then use "split" to restore the original members.',
         )
-        bounded_prompt = (
-            reviewer_prompt[:12000]
-            + "\n\nQwen visual findings (evidence only):\n"
-            + str(findings)[:4000]
-        )
+        bounded_prompt = reviewer_prompt[:12000]
+        evidence_path = os.environ.get("LR_LAYOUT_SOURCE_EVIDENCE", "").strip()
+        if evidence_path:
+            try:
+                source_measurements = Path(evidence_path).read_text(encoding="utf-8")
+            except OSError:
+                source_measurements = ""
+            if source_measurements:
+                bounded_prompt += (
+                    "\n\nSupplemental quantitative source measurements (evidence, not a proposed correction):\n"
+                    + source_measurements[:10000]
+                )
+        bounded_prompt += "\n\nQwen visual findings (evidence only):\n" + str(findings)[:4000]
         result = await asyncio.wait_for(
             agent.ainvoke(
                 {"messages": [{"role": "user", "content": bounded_prompt}]},

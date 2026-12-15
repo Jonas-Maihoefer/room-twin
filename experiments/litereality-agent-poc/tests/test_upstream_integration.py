@@ -24,6 +24,7 @@ from install_upstream import (
     _install_procedural_preview_framing,
     _install_procedural_validation_fail_closed,
     _install_procedural_workspace,
+    _install_procedural_artifact_freshness,
     _install_sim_validation_checkpoints,
     _install_mesh_wall_evidence,
     _install_evidence_copy_fallback,
@@ -318,6 +319,31 @@ def test_procedural_workspace_patch_migrates_broad_legacy_read_roots(tmp_path):
     assert "read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME)" in patched
 
 
+def test_procedural_workspace_patch_accepts_read_only_source_evidence_root(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    installed = (
+        "    spec = providers.SessionSpec(\n"
+        "        prompt=prompt,\n"
+        "        cwd=job.glb.parent,\n"
+        "        read_roots=tuple([job.image, job.glb.parent, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME]\n"
+        "                         + ([Path(source_evidence).resolve()]\n"
+        "                            if source_evidence and Path(source_evidence).is_dir() else [])),\n"
+        '        capability_tools=("fetch_material",),\n'
+        "        capability_scene=job.glb.parent,\n"
+        "    )\n"
+    )
+    generator.write_text(installed, encoding="utf-8")
+
+    _install_procedural_workspace(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_workspace(package)
+    assert generator.read_text(encoding="utf-8") == patched
+    assert "read_roots=tuple([job.image, job.glb.parent" in patched
+    assert "controlled PBR texture retrieval" in patched
+
+
 def test_preview_framing_patch_is_repeatable_and_keeps_tall_objects_in_frame(tmp_path):
     package = tmp_path / "src" / "litereality_agent"
     renderer = (package / "models" / "object_generation" / "articulated-glb-agent" / ".claude"
@@ -434,6 +460,7 @@ def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
     assert '"pass": False' in patched
     assert 'report.get("pass", False)' in patched
     assert "probe exited" in patched and "completeness check exited" in patched
+    assert "preserve structured completeness rejection" in patched
     assert "reference image or rendered previews unavailable" in patched
     assert 'if comp.get("pass", False):' in patched
     assert 'job.physics = physics' in patched
@@ -446,6 +473,54 @@ def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
     assert 'if not Path(gateway_dir).is_dir()' in checker_text
     assert '"deferred": True' in checker_text
     assert "mandatory host-side final gate" in checker_text
+
+
+def test_procedural_artifact_freshness_patch_is_idempotent_and_rejects_stale_pairs(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    generator.write_text(
+        'def verify_reasons(job: Job) -> list[str]:\n'
+        '    d = job.glb.parent\n'
+        '    previews = d / "previews"\n'
+        '    n_prev = len(list(previews.glob("*.png"))) if previews.is_dir() else 0\n'
+        '    missing = []\n'
+        '    if not job.glb.is_file():\n'
+        '        missing.append("no glb")\n'
+        '    if n_prev < 2:\n'
+        '        missing.append(f"{n_prev} preview(s), need 2")\n'
+        '    return missing\n'
+        'def verify(job: Job) -> bool:\n'
+        '    d = job.glb.parent\n'
+        '    previews = d / "previews"\n'
+        '    n_prev = len(list(previews.glob("*.png"))) if previews.is_dir() else 0\n'
+        '    files_ok = (\n'
+        '        job.glb.is_file()\n'
+        '        and n_prev >= 2\n'
+        '        and (d / "object.py").is_file()\n'
+        '        and (d / "object.md").is_file()\n'
+        '    )\n'
+        '    return files_ok\n'
+        'async def process(job):\n'
+        '    async with sem:\n'
+        '        if args.skip_existing and job.glb.parent.exists():\n'
+        '            saved = resume_note(job)\n'
+        '            if saved:\n'
+        '                # room-twin: procedural interrupted-work recovery\n'
+        '                feedback = saved\n'
+        '            feedback = resume_note(job) + probe_feedback(job.probe)\n',
+        encoding="utf-8",
+    )
+
+    _install_procedural_artifact_freshness(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_artifact_freshness(package)
+
+    assert generator.read_text(encoding="utf-8") == patched
+    compile(patched, str(generator), "exec")
+    assert "_artifact_staleness_reasons(job)" in patched
+    assert "STALE BUILD OR RENDER ARTIFACTS" in patched
+    assert "Rebuild the GLB from the current object.py recipe" in patched
 
 
 class _Settings:
@@ -2117,6 +2192,130 @@ def test_procedural_prompt_and_glb_probe_preserve_roomplan_height(upstream, tmp_
             assert report["violations"][0]["check"] == "height-depth-swap"
 
 
+def test_completeness_rejection_json_survives_exit_code_one(upstream, tmp_path, monkeypatch):
+    from litereality_agent.models.object_generation import generate
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    reference = tmp_path / "reference.png"
+    reference.write_bytes(b"ref")
+    for name in ("preview_front.png", "preview_closed.png"):
+        (previews / name).write_bytes(name.encode())
+    job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "1.2 x 0.7 x 0.75 m")
+    expected = {
+        "pass": False,
+        "missing": ["horizontal crossbar under the tabletop"],
+        "notes": "The reference shows a crossbar connecting the legs.",
+    }
+    monkeypatch.setattr(
+        generate,
+        "subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: SimpleNamespace(
+            returncode=1, stdout=json.dumps(expected), stderr=""
+        )),
+    )
+
+    assert generate.completeness_report(job) == expected
+
+
+def test_procedural_validation_rejects_stale_glb_recipe_and_previews(upstream, tmp_path, monkeypatch):
+    from litereality_agent.models.object_generation import generate
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    glb = root / "asset.glb"
+    recipe = root / "object.py"
+    builder = root / "build_asset.py"
+    metadata = root / "object.md"
+    glb.write_bytes(b"glb")
+    recipe.write_bytes(b"recipe")
+    builder.write_bytes(b"builder")
+    metadata.write_bytes(b"metadata")
+    old_render = (previews / "preview_closed.png", previews / "preview_open.png")
+    for render in old_render:
+        render.write_bytes(b"old render")
+    job = generate.Job("scan", "asset", "table", tmp_path / "ref.png", glb, "fixture")
+    monkeypatch.setattr(generate, "_probe_job", lambda _job: {"pass": True, "violations": []})
+
+    baseline = 1_700_000_000_000_000_000
+    second = 1_000_000_000
+    for path, timestamp in ((recipe, baseline - 30 * second), (builder, baseline - 40 * second),
+                            (glb, baseline),
+                            (old_render[0], baseline - 20 * second),
+                            (old_render[1], baseline - 10 * second)):
+        os.utime(path, ns=(timestamp, timestamp))
+    reasons = generate.verify_reasons(job)
+    assert any("render previews are current with the GLB" in reason for reason in reasons)
+    assert not generate.verify(job)
+
+    for render, timestamp in zip(old_render, (baseline + 10 * second, baseline + 20 * second)):
+        os.utime(render, ns=(timestamp, timestamp))
+    assert generate.verify_reasons(job) == []
+    assert generate.verify(job)
+
+    os.utime(recipe, ns=(baseline + 30 * second, baseline + 30 * second))
+    assert any("GLB is older than object.py" in reason for reason in generate.verify_reasons(job))
+
+    os.utime(recipe, ns=(baseline - 30 * second, baseline - 30 * second))
+    os.utime(builder, ns=(baseline + 40 * second, baseline + 40 * second))
+    builder_reasons = generate.verify_reasons(job)
+    assert any("object.py is older than build_asset.py" in reason for reason in builder_reasons)
+    assert not generate.verify(job)
+
+    import asyncio
+    feedbacks = []
+
+    async def record_repair(_job, _args, feedback):
+        feedbacks.append(feedback)
+
+    monkeypatch.setattr(generate, "run_one", record_repair)
+    asyncio.run(generate.process(
+        job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True, retries=0)
+    ))
+    assert len(feedbacks) == 1
+    assert "STALE BUILD OR RENDER ARTIFACTS" in feedbacks[0]
+    assert "Rebuild the GLB from the current object.py recipe" in feedbacks[0]
+    assert "regenerate object.py from it with make_selfcontained.py" in feedbacks[0]
+
+
+def test_procedural_session_retry_waits_for_explicit_provider_reset(upstream, tmp_path, monkeypatch):
+    import asyncio
+    from litereality_agent.models.object_generation import generate
+    from litereality_agent.models.object_generation import room_twin_checkpoint
+
+    job = generate.Job("scan", "asset", "table", tmp_path / "ref.png", tmp_path / "asset.glb", "fixture")
+    calls = []
+    waits = []
+
+    async def run_one(_job, _args, _feedback):
+        calls.append("run")
+        if len(calls) == 1:
+            _job.error = (
+                "OpenAIException - Rate limit: 10 chat requests per minute. "
+                "Try again in a minute."
+            )
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(generate, "run_one", run_one)
+    monkeypatch.setattr(generate, "verify", lambda _job: True)
+    monkeypatch.setattr(generate, "physics_report", lambda _job: {"pass": True})
+    monkeypatch.setattr(generate, "completeness_report", lambda _job: {"pass": True})
+    monkeypatch.setattr(room_twin_checkpoint, "publish_checkpoint", lambda *_args: None)
+    monkeypatch.setattr(generate.asyncio, "sleep", sleep)
+
+    asyncio.run(generate.process(
+        job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=False, retries=1)
+    ))
+
+    assert calls == ["run", "run"]
+    assert waits == [60.5]
+    assert job.status == "ok"
+
+
 def test_interrupted_procedural_job_is_prompted_to_finish_saved_work(upstream):
     source = (upstream.checkout / "src/litereality_agent/models/object_generation/generate.py").read_text(
         encoding="utf-8"
@@ -2163,6 +2362,49 @@ def test_legacy_procedural_reuse_revalidates_all_gates(upstream, tmp_path, monke
     calls.clear()
     asyncio.run(generate.process(job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True)))
     assert calls == []
+
+
+def test_saved_visual_failure_is_passed_to_existing_asset_repair(upstream, tmp_path, monkeypatch):
+    import asyncio
+    from litereality_agent.models.object_generation import generate
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    reference = tmp_path / "reference.png"
+    for path in (root / "asset.glb", root / "object.py", root / "object.md",
+                 previews / "front.png", previews / "closed.png", reference):
+        path.write_bytes(path.name.encode())
+    job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "1.2 x 0.7 x 0.75 m")
+    failures = iter([
+        {"pass": False, "missing": ["horizontal crossbar under the tabletop"],
+         "notes": "The reference shows a prominent crossbar connecting the legs."},
+        {"pass": True, "missing": [], "notes": "complete"},
+    ])
+    seen_feedback = []
+
+    async def record_repair(_job, _args, feedback):
+        seen_feedback.append(feedback)
+
+    monkeypatch.setattr(generate, "verify_reasons", lambda _job: [])
+    monkeypatch.setattr(generate, "physics_report", lambda _job: {"pass": True})
+    monkeypatch.setattr(generate, "completeness_report", lambda _job: next(failures))
+    monkeypatch.setattr(generate, "verify", lambda _job: True)
+    monkeypatch.setattr(generate, "run_one", record_repair)
+
+    asyncio.run(generate.process(
+        job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True, retries=1)
+    ))
+
+    assert len(seen_feedback) == 1
+    assert "Inspect the existing GLB, object.py recipe, object.md and previews" in seen_feedback[0]
+    assert "horizontal crossbar under the tabletop" in seen_feedback[0]
+    assert "prominent crossbar connecting the legs" in seen_feedback[0]
+    installed = (upstream.checkout / "src/litereality_agent/models/object_generation/generate.py").read_text(
+        encoding="utf-8"
+    )
+    assert "ORIGINAL SCAN EVIDENCE (read-only)" in installed
+    assert "job.completeness and job.completeness.get(\"pass\") is not True" in installed
 
 
 def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):

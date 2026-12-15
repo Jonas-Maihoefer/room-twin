@@ -18,22 +18,34 @@ _LOCAL_REQUEST_LIMIT = re.compile(
     r"Rate limit exceeded for api_key:\s*\S+\. Limit type: requests\. "
     r"Current limit: \d+, Remaining: 0\. Limit resets at: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC"
 )
+_PROVIDER_RETRY_HINT = re.compile(
+    r"\b(?:try again|retry)\s+(?:in|after)\s+(?P<count>\d+|a|an|one)\s*"
+    r"(?P<unit>seconds?|secs?|minutes?|mins?)\b",
+    re.IGNORECASE,
+)
 
 
 def _local_request_retry_delay(error: Exception) -> float | None:
-    """Only replay definite local virtual-key rejections before a response ran."""
+    """Retry only rate-limit rejections with explicit reset or wait guidance."""
     detail = str(error)
-    if "429" not in detail:
+    if "429" not in detail and "rate limit" not in detail.lower():
         return None
     match = _LOCAL_REQUEST_LIMIT.search(detail)
-    if not match:
+    if match:
+        try:
+            reset = datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+        seconds = (reset - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, seconds) + 0.5 if seconds <= 65 else None
+    hint = _PROVIDER_RETRY_HINT.search(detail)
+    if not hint:
         return None
-    try:
-        reset = datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-    seconds = (reset - datetime.now(timezone.utc)).total_seconds()
-    return max(0.0, seconds) + 0.5 if seconds <= 65 else None
+    count_text = hint.group("count").lower()
+    count = 1.0 if count_text in {"a", "an", "one"} else float(count_text)
+    unit = hint.group("unit").lower()
+    multiplier = 60.0 if unit.startswith("min") else 1.0
+    return count * multiplier + 0.5
 
 
 def redact_gateway_key_identifier(detail: str) -> str:

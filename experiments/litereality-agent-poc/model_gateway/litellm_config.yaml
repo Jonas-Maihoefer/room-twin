@@ -16,17 +16,19 @@ model_list:
       model: openai/gwdg/qwen3.5-397b-a17b
       api_base: http://tuda-router:8001/v1
       api_key: os.environ/LITELLM_MASTER_KEY
-      timeout: 240
+      timeout: 360
       max_retries: 0
-      max_tokens: 8192
+      # Qwen thinking consumed the previous 8,192-token cap before returning visual findings.
+      # The selected model supports 65,536 output tokens; keep this bounded at 16,384.
+      max_tokens: 16384
   - model_name: vision-multi
     litellm_params:
       model: openai/gwdg/qwen3.5-397b-a17b
       api_base: http://tuda-router:8001/v1
       api_key: os.environ/LITELLM_MASTER_KEY
-      timeout: 240
+      timeout: 360
       max_retries: 0
-      max_tokens: 8192
+      max_tokens: 16384
 
   # Explicit provider model IDs let startup probes exercise the same gateway and scoped key as
   # production requests. Agent model selection passes the chosen registered ID unchanged.

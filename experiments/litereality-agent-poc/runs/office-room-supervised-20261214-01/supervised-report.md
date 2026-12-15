@@ -8,33 +8,75 @@
 
 ## Result
 
-The run does not have an accepted room seed or final `Room.glb`. The original extracted geometry is still the fidelity baseline. A prior seed moved `Chair1` and `Table1` about 145 mm from that source. The repaired runtime now enforces the required 5 mm maximum and rejects that candidate. It leaves the spatial conflict visible and blocks checkpoint publication rather than recording a passing layout.
+The full pipeline was resumed twice through ingest with the normal layout agent enabled. Both attempts stopped at layout validation with two unresolved Table1 errors. There is no accepted seed or final room, and no authoring or publishing stage ran. The existing 5 mm source-fidelity gate remains intact; no layout, generated asset, assembled room, or final file was hand-edited.
 
-The geometry evidence is conflicting: with the current extracted wall/floor boxes, Table1 extends 80 mm beyond the floor footprint and intersects `Wall7` by 220 mm. The linked Chair1/Table1 repair clears those proxy conflicts but changes the source position by 145 mm. Available RGB evidence does not establish whether the object boxes or architectural geometry need correction. This remains unresolved for human review; no position was chosen or approved in this run.
+The current pipeline record is `output/office_room/.litereality/pipeline.json` (`ingest: failed`). Extraction, boxes, object assets, and the fresh Table1 procedural checkpoint remain reusable. No seed checkpoint was written.
 
-The old seed/author outputs were preserved under `output/office_room/.layout-migrations/bb29909900dfb43b3e7/`; the migration journal and diagnostic are in the run output. The top-level pipeline stage state is empty after downstream invalidation. The current layout diagnostic is in [layout-conflict-diagnostic.json](layout-conflict-diagnostic.json).
+## Table1 repair
 
-## Changes and validation
+The normal procedural generator completed Table1 in two attempts: attempt 1 ended after 55 turns / 1,238.4 s on a transient TUDA 502, with no fallback; attempt 2 completed in 38 turns / 838.4 s. Total recorded job time was 2,111.86 s. The selected model was `gwdg/deepseek-v4.1-flash-1017`, high reasoning, 16,384 output tokens.
 
-- The pinned runtime installer now patches the layout repair threshold to 5 mm and increments the layout policy version so incompatible checkpoints cannot be reused.
-- Checkpoint migration restores only fingerprint-matched pre-layout objects, invalidates downstream stages, and quarantines stale scene outputs.
-- The VLM client no longer disables Qwen3.5 reasoning for visual calls. Qwen3.5's model card says it thinks by default; `enable_thinking=False` explicitly selects its non-thinking mode ([official model card](https://huggingface.co/Qwen/Qwen3.5-397B-A17B/blob/7f74e137107f2d2e056d995ef37f898a1f270d8d/README.md)). The successful refreshed checks recorded visual reasoning tokens.
-- Legacy `Table0` and `Wall1_Door_0` were fully revalidated: GLB probe, physics and visual completeness passed; their checkpoints were published.
-- Saved visual checks in [visual-revalidation-thinking.json](visual-revalidation-thinking.json): Table0, Wall1_Door_0 and Wall5_Window_0 passed. Table1 failed because its rendered model is missing the reference's clear horizontal support beam between the legs. Its recipe remains on disk; no checkpoint was published for this failed visual gate.
-- Standalone focused VLM client tests: **32 passed**.
-- Final offline regression suite with the pinned checkout set: **312 passed, 1 skipped** in 25.27 s. The skipped fixture requires `LR_BLENDER_BIN` for offline Blender integration. The complete result is recorded in [tests-final-thinking.log](tests-final-thinking.log).
+The generated asset now has the missing horizontal crossbeam. Qwen's refreshed completeness verdict passed, as did the GLB probe, physics and articulation checks. Dimensions match the RoomPlan envelope to within export precision. The current reference-bound checkpoint is `output/office_room/scene_init/obj_stage/reconstructed_objs/Table1/.room-twin-procedural-validation.json`.
 
-Earlier visual judgments, including the first pass recorded for Table0 and the door, used a request body that explicitly disabled Qwen3.5's reasoning. They are superseded by the refreshed visual judgments for these four assets. The VLM request details are in [vlm-revalidation-thinking.jsonl](vlm-revalidation-thinking.jsonl).
+Minor output inconsistency: `Table1/object.md` mentions `build_Table1.py`, which is absent. The self-contained `object.py` is present and was the active export recipe used by the passing generator run.
 
-## Assets and costs
+## Spatial conflict and root cause
 
-Reusable validated files are under `output/office_room/scene_init/obj_stage/reconstructed_objs/`. The retained assets include two Modal chair groups, Table0, Table1, the door and the window. Table1 is not visually complete; the other three saved reference checks listed above pass. The original Table1 recipe and renders are retained for repair.
+Independent OpenUSD recomposition of the original composed USDZ confirms Table1's oriented dimensions as **1.6280 × 0.7456 × 0.9875 m** and confirms the extractor mapping from USD Y-up to layout Z-up. The origin, yaw, dimensions and floor elevation agree; no coordinate swap, pivot or AABB extraction defect was found.
 
-- Image-generation ledger: **$0.072 billed** across eight image attempts.
-- Modal ledger: **$0.260183471 estimated/admitted**, with zero open commitments. This estimate is not a provider invoice.
-- TUDA VLM and procedural requests: **$0 recorded** under the configured student-access policy. The provider invoice was not independently checked.
-- No new generated images, procedural assets or Modal jobs were requested during this continuation.
+The source data itself is inconsistent at Table1's far corner. The RoomPlan Table1 box extends **0.0771 m** beyond Floor0 (17,134 mm², 1.066% of its footprint). Wall7's source center plane crosses the Table1 box by **0.2223 m** along **0.0771 m** of its length. Wall7 is only 0.3900 m long and 0.0001 m thick in the USDZ, while the layout collision proxy is 0.16 m thick. The proxy is conservative, but reducing it cannot resolve the center-plane intersection.
 
-## Next decision
+The independent RGB-D reprojection used 59 frames, 2,899,968 valid depth pixels and original camera poses. Of 140,685 confidence-2 points within 30 mm of the USDZ floor plane, 139,914 lie inside the Floor0 mesh and 771 lie outside. Only 12 points occur inside Table1's outside-floor patch, all from frame 20. They are 4.8–14.9 mm from Wall7 and may be wall/base-edge returns. Visible tabletop samples stop about 106 mm short of the disputed edge; point-cloud samples beyond it are not corroborated. The available evidence does not justify moving the table, extending the floor, or changing the wall geometry.
 
-Before a scene seed can be accepted, review the source evidence and determine whether the `Wall7`/floor geometry or the linked Chair1/Table1 location should be corrected. Preserve the 5 mm limit. Separately, rebuild Table1 from its saved recipe to add the crossbar, then rerun the probe, physics and visual completeness gates. After those checks, resume the pipeline only through the seed stage and inspect the resulting room before accepting it. No human seed approval was supplied during this run.
+The normal layout repair proposed a deterministic slide of Table1 and Chair1 by about 145 mm; the 5 mm policy rejected it. The first high-reasoning review returned `none` (confidence 0.70). A second bounded run gave Qwen both the room photographs and the source geometry figure; DeepSeek again returned `none` (confidence 0.78), noting the discrepancy between Wall7's source thickness and layout proxy. Neither run produced a source-supported correction. This is a demonstrated input-measurement conflict, not a basis for silently rewriting the fidelity baseline.
+
+## Diagnostic artifacts
+
+The previous quarantined full-room preview exists at:
+
+`output/office_room/.layout-migrations/bb29909900dfb43b3e7d/scene_init/scene_stage/room_init/room_preview/Room.glb`
+
+It remains superseded diagnostic output and is not eligible for checkpoint reuse. The archived directory's actual final character is `d` (the earlier report path omitted it).
+
+The latest layout diagnostic is `output/office_room/scene_init/obj_stage/traces/layout.html`. It shows the source layout and the two unresolved errors; it is not a room. The measured top-down and cross-section figure is `evidence/table1-rgbd-floor-boundary-cross-section.png`; the exact recomposed and reprojected measurements are in `evidence/table1-source-transform-reanalysis.json`. `evidence/artifact-manifest.json` indexes these files and statuses. Both layout-agent attempt reports are preserved under `evidence/layout-agent-attempt-01/` and `evidence/layout-agent-attempt-02/`.
+
+## Corrections and verification
+
+- Preserved the 5 mm spatial contract and fingerprint-verified checkpoint migration.
+- Added freshness checks for generated GLBs, recipes and previews; synchronized the pinned runtime and verified the pipeline imports the live repository harness.
+- Kept high reasoning and Qwen thinking enabled, with 16,384-token output and bounded gateway timeouts.
+- Added optional read-only geometry-figure input to the layout review harness so Qwen can inspect source measurements alongside room photographs.
+- Corrected the offline Blender integration fixture: its 0.10 m floor cube is now centered 0.05 m below the RoomPlan surface. This changed test data only.
+- Full offline regression suite with Docker Blender enabled: **322 passed** in 43.63 s. The Blender gate test independently accepted the baseline fixture, then rejected the moved-table variant. Focused model-gateway tests passed 23/23; the pinned-upstream stale-builder regression passed 1/1; the layout-review image-evidence test passed 1/1.
+
+## Costs and runtime
+
+- Image generation: **$0.072 billed** of $2.00; no new image requests in this continuation.
+- TRELLIS/Modal admission: **$0.260183471 estimated**, no open commitments, of $2.00; no new remote jobs in this continuation.
+- TUDA inference: **$0 recorded** under the configured student-access policy; provider invoice totals were not independently available. No model fallback was used.
+- Additional pipeline execution this continuation: Table1 procedural generation **2,111.86 s**; layout-bearing ingest attempts **191.1 s** and **33.1 s**. Idle time between supervising sessions is excluded.
+
+## Branch and next continuation
+
+The pinned runtime revision is still `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`. The corrections and reports are committed to `codex/office-room-supervised` (see the repository's final commit). `backend/output/` remains untouched and untracked. Fresh unattended end-to-end execution was not demonstrated.
+
+To resume after new, authoritative evidence resolves which original measurement is wrong, reuse the same run and ledgers with the standard launcher:
+
+```powershell
+$p = 'experiments/litereality-agent-poc'
+$run = (Resolve-Path "$p/runs/office-room-supervised-20261214-01").Path
+$scan = 'C:/Users/Jonas/code-repos/example-scans/office_room'
+$env:TRELLIS_BACKEND = 'modal'
+$env:LR_MODAL_BUDGET_LEDGER = Join-Path $run 'modal-budget.sqlite'
+$env:LR_MODAL_BUDGET_USD = '2.00'
+$env:LR_IMAGE_BUDGET_USD = '2.00'
+$env:TUDAGPT2_AGENT_MODEL = 'gwdg/deepseek-v4.1-flash-1017'
+$env:LR_LAYOUT_AGENT = '1'
+$env:LR_LAYOUT_SOURCE_EVIDENCE = Join-Path $run 'evidence/table1-agent-source-evidence.json'
+$env:LR_LAYOUT_SOURCE_EVIDENCE_IMAGE = Join-Path $run 'evidence/table1-rgbd-floor-boundary-cross-section.png'
+& "$p/run_pipeline.ps1" -Scan $scan -RoomPlanSource $scan `
+  -OutputRoot (Join-Path $run 'output') `
+  -ImageBudgetLedger (Join-Path $run 'image-budget.sqlite')
+```
+
+Do not use the author-continuation flag until a seed passes the strict layout and visual gates.

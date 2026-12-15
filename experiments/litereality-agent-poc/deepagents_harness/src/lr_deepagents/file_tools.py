@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -158,7 +159,8 @@ def make_file_tools(policy: PathPolicy) -> list:
 
     @tool("analyze_images")
     async def analyze_images(image_paths: list[str], question: str, labels: list[str] | None = None,
-                             json_mode: bool = False) -> str:
+                             json_mode: bool = False, timeout_seconds: float = 360.0,
+                             max_image_dimension: int | None = None) -> str:
         """Ask Qwen to inspect authorized images. The coding model receives only textual findings."""
         try:
             if not image_paths:
@@ -168,8 +170,17 @@ def make_file_tools(policy: PathPolicy) -> list:
                 return _missing_path_result(", ".join(str(path) for path in image_paths), "image file")
             if labels is not None and len(labels) != len(paths):
                 return "Error: labels must match image_paths length"
+            try:
+                timeout_value = float(timeout_seconds)
+            except (TypeError, ValueError):
+                return "Error: timeout_seconds must be between 1 and 600"
+            if not 1 <= timeout_value <= 600:
+                return "Error: timeout_seconds must be between 1 and 600"
+            if max_image_dimension is not None and not 320 <= int(max_image_dimension) <= 4096:
+                return "Error: max_image_dimension must be between 320 and 4096"
+            max_image_dimension = int(max_image_dimension) if max_image_dimension is not None else None
             cache_path = os.environ.get("LR_VISION_CACHE")
-            cache_key = _vision_cache_key(paths, question, labels, json_mode)
+            cache_key = _vision_cache_key(paths, question, labels, json_mode, max_image_dimension)
             if cache_path:
                 with _VISION_CACHE_LOCK:
                     cached = _load_vision_cache(Path(cache_path)).get(cache_key)
@@ -177,12 +188,38 @@ def make_file_tools(policy: PathPolicy) -> list:
                     return cached["result"]
             from litereality_agent.models.gateway_vlm import vlm
 
-            parts: list = []
-            for index, path in enumerate(paths):
-                label = labels[index] if labels else path.name
-                parts.extend([f"IMAGE {index + 1} — {label}", path])
-            parts.append(question)
-            result = await asyncio.to_thread(vlm.ask, "vision", parts, json_object=json_mode, timeout=180)
+            def request_parts(image_files):
+                parts: list = []
+                for index, path in enumerate(image_files):
+                    label = labels[index] if labels else paths[index].name
+                    parts.extend([f"IMAGE {index + 1} — {label}", path])
+                parts.append(question)
+                return parts
+
+            if max_image_dimension is None:
+                result = await asyncio.to_thread(
+                    vlm.ask, "vision", request_parts(paths),
+                    json_object=json_mode, timeout=timeout_value,
+                )
+            else:
+                # Spatial review needs the room context, not full-resolution pixel detail.
+                # Send small temporary derivatives to reduce multimodal token load while
+                # keeping the original captures and reference images untouched.
+                from PIL import Image
+
+                with tempfile.TemporaryDirectory(prefix=".qwen-vision-", dir=policy.cwd) as temporary:
+                    resized = []
+                    for index, path in enumerate(paths):
+                        target = Path(temporary) / f"image-{index:02d}.jpg"
+                        with Image.open(path) as original:
+                            image = original.convert("RGB")
+                            image.thumbnail((max_image_dimension, max_image_dimension), Image.Resampling.LANCZOS)
+                            image.save(target, format="JPEG", quality=90, optimize=True)
+                        resized.append(target)
+                    result = await asyncio.to_thread(
+                        vlm.ask, "vision", request_parts(resized),
+                        json_object=json_mode, timeout=timeout_value,
+                    )
             if cache_path and isinstance(result, str) and result and not result.startswith("Error:"):
                 with _VISION_CACHE_LOCK:
                     cache = _load_vision_cache(Path(cache_path))
@@ -258,7 +295,7 @@ def _compact_lines(lines: list[str], empty: str) -> str:
     return text
 
 
-def _vision_cache_key(paths, question, labels, json_mode) -> str:
+def _vision_cache_key(paths, question, labels, json_mode, max_image_dimension=None) -> str:
     payload = {
         "schema": 1,
         "model_route": "vision",
@@ -267,6 +304,8 @@ def _vision_cache_key(paths, question, labels, json_mode) -> str:
         "labels": labels,
         "json_mode": bool(json_mode),
     }
+    if max_image_dimension is not None:
+        payload["max_image_dimension"] = int(max_image_dimension)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

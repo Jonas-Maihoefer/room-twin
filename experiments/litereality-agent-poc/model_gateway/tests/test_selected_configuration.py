@@ -17,7 +17,8 @@ def test_gateway_routes_only_to_the_selected_tuda_models():
     assert models["vision"]["model"] == "openai/gwdg/qwen3.5-397b-a17b"
     assert models["vision-multi"]["model"] == "openai/gwdg/qwen3.5-397b-a17b"
     assert models["vision"]["model"] == models["vision-multi"]["model"]
-    assert models["vision"]["max_tokens"] == models["vision-multi"]["max_tokens"] == 8192
+    assert models["vision"]["max_tokens"] == models["vision-multi"]["max_tokens"] == 16384
+    assert models["vision"]["timeout"] == models["vision-multi"]["timeout"] == 360
     assert "max_tokens" not in models["coding"]
     assert all("max_tokens" not in models[role] for role in
                ("author", "materials", "refine", "procedural"))

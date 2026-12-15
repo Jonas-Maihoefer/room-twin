@@ -135,20 +135,38 @@ def _move_once(source: Path, destination: Path, relative: str) -> None:
         )
 
 
-def _valid_completed_ledger(ledger_path: Path, scene_root: Path, scene_data: Path) -> bool:
+def _valid_completed_ledger(ledger_path: Path, scene_root: Path, scene_data: Path,
+                            upstream_root: Path | None = None) -> bool:
     try:
         ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
         quarantine = scene_root / ".layout-migrations" / ledger["migration_id"]
-        return (
+        immutable_evidence_matches = (
             ledger.get("schema") == "room-twin-layout-migration/2"
             and ledger.get("phase") == "complete"
-            and ledger.get("objects_sha256") == _sha256(scene_data / "objects.pkl")
             and ledger.get("pre_layout_sha256") == _sha256(scene_data / "objects.pre_layout.pkl")
             and ledger.get("baseline_sha256") == _sha256(scene_data / "layout_baseline.json")
             and _sha256(quarantine / "scene_data" / "objects.pkl.before-migration")
                 == ledger.get("legacy_objects_sha256")
             and all((quarantine / relative).exists()
                     for relative in ledger.get("quarantine_items", []))
+        )
+        if not immutable_evidence_matches:
+            return False
+        if ledger.get("objects_sha256") == _sha256(scene_data / "objects.pkl"):
+            return True
+        # A rejected layout pass is allowed to reserialize the original objects.pkl while
+        # preserving identical source geometry. Permit that failed diagnostic to be rerun,
+        # but only when its saved report is explicitly unaccepted and the current geometry
+        # still matches the immutable pre-layout baseline. Never bless changed object geometry.
+        if upstream_root is None:
+            return False
+        report = json.loads((scene_data / "layout_report.json").read_text(encoding="utf-8"))
+        validation = report.get("validation") or {}
+        if validation.get("passed") is not False:
+            return False
+        baseline = json.loads((scene_data / "layout_baseline.json").read_text(encoding="utf-8"))
+        return _pre_layout_matches_baseline(
+            scene_data, scene_data / "objects.pkl", baseline, upstream_root
         )
     except (OSError, ValueError, TypeError, KeyError):
         return False
@@ -178,7 +196,7 @@ def migrate(scene_root: Path, upstream_root: Path, scan: str | None = None) -> s
 
     if layout_checkpoint_current(scene_data):
         return "current"
-    if _valid_completed_ledger(ledger_path, scene_root, scene_data):
+    if _valid_completed_ledger(ledger_path, scene_root, scene_data, upstream_root):
         return "migrated"
 
     sentinel_paths = [scene_data / name for name in LAYOUT_ARTIFACTS]

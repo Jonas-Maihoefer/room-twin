@@ -33,7 +33,9 @@ table_mesh.location = (0, 0, 0)
 bevel = table_mesh.modifiers.new("fixture evaluated bevel", "BEVEL")
 bevel.width = 0.01
 cube("Wall0", (0, 0, 1.25), (4, 0.1, 2.5), "wall")
-cube("Floor0", (0, 0, 0), (4, 4, 0.1), "floor")
+# RoomPlan's floor position is the walking surface; this Blender cube is centered
+# on its thickness, so place its top face at z=0 to match the source plane.
+cube("Floor0", (0, 0, -0.05), (4, 4, 0.1), "floor")
 cube("Ceiling0", (0, 0, 2.5), (4, 4, 0.1), "ceiling")
 door = cube("Door0", (1, 0, 1.05), (0.9, 0.1, 2.1), "door")
 door["attached_to"] = "Wall0"

@@ -13,7 +13,7 @@ from install_upstream import (
     _install_shell_geometry_fix,
     _remove_layout_fidelity_clamp,
 )
-from migrate_layout_checkpoint import FLOOR_POLICY, migrate
+from migrate_layout_checkpoint import FLOOR_POLICY, PIN, migrate
 
 
 def _legacy_clamp_source():
@@ -227,6 +227,37 @@ def test_interrupted_migration_resumes_from_journal_without_losing_evidence(tmp_
     assert migrate(scene, upstream, scan) == "migrated"
     assert (scene_data / "objects.pkl").read_bytes() == (scene_data / "objects.pre_layout.pkl").read_bytes()
     assert json.loads(ledger_path.read_text())["phase"] == "complete"
+
+
+def test_complete_migration_allows_only_a_rejected_semantic_baseline_rewrite(tmp_path, monkeypatch):
+    scene, scene_data, upstream, _, scan = _legacy_migration_scene(tmp_path)
+    _migration_modules(monkeypatch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=PIN + "\n"))
+    assert migrate(scene, upstream, scan) == "migrated"
+
+    # The deterministic layout probe can rewrite pickle bytes without changing geometry.
+    # Its unaccepted report must not make the completed migration permanently unresumable.
+    candidate = scene_data / "objects.pkl"
+    candidate.write_bytes(b"reserialized-source-objects")
+    (scene_data / "layout_report.json").write_text(
+        json.dumps({"validation": {"passed": False}, "repair_decision": "rejected"}),
+        encoding="utf-8",
+    )
+    assert migrate(scene, upstream, scan) == "migrated"
+    assert candidate.read_bytes() == b"reserialized-source-objects"
+
+    adapter = sys.modules["litereality_agent.pipeline.scene_init.layout.adapter"]
+
+    def changed_geometry(probe):
+        data = (Path(probe) / "objects.pkl").read_bytes()
+        center = [0.2, 0, 0] if data == b"changed-layout-geometry" else [0, 0, 0]
+        return {"objects": {"Storage0": {"center": center, "size": [1, 1, 1], "yaw": 0}}}
+
+    monkeypatch.setattr(adapter, "shell_from_scene_data", changed_geometry)
+    candidate.write_bytes(b"changed-layout-geometry")
+    with pytest.raises(RuntimeError, match="marked complete but its fingerprints"):
+        migrate(scene, upstream, scan)
+    assert candidate.read_bytes() == b"changed-layout-geometry"
 
 
 def test_corrupt_baseline_provenance_fails_before_mutation(tmp_path, monkeypatch):

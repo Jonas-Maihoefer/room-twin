@@ -42,3 +42,27 @@ def test_provider_quota_does_not_retry():
     with pytest.raises(RuntimeError, match="TUDA hourly quota exhausted"):
         asyncio.run(LocalRequestLimitRetry().awrap_model_call(request, handler))
     assert calls == [request]
+
+
+def test_provider_minute_rate_limit_honors_explicit_retry_guidance(monkeypatch):
+    error = RuntimeError(
+        "OpenAIException - Rate limit: 10 chat requests per minute for gwdg/. "
+        "Try again in a minute. No fallback was attempted."
+    )
+    calls = []
+    waits = []
+    request = object()
+
+    async def handler(current):
+        calls.append(current)
+        if len(calls) == 1:
+            raise error
+        return "accepted after reset"
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    assert asyncio.run(LocalRequestLimitRetry().awrap_model_call(request, handler)) == "accepted after reset"
+    assert calls == [request, request]
+    assert waits == [60.5]
