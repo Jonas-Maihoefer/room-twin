@@ -17,7 +17,7 @@ from typing import Any
 from unittest.mock import patch
 
 from .core import (
-    Policy, _angle, _canonical_hash, compare, from_room_layout, from_roomplan,
+    BaselineError, Policy, _angle, _canonical_hash, compare, from_room_layout, from_roomplan,
     from_shell, load_baseline, save_baseline,
 )
 
@@ -99,6 +99,17 @@ def ensure_baseline(capture_dir: Path, state_dir: Path, evidence_dir: Path | Non
     # Keep older USDZ derivations available as evidence when the source adapter
     # expands its measurements. This is a new derivation from the same raw scan.
     baseline_path = state_dir / (BASELINE_NAME if room_path.is_file() else "spatial_baseline.usdz-v2.json")
+    if baseline_path.is_file():
+        # A validator upgrade changes provenance, but must not rewrite a create-once
+        # source baseline. Reuse it only when the raw source fingerprints, source ID,
+        # and complete canonical geometry still match exactly. A new measurement is
+        # a separately versioned baseline, never an in-place replacement.
+        existing = load_baseline(baseline_path)
+        if (existing.get("source_id") != snapshot.get("source_id")
+                or existing.get("source_fingerprints") != fingerprints
+                or existing.get("geometry") != snapshot):
+            raise BaselineError("immutable baseline already exists with different source or geometry")
+        return existing, existing["baseline_fingerprint"]
     fp = save_baseline(baseline_path, snapshot, provenance={
         "method": method,
         "source_files": {p.name: str(p.resolve()) for p in source_files},

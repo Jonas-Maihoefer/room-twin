@@ -32,6 +32,38 @@ def test_pipeline_baseline_is_create_once_and_tracks_original_source(tmp_path):
     assert load_baseline(state / "spatial_baseline.json")["baseline_fingerprint"] == fingerprint
 
 
+def test_existing_source_baseline_survives_validator_upgrade_without_rewrite(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    room_path = source / "room.json"
+    room_path.write_text(json.dumps(_roomplan_fixture()), encoding="utf-8")
+    identity_map = tmp_path / "identity-map.json"
+    identity_map.write_text(json.dumps({
+        "table-source-uuid": "Table1", "wall-source-uuid": "Wall0",
+        "door-source-uuid": "Door0", "floor-source-uuid": "Floor0",
+    }), encoding="utf-8")
+    attachments = tmp_path / "attachments.json"
+    attachments.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "IDENTITY_MAP", identity_map)
+    monkeypatch.setattr(pipeline, "ATTACHMENTS", attachments)
+
+    state = tmp_path / "scene" / ".litereality"
+    first, fingerprint = ensure_baseline(source, state)
+    baseline_path = state / "spatial_baseline.json"
+    original_bytes = baseline_path.read_bytes()
+
+    monkeypatch.setattr(pipeline, "VALIDATOR", "room-twin-spatial-fidelity/test-upgrade")
+    reused, reused_fingerprint = ensure_baseline(source, state)
+    assert reused_fingerprint == fingerprint
+    assert reused["provenance"] == first["provenance"]
+    assert baseline_path.read_bytes() == original_bytes
+
+    room_path.write_text(json.dumps(_roomplan_fixture(position_x=0.76)), encoding="utf-8")
+    with pytest.raises(BaselineError, match="different source or geometry"):
+        ensure_baseline(source, state)
+    assert baseline_path.read_bytes() == original_bytes
+
+
 def test_pipeline_recipe_adapter_reads_literal_shell_without_executing_code(tmp_path):
     recipe = tmp_path / "Room.py"
     recipe.write_text(
