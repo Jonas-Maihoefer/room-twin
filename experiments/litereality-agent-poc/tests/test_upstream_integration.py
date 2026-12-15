@@ -695,13 +695,16 @@ def _write_spatial_test_shell(context):
     candidate.parent.mkdir(parents=True, exist_ok=True)
     candidate.write_text(json.dumps({
         "objects": {"Table1": {"center": [0, 0, 0], "size": [1, 1, 1], "yaw": 0, "category": "table"}},
-        "walls": {}, "openings": {}, "floor": {"verts": []},
+        "walls": {}, "openings": {}, "floor_z": 0, "ceiling_z": 2.5,
+        "floor": {"verts": [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]]},
     }), encoding="utf-8")
     return candidate
 
 
 def _install_spatial_test_evidence(context, monkeypatch, upstream, *, stages=("ingest",)):
     """Provide valid source, identity, geometry and stage attestations for runner tests."""
+    import pickle
+
     root = Path(__file__).resolve().parents[1]
     source = context.capture_dir / "synthetic-roomplan-source"
     source.mkdir(parents=True, exist_ok=True)
@@ -709,18 +712,36 @@ def _install_spatial_test_evidence(context, monkeypatch, upstream, *, stages=("i
     room = {
         "objects": [{"identifier": uid, "category": {"table": {}}, "dimensions": [1, 1, 1],
                      "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}],
-        "walls": [], "doors": [], "windows": [], "openings": [], "floors": [],
+        "walls": [], "doors": [], "windows": [], "openings": [],
+        "floors": [{"identifier": "synthetic-floor", "category": {"floor": {}},
+                    "dimensions": [2, 0.1, 2],
+                    "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}],
+        "ceiling_elevation": 2.5,
+        "floor_polygon": [[-1, -1], [1, -1], [1, 1], [-1, 1]],
     }
     (source / "room.json").write_text(json.dumps(room), encoding="utf-8")
     monkeypatch.setenv("LR_SPATIAL_FIDELITY_ROOT", str(root))
     monkeypatch.setenv("LR_SPATIAL_SOURCE_DIR", str(source))
     monkeypatch.delenv("LR_SPATIAL_EVIDENCE_DIR", raising=False)
     _write_spatial_test_shell(context)
-    from spatial_fidelity.pipeline import validate_checkpoint
-    for stage in stages:
+    from spatial_fidelity import pipeline as spatial_pipeline
+    scene_data = spatial_pipeline._layout_scene_data(Path(context.scene_dir))
+    for name in ("objects.extracted.pkl", "objects.pre_layout.pkl", "objects.pkl"):
+        path = scene_data / name
+        if not path.exists():
+            path.write_bytes(pickle.dumps([]))
+    for name in ("layout_baseline.json", "layout_validation.json"):
+        path = scene_data / name
+        if not path.exists():
+            path.write_text("{}\n", encoding="utf-8")
+    (scene_data / "layout_report.json").write_text(json.dumps({"agent_calls": 0}), encoding="utf-8")
+    monkeypatch.setattr(spatial_pipeline, "_upstream_layout_checkpoint_current", lambda _path: True)
+    monkeypatch.setattr(spatial_pipeline, "_inspect_upstream_layout", lambda _path: {"passed": True})
+    from spatial_fidelity.pipeline import validate_checkpoint, checkpoint_current
+    ordered_stages = ("ingest", *tuple(stage for stage in stages if stage != "ingest"))
+    for stage in ordered_stages:
         record = validate_checkpoint(context, stage)
-        assert record["passed"], record["report"].get("blocking_violations")
-        from spatial_fidelity.pipeline import checkpoint_current
+        assert record["passed"], record
         assert checkpoint_current(context, stage)
 
 
@@ -2611,14 +2632,49 @@ def test_pinned_upstream_rejects_excessive_repair_and_migrates_install(upstream)
     converge_source = converge_path.read_text(encoding="utf-8")
     assert "_room_twin_clamp_fidelity" not in converge_source
     converge = importlib.import_module("litereality_agent.pipeline.scene_init.layout.converge")
-    # A displacement can be legal under upstream's 0.60 m cleanup check and still
-    # violate Room Twin's 5 mm seed contract. Catch that case before a layout checkpoint
-    # is published.
+    # Upgrade the actual installed-code shape produced by the previous 5 mm policy.
+    strict_patch = converge_source.replace(
+        "math.dist(obj['center'][:2], old['center'][:2]) > 0.6",
+        "math.dist(obj['center'][:2], old['center'][:2]) > 0.005",
+        1,
+    ).replace("def fidelity_errors(shell, baseline):\n",
+              "# room-twin: seed spatial fidelity limit v2\ndef fidelity_errors(shell, baseline):\n", 1)
+    assert strict_patch != converge_source
+    converge_path.write_text(strict_patch, encoding="utf-8")
+    install(upstream.checkout)
+    restored = converge_path.read_text(encoding="utf-8")
+    assert "old['center'][:2]) > 0.6" in restored
+    assert "old['center'][:2]) > 0.005" not in restored
+    assert "seed spatial fidelity limit" not in restored
+    converge = importlib.reload(converge)
+    # Initial deterministic reconciliation uses the pinned upstream acceptance limits.
     baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
     proposed = {"objects": {"Storage0": {"category": "storage", "center": [0.145, 0, 0], "size": [1, 1, 1]}}}
-    assert converge.fidelity_errors(proposed, baseline) == ["Storage0"]
+    assert converge.fidelity_errors(proposed, baseline) == []
     within_contract = {"objects": {"Storage0": {"category": "storage", "center": [0.004, 0, 0], "size": [1, 1, 1]}}}
     assert converge.fidelity_errors(within_contract, baseline) == []
+    too_far = {"objects": {"Storage0": {"category": "storage", "center": [0.6008, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(too_far, baseline) == ["Storage0"]
+    too_high = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0.081], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(too_high, baseline) == ["Storage0"]
+    assert converge.fidelity_errors({"objects": {}}, baseline) == ["Storage0"]
+    merged_baseline = {"objects": {"Group0": {
+        "category": "storage", "center": [0, 0, 0], "size": [1, 1, 1],
+        "merged_members": {"Member0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}},
+    }}}
+    merged_candidate = {"objects": {"Member0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(merged_candidate, merged_baseline) == []
+    table_baseline = {"objects": {"Table0": {"category": "table", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    table_within = {"objects": {"Table0": {"category": "table", "center": [0, 0, 0], "size": [1.149, 1, 1]}}}
+    table_over = {"objects": {"Table0": {"category": "table", "center": [0, 0, 0], "size": [1.151, 1, 1]}}}
+    assert converge.fidelity_errors(table_within, table_baseline) == []
+    assert converge.fidelity_errors(table_over, table_baseline) == ["Table0"]
+    other_within = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1.349, 1, 1]}}}
+    other_over = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1.351, 1, 1]}}}
+    assert converge.fidelity_errors(other_within, baseline) == []
+    assert converge.fidelity_errors(other_over, baseline) == ["Storage0"]
+    rotated = {"objects": {"Storage0": {**baseline["objects"]["Storage0"], "yaw": 90}}}
+    assert converge.fidelity_errors(rotated, baseline) == []  # upstream has no rotation tolerance
 
     legacy_clamp = '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
     return shell
@@ -2678,7 +2734,7 @@ def test_compiled_geometry_exporter_installation_is_idempotent(tmp_path):
     assert "evaluated_depsgraph_get" in exporter.read_text(encoding="utf-8")
 
 
-def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_numeric(
+def test_deterministic_layout_candidate_within_upstream_limits_is_accepted_and_reported(
     monkeypatch, upstream
 ):
     import copy
@@ -2693,8 +2749,8 @@ def test_deterministic_layout_candidate_is_rejected_and_cumulative_report_is_num
     monkeypatch.setattr(converge, "check", lambda _shell: [])
 
     accepted, _moves, decisions, progress = converge.solve(shell, baseline, use_agent=False)
-    assert accepted["objects"] == shell["objects"]
-    assert any(item.get("action") == "fidelity_rejected" for item in decisions)
+    assert accepted["objects"] == proposed["objects"]
+    assert not any(item.get("action") == "fidelity_rejected" for item in decisions)
     assert progress["fidelity_errors"] == []
     assert progress["raw_deterministic_candidate"]["objects"]["Storage0"]["center"] == [0.145, 0, 0]
 

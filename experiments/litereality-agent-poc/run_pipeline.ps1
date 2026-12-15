@@ -38,8 +38,9 @@ if ($actualRevision -ne $expectedRevision) {
     throw "Pinned upstream revision mismatch: expected $expectedRevision, found $actualRevision"
 }
 
-# Restore and invalidate a legacy layout checkpoint before PipelineRunner can reuse it.
-# This migration is read-only for conversion/reconstruction outputs and refuses incomplete provenance.
+# Migrate legacy layout semantics before PipelineRunner can reuse checkpoints.
+# Source baselines and compatible standalone assets remain reusable; stale layout references,
+# stage attestations, and assembled room outputs are archived and invalidated.
 $scanName = Split-Path -Leaf $Scan
 $migrationScript = Join-Path $PSScriptRoot 'migrate_layout_checkpoint.py'
 & $python $migrationScript (Join-Path $outputPath $scanName) --scan $scanName --upstream-root $upstreamRoot

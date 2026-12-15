@@ -22,6 +22,23 @@ checkout or vendor LiteReality-Agent. TRELLIS supports university, Modal, and pe
 automatic fallback; it does not add a competing reconstruction pipeline.
 Local DINO does not remove the other remote services required by the complete reconstruction pipeline.
 
+## Layout reconciliation and strict reconstruction fidelity
+
+The upstream layout solver uses the pinned `0.60 m` horizontal, `0.08 m` vertical, `15%` furniture
+and `35%` other-category correction limits, followed by its geometric validation. The installer
+restores these upstream limits; it does not clamp proposed corrections. Room Twin preserves its
+stricter downstream checks (`5 mm`, `0.5%`, `0.25°`, and `5 mm` wall endpoints) for seed, authoring,
+refinement and publish.
+
+The original RoomPlan source remains immutable at `.litereality/spatial_baseline.json`. Once the
+upstream layout checkpoint and Room Twin architectural checks pass, the accepted output is persisted
+separately as `.litereality/reconciled_layout.json`. Strict downstream recipe and evaluated Blender
+checks use that accepted reference. Reports continue measuring cumulative deviations from the
+original source, including deliberate layout corrections. The accepted reference is bound to the
+exact solver outputs, the source fingerprint and the effective layout policy; downstream outputs can
+never replace it. See [the spatial-fidelity guide](spatial_fidelity/README.md) for policy details and
+the safe resume and migration procedure for the office-room experiment.
+
 ### Isolated CPU environment
 
 Use Python 3.12. These commands create an isolated inference environment, separate from Room Twin's

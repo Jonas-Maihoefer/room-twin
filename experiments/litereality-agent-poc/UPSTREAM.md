@@ -15,3 +15,19 @@ The upstream package is not vendored into this repository. `install_upstream.py`
 The university API is the exclusive TRELLIS.2 provider. Ordinary chair reconstruction remains supported. Automatic chair-quality repair is intentionally gated off for the initial PoC: public `litereality run` and `litereality stage` CLIs default `chair_qc` to false, `--no-chair-qc` remains accepted, explicit `--chair-qc` reaches the patched scene-init CLI and fails with a clear unsupported message, and `--full` no longer invokes repair. Direct `repair_scan` calls also stop with a clear unsupported message. The installer upgrades CLI defaults on older adapter installations before reporting them as current. The upstream repair code remains intact for future re-enablement. A pending repair sidecar from an earlier version is preserved and requires deliberate manual recovery before ordinary reconstruction can continue. Findings M (repeated interruption could overwrite repair references/backups) and N (resume could mismatch configured mode) are deferred limitations of this disabled functionality and are tracked in [issue #35](https://github.com/Jonas-Maihoefer/room-twin/issues/35). This follow-up is not required for the first end-to-end pipeline run.
 
 This keeps the experiment reproducible without a second upstream snapshot or dependency lockfile. The installer refuses a different upstream commit or unexpected source layout.
+
+## Layout repair and checkpoint policy
+
+The installer restores the pinned layout solver's original `0.60 m` horizontal, `0.08 m` vertical,
+`15%` furniture and `35%` other-category dimension bounds. A Room-Twin `5 mm` patch from older
+installations is migrated back to the pinned horizontal limit, and an unmarked/ambiguous patch fails
+explicitly. The installer remains idempotent and upgrades the layout checkpoint identity to
+`room-twin-layout-v3`.
+
+The original RoomPlan source baseline is immutable. A successful upstream repair becomes a separately
+fingerprinted accepted layout only after upstream geometric validation and Room-Twin architectural
+checks pass. Strict reconstruction fidelity is then measured against that accepted layout; cumulative
+source deviations are still checked and reported against the original baseline. The v3 migration
+archives stale room assemblies and policy attestations while preserving prior migration archives,
+source/pre-layout baselines, and reusable standalone assets. See the [spatial-fidelity guide](spatial_fidelity/README.md)
+for the resume command and office-room handover behavior.

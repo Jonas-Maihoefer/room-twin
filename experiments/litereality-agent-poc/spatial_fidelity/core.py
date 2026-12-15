@@ -294,7 +294,11 @@ def from_shell(shell: dict) -> dict:
             end=_vec(w.get("end"),len(start),f"{wid}.end")
             thickness=float(w["thickness"]) if w.get("thickness") is not None else None
             if thickness is not None and thickness < 0: raise ValueError("wall thickness cannot be negative")
-            wall={"id":wid,"start":start,"end":end,"thickness":thickness,"geometry_quality":"oriented_local"}
+            yaw=math.atan2(end[1]-start[1],end[0]-start[0])
+            c,s=math.cos(yaw),math.sin(yaw)
+            wall={"id":wid,"start":start,"end":end,"thickness":thickness,
+                  "rotation_matrix":[[c,-s,0],[s,c,0],[0,0,1]],
+                  "geometry_quality":"oriented_local"}
             height = w.get("height")
             if height is None and shell.get("floor_z") is not None and shell.get("ceiling_z") is not None:
                 height = float(shell["ceiling_z"]) - float(shell["floor_z"])
@@ -623,9 +627,11 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
                 if not _finite(bp) or not _finite(cp) or len(bp)!=3 or len(cp)!=3: finding("missing_or_invalid_position",oid,"position is missing, ambiguous or nonfinite"); continue
                 delta=[cp[i]-bp[i] for i in range(3)]; h=math.hypot(delta[0],delta[1]); v=abs(delta[2]); total=math.sqrt(sum(x*x for x in delta))
                 row={"entity_id":oid,"kind":coll[:-1],"horizontal_displacement_m":h,"vertical_displacement_m":v,"total_displacement_m":total}
-                # Source categories determine source-based thresholds. A candidate refinement
-                # is informational and cannot relax the original category's limits.
-                limits=policy.limits(b.get("category","unknown"))
+                # The pinned layout solver selects its size band from the candidate
+                # category. Strict downstream checks use the trusted reference category.
+                category = (c.get("category", "unknown") if policy.name == "upstream-layout"
+                            else b.get("category", "unknown"))
+                limits=policy.limits(category)
                 informational=[]
                 if b.get("category") and c.get("category") and b.get("category")!=c.get("category"):
                     informational.append({"code":"category_refined","entity_id":oid,"detail":f"category refined {b['category']} -> {c['category']}; source identity is preserved"})

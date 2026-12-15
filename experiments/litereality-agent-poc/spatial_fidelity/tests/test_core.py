@@ -66,6 +66,20 @@ def test_upstream_storage_boundary_and_category_dimension_threshold():
     assert not compare(base,cand,Policy.upstream())["passed"]
 
 
+def test_upstream_dimension_band_matches_candidate_category_semantics():
+    storage = from_shell({"objects": {"x": {"category": "storage", "center": [0, 0, 0],
+                                             "size": [1, 1, 1]}}, "walls": {}, "openings": {}})
+    reclassified_table = from_shell({"objects": {"x": {"category": "table", "center": [0, 0, 0],
+                                                       "size": [1.2, 1, 1]}}, "walls": {}, "openings": {}})
+    assert not compare(storage, reclassified_table, Policy.upstream())["passed"]
+
+    table = from_shell({"objects": {"x": {"category": "table", "center": [0, 0, 0],
+                                           "size": [1, 1, 1]}}, "walls": {}, "openings": {}})
+    reclassified_storage = from_shell({"objects": {"x": {"category": "storage", "center": [0, 0, 0],
+                                                         "size": [1.2, 1, 1]}}, "walls": {}, "openings": {}})
+    assert compare(table, reclassified_storage, Policy.upstream())["passed"]
+
+
 def test_walls_reversed_endpoints_and_opening_moves_with_parent_still_fails():
     room=source(walls=[{"identifier":"w","category":{"wall":{}},"dimensions":[4,2.4,.1],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],doors=[item("d",(1,1,1),(1,2,0),"door","w")])
     base=from_roomplan(room,source_id="s")
@@ -223,11 +237,13 @@ def test_approved_resize_does_not_authorize_displacement():
     assert any(v["code"]=="horizontal_displacement" for v in result["blocking_violations"])
 
 
-def test_source_category_controls_upstream_threshold_despite_refinement():
+def test_pinned_upstream_candidate_category_controls_dimension_threshold():
     base=from_roomplan(source(objects=[item("table",(0,0,0),(1,1,1),"table")]),source_id="s"); old=base["objects"]["table"]
     candidate={"objects":{"table":{**old,"category":"storage","dimensions":[.8,.8,1]}},"walls":{},"openings":{},"floors":{}}
     r=compare(base,candidate,Policy.upstream())
-    assert any(v["code"]=="dimension_change" for v in r["blocking_violations"])
+    assert not any(v["code"]=="dimension_change" for v in r["blocking_violations"])
+    candidate["objects"]["table"]["category"] = "table"
+    assert any(v["code"]=="dimension_change" for v in compare(base,candidate,Policy.upstream())["blocking_violations"])
     assert any(v["code"]=="category_refined" for v in r["warnings"])
 
 

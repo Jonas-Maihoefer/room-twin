@@ -868,49 +868,47 @@ def _install_shell_geometry_fix(package: Path) -> None:
 
 
 def _install_layout_checkpoint_policy(package: Path) -> None:
-    """Fingerprint accepted layouts and fail closed on legacy layout checkpoints."""
-    # Layout repair is upstream's 0.60 m cleanup pass, but its output feeds the Room Twin
-    # seed, whose spatial contract is 5 mm. Keep a repair from becoming a checkpoint when it
-    # would make the seed irreconcilable with the immutable source. The upstream repair still
-    # runs and records its proposed geometry; converge.solve rejects the candidate and the
-    # normal layout gate reports the unresolved source conflict.
+    """Restore pinned upstream repair limits and fingerprint accepted layout checkpoints."""
     converge = package / "pipeline" / "scene_init" / "layout" / "converge.py"
     converge_text = converge.read_text(encoding="utf-8")
-    fidelity_limit_marker = "# room-twin: seed spatial fidelity limit v1"
-    if "# room-twin: seed spatial fidelity limit v2" in converge_text:
-        if "math.dist(obj['center'][:2], old['center'][:2]) > 0.005" not in converge_text:
-            raise RuntimeError("Installed seed spatial fidelity policy is inconsistent.")
-    elif fidelity_limit_marker in converge_text:
-        converge_text = converge_text.replace(
-            fidelity_limit_marker, "# room-twin: seed spatial fidelity limit v2", 1
-        )
-    elif "math.dist(obj['center'][:2], old['center'][:2]) > 0.005" not in converge_text:
-        converge_text = _replace_idempotently(
-            converge_text, converge.name,
-            "or math.dist(obj['center'][:2], old['center'][:2]) > 0.6",
-            "or math.dist(obj['center'][:2], old['center'][:2]) > 0.005",
-        )
-        converge_text = converge_text.replace(
-            "def fidelity_errors(shell, baseline):\n",
-            f"{fidelity_limit_marker}\ndef fidelity_errors(shell, baseline):\n",
-            1,
-        )
-        converge_text = converge_text.replace(
-            fidelity_limit_marker, "# room-twin: seed spatial fidelity limit v2", 1
-        )
+    strict_marker = "# room-twin: seed spatial fidelity limit v2"
+    legacy_marker = "# room-twin: seed spatial fidelity limit v1"
+    strict_check = "math.dist(obj['center'][:2], old['center'][:2]) > 0.005"
+    upstream_check = "math.dist(obj['center'][:2], old['center'][:2]) > 0.6"
+    markers = [marker for marker in (strict_marker, legacy_marker) if marker in converge_text]
+    if markers:
+        if len(markers) != 1 or converge_text.count(strict_check) != 1:
+            raise RuntimeError("Installed layout fidelity patch is ambiguous; refusing to guess its state.")
+        converge_text = converge_text.replace(strict_check, upstream_check, 1)
+        converge_text = converge_text.replace(markers[0] + "\n", "", 1)
+    elif strict_check in converge_text:
+        raise RuntimeError("Found an unmarked 5 mm layout restriction; refusing an ambiguous migration.")
+    if converge_text.count(upstream_check) != 1:
+        raise RuntimeError("Pinned upstream 0.60 m horizontal layout check is missing or ambiguous.")
     converge.write_text(converge_text, encoding="utf-8")
 
     stage = package / "pipeline" / "scene_init" / "layout" / "stage.py"
     text = stage.read_text(encoding="utf-8")
-    old_marker = "# room-twin: corrected layout checkpoint provenance v1"
-    marker = "# room-twin: corrected layout checkpoint provenance v2"
-    if old_marker in text:
-        text = text.replace(old_marker, marker, 1)
-        text = text.replace('LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v1"',
-                            'LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v2"', 1)
-    if marker not in text:
-        helper = '''\n\n# room-twin: corrected layout checkpoint provenance v2
-LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v2"
+    checkpoint_markers = (
+        "# room-twin: corrected layout checkpoint provenance v1",
+        "# room-twin: corrected layout checkpoint provenance v2",
+        "# room-twin: corrected layout checkpoint provenance v3",
+    )
+    found = [marker for marker in checkpoint_markers if marker in text]
+    if len(found) > 1:
+        raise RuntimeError("Installed layout checkpoint helpers are ambiguous; refusing migration.")
+    if found:
+        text = text[:text.index(found[0])].rstrip() + "\n"
+    helper = '''
+
+# room-twin: corrected layout checkpoint provenance v3
+LAYOUT_CHECKPOINT_POLICY = "room-twin-layout-v3"
+LAYOUT_CORRECTION_POLICY = {
+    "horizontal_m": 0.60,
+    "vertical_m": 0.08,
+    "dimension_relative": {"tables_desks_chairs_sofas_beds": 0.15, "other_categories": 0.35},
+    "rotation_limit": None,
+}
 
 def _checkpoint_hash(path):
     import hashlib
@@ -926,6 +924,7 @@ def _record_layout_checkpoint(scene_data_dir, report):
         baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
         report["layout_checkpoint"] = {
             "policy": LAYOUT_CHECKPOINT_POLICY,
+            "correction_policy": LAYOUT_CORRECTION_POLICY,
             "baseline_source_key": baseline["source_key"],
             "baseline_sha256": _checkpoint_hash(baseline_path),
             "extraction_sha256": _checkpoint_hash(root / "objects.extracted.pkl"),
@@ -942,7 +941,12 @@ def layout_checkpoint_current(scene_data_dir):
     try:
         record = json.loads((root / "layout_report.json").read_text(encoding="utf-8"))["layout_checkpoint"]
         baseline = json.loads((root / "layout_baseline.json").read_text(encoding="utf-8"))
+        hashes = (record.get("baseline_sha256"), record.get("extraction_sha256"),
+                  record.get("pre_layout_sha256"), record.get("accepted_objects_sha256"),
+                  record.get("accepted_shell_sha256"))
         return (record.get("policy") == LAYOUT_CHECKPOINT_POLICY
+                and record.get("correction_policy") == LAYOUT_CORRECTION_POLICY
+                and all(isinstance(value, str) and len(value) == 64 for value in hashes)
                 and record.get("baseline_source_key") == baseline.get("source_key")
                 and record.get("baseline_sha256") == _checkpoint_hash(root / "layout_baseline.json")
                 and record.get("extraction_sha256") == _checkpoint_hash(root / "objects.extracted.pkl")
@@ -952,7 +956,7 @@ def layout_checkpoint_current(scene_data_dir):
     except (OSError, ValueError, KeyError, TypeError):
         return False
 '''
-        text += helper
+    text += helper
     # Stamp only successful layout outcomes; reports from failed/rejected repairs stay untrusted.
     text = _replace_idempotently(text, stage.name,
         '            _publish_shell(shell, scene_data_dir, [])\n'

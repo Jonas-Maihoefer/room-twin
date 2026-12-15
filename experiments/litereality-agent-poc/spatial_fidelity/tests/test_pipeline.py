@@ -1,8 +1,12 @@
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from spatial_fidelity.core import BaselineError, load_baseline
+from spatial_fidelity.core import Policy, compare, from_shell
+from spatial_fidelity import pipeline
 from spatial_fidelity.pipeline import _literal_shell, ensure_baseline
 
 
@@ -161,3 +165,131 @@ def test_compiled_evidence_rejects_aabb_only_and_stale_layout(tmp_path):
     layout.write_text('{"objects": [{"id": "changed"}]}', encoding="utf-8")
     with pytest.raises(RuntimeError, match="does not match the current room_layout.json"):
         _compiled_evidence(evidence, blend, layout, manifest)
+
+
+def _roomplan_fixture(position_x=0.75):
+    def item(uid, category, dimensions, position, parent=None):
+        x, y, z = position
+        transform = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, z, -y, 1]
+        entity = {"identifier": uid, "category": {category: {}},
+                  "dimensions": dimensions, "transform": transform}
+        if parent:
+            entity["parentIdentifier"] = parent
+        return entity
+
+    wall_uuid = "wall-source-uuid"
+    return {
+        "objects": [item("table-source-uuid", "table", [1, 0.75, 1], [position_x, 0.8, 0.375])],
+        "walls": [item(wall_uuid, "wall", [4, 2.5, 0.1], [0, 0, 1.25])],
+        "doors": [item("door-source-uuid", "door", [0.9, 2.1, 0.1], [1, 0, 1.05], wall_uuid)],
+        "windows": [], "openings": [],
+        "floors": [item("floor-source-uuid", "floor", [4, 0.1, 4], [0, 0, 0])],
+        "ceiling_elevation": 2.45,
+        "floor_polygon": [[-2, -2], [2, -2], [2, 2], [-2, 2]],
+    }
+
+
+def _layout_shell(position_x=0.895):
+    return {
+        "objects": {"Table1": {"center": [position_x, 0.8, 0.375],
+                                 "size": [1, 1, 0.75], "yaw": 0, "category": "table"}},
+        "walls": {"Wall0": {"start": [-2, 0, 1.25], "end": [2, 0, 1.25],
+                             "thickness": 0.1, "height": 2.5, "yaw": 0}},
+        "openings": {"Door0": {"wall": "Wall0", "offset": 3, "width": 0.9,
+                                "height": 2.1, "sill": 0}},
+        "floor_z": 0, "ceiling_z": 2.45,
+        "floor": {"verts": [[-2, -2, 0], [2, -2, 0], [2, 2, 0], [-2, 2, 0]]},
+    }
+
+
+def test_validated_layout_becomes_immutable_reference_and_strict_checks_use_it(tmp_path, monkeypatch):
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    (source_dir / "room.json").write_text(json.dumps(_roomplan_fixture()), encoding="utf-8")
+    identity_map = tmp_path / "identity-map.json"
+    identity_map.write_text(json.dumps({
+        "table-source-uuid": "Table1", "wall-source-uuid": "Wall0",
+        "door-source-uuid": "Door0", "floor-source-uuid": "Floor0",
+    }), encoding="utf-8")
+    attachments = tmp_path / "attachments.json"
+    attachments.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "IDENTITY_MAP", identity_map)
+    monkeypatch.setattr(pipeline, "ATTACHMENTS", attachments)
+
+    scene = tmp_path / "scene"
+    scene_data = pipeline._layout_scene_data(scene)
+    scene_data.mkdir(parents=True)
+    shell_path = scene_data / "layout_shell.json"
+    shell_path.write_text(json.dumps(_layout_shell()), encoding="utf-8")
+    for name in ("objects.extracted.pkl", "objects.pre_layout.pkl", "objects.pkl",
+                 "layout_baseline.json", "layout_validation.json"):
+        (scene_data / name).write_bytes(("fixture:" + name).encode())
+    (scene_data / "layout_report.json").write_text(json.dumps({"agent_calls": 0}), encoding="utf-8")
+
+    context = SimpleNamespace(scene_dir=scene, capture_dir=source_dir,
+                              state_path=scene / ".litereality" / "pipeline.json", environment={})
+    monkeypatch.setattr(pipeline, "_upstream_layout_checkpoint_current", lambda _path: True)
+    monkeypatch.setattr(pipeline, "_inspect_upstream_layout", lambda _path: {"passed": True, "conflicts": []})
+
+    source_path = scene / ".litereality" / "spatial_baseline.json"
+    accepted = pipeline.validate_checkpoint(context, "ingest")
+    assert accepted["passed"]
+    original_bytes = source_path.read_bytes()
+    source_baseline = load_baseline(source_path)
+    reference = load_baseline(scene / ".litereality" / "reconciled_layout.json")
+    assert reference["reference_type"] == "validated-reconciled-layout"
+    assert reference["provenance"]["source_baseline_fingerprint"] == source_baseline["baseline_fingerprint"]
+    correction = reference["provenance"]["corrections"][0]
+    assert correction["horizontal_displacement_m"] == pytest.approx(0.145)
+    assert correction["method"] == "deterministic"
+    assert source_path.read_bytes() == original_bytes
+
+    reconstructed = pipeline.validate_checkpoint(context, "reconstruct")
+    assert reconstructed["passed"], reconstructed["report"]
+    assert reconstructed["policy"] == "strict-against-reconciled-layout"
+    assert reconstructed["reconciled_layout_fingerprint"] == reference["baseline_fingerprint"]
+    assert reconstructed["report"]["source_deviation"]["measurements"][0]["horizontal_displacement_m"] == pytest.approx(0.145)
+
+    faithful = from_shell(_layout_shell())
+    assert compare(reference, faithful, Policy.strict())["passed"]
+    drift_4mm = from_shell(_layout_shell(position_x=0.899))
+    drift_8mm = from_shell(_layout_shell(position_x=0.903))
+    assert compare(reference, drift_4mm, Policy.strict())["passed"]
+    accumulated = compare(reference, drift_8mm, Policy.strict())
+    assert not accumulated["passed"]
+    assert any(item["code"] == "horizontal_displacement"
+               for item in accumulated["blocking_violations"])
+
+    reference_bytes = (scene / ".litereality" / "reconciled_layout.json").read_bytes()
+    (scene_data / "objects.pkl").write_bytes(b"changed-after-layout-acceptance")
+    stale = pipeline.validate_checkpoint(context, "reconstruct", write_report=False)
+    assert not stale["passed"]
+    assert stale["report"]["blocking_violations"][0]["code"] == "reconciled_reference_invalid"
+    assert (scene / ".litereality" / "reconciled_layout.json").read_bytes() == reference_bytes
+
+
+def test_failed_layout_or_tampered_reference_never_establishes_or_replaces_state_b(tmp_path, monkeypatch):
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    (source_dir / "room.json").write_text(json.dumps(_roomplan_fixture()), encoding="utf-8")
+    identity_map = tmp_path / "identity-map.json"
+    identity_map.write_text(json.dumps({"table-source-uuid": "Table1", "wall-source-uuid": "Wall0",
+                                        "door-source-uuid": "Door0", "floor-source-uuid": "Floor0"}), encoding="utf-8")
+    attachments = tmp_path / "attachments.json"
+    attachments.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "IDENTITY_MAP", identity_map)
+    monkeypatch.setattr(pipeline, "ATTACHMENTS", attachments)
+    scene = tmp_path / "scene"
+    scene_data = pipeline._layout_scene_data(scene)
+    scene_data.mkdir(parents=True)
+    (scene_data / "layout_shell.json").write_text(json.dumps(_layout_shell()), encoding="utf-8")
+    for name in ("objects.extracted.pkl", "objects.pre_layout.pkl", "objects.pkl", "layout_baseline.json"):
+        (scene_data / name).write_bytes(name.encode())
+    (scene_data / "layout_report.json").write_text("{}", encoding="utf-8")
+    context = SimpleNamespace(scene_dir=scene, capture_dir=source_dir,
+                              state_path=scene / ".litereality" / "pipeline.json", environment={})
+    monkeypatch.setattr(pipeline, "_upstream_layout_checkpoint_current", lambda _path: True)
+    monkeypatch.setattr(pipeline, "_inspect_upstream_layout", lambda _path: {"passed": False})
+    rejected = pipeline.validate_checkpoint(context, "ingest")
+    assert not rejected["passed"]
+    assert not (scene / ".litereality" / "reconciled_layout.json").exists()
