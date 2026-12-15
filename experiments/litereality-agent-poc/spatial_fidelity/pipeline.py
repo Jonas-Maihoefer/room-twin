@@ -266,6 +266,14 @@ def _atomic_immutable_json(path: Path, body: dict) -> dict:
             pass
 
 
+def _stable_layout_artifact_fingerprints(fingerprints: Any) -> dict[str, str] | None:
+    """Return geometry-bearing inputs; the diagnostic report may be reserialized."""
+    if not isinstance(fingerprints, dict):
+        return None
+    return {name: value for name, value in fingerprints.items()
+            if name != "layout_report.json"}
+
+
 def _establish_reconciled_reference(state_dir: Path, source: dict, candidate: dict,
                                     source_result: dict, layout_validation: dict,
                                     layout_artifacts: dict[str, str], layout_report: dict) -> dict:
@@ -301,7 +309,17 @@ def _establish_reconciled_reference(state_dir: Path, source: dict, candidate: di
             "layout_report_sha256": report_path_hash,
         },
     }
-    return _atomic_immutable_json(state_dir / RECONCILED_NAME, body)
+    path = state_dir / RECONCILED_NAME
+    if path.is_file():
+        existing = _load_reconciled_reference(state_dir, source, layout_artifacts)
+        if (existing.get("source_id") != source.get("source_id")
+                or existing.get("source_fingerprints") != source.get("source_fingerprints")
+                or existing.get("geometry") != candidate):
+            raise RuntimeError("A different reconciled-layout reference already exists")
+        # Preserve the first immutable provenance record when the pipeline rewrites
+        # only its diagnostic layout report after publishing the same accepted layout.
+        return existing
+    return _atomic_immutable_json(path, body)
 
 
 def _load_reconciled_reference(state_dir: Path, source: dict,
@@ -316,7 +334,8 @@ def _load_reconciled_reference(state_dir: Path, source: dict,
             or provenance.get("layout_policy_version") != LAYOUT_POLICY_VERSION
             or provenance.get("source_baseline_fingerprint") != source.get("baseline_fingerprint")
             or provenance.get("accepted_geometry_fingerprint") != _canonical_hash(reference.get("geometry"))
-            or provenance.get("layout_artifact_fingerprints") != layout_artifacts
+            or _stable_layout_artifact_fingerprints(provenance.get("layout_artifact_fingerprints", {}))
+                != _stable_layout_artifact_fingerprints(layout_artifacts)
             or not isinstance(source_validation, dict) or source_validation.get("passed") is not True
             or not isinstance(layout_validation, dict) or layout_validation.get("passed") is not True):
         raise RuntimeError("Reconciled-layout provenance is stale, incomplete, or bound to another source")

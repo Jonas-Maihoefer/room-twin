@@ -293,6 +293,16 @@ def test_validated_layout_becomes_immutable_reference_and_strict_checks_use_it(t
                for item in accumulated["blocking_violations"])
 
     reference_bytes = (scene / ".litereality" / "reconciled_layout.json").read_bytes()
+    report_path = scene_data / "layout_report.json"
+    rewritten_report = json.loads(report_path.read_text(encoding="utf-8"))
+    rewritten_report["diagnostic_rewrite"] = "same-accepted-layout"
+    report_path.write_text(json.dumps(rewritten_report), encoding="utf-8")
+    repeated_ingest = pipeline.validate_checkpoint(context, "ingest")
+    assert repeated_ingest["passed"], repeated_ingest
+    assert (scene / ".litereality" / "reconciled_layout.json").read_bytes() == reference_bytes
+    repeated_reconstruction = pipeline.validate_checkpoint(context, "reconstruct")
+    assert repeated_reconstruction["passed"], repeated_reconstruction["report"]
+
     (scene_data / "objects.pkl").write_bytes(b"changed-after-layout-acceptance")
     stale = pipeline.validate_checkpoint(context, "reconstruct", write_report=False)
     assert not stale["passed"]
