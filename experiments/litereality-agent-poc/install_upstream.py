@@ -1429,6 +1429,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     _install_procedural_checkpoint(package)
     _install_sim_validation_checkpoints(package)
     _install_authoring_prompt_efficiency(package)
+    _install_refinement_session_recovery(package)
     _install_resume_author_profile(package)
     _install_author_preview_render_quality(package)
     _install_acceptance_repair_efficiency(package)
@@ -1647,6 +1648,104 @@ def _install_authoring_prompt_efficiency(package: Path) -> None:
         "appearance refinements while preserving accepted geometry, identities and completed assets.",
     )
     author.write_text(text, encoding="utf-8")
+
+
+def _install_refinement_session_recovery(package: Path) -> None:
+    """Expose refinement resume controls and report tool/session failures precisely."""
+    refine = package / "pipeline" / "realism_authoring" / "author" / "refine_objects.py"
+    text = refine.read_text(encoding="utf-8")
+    timeout_old = "        step_budget=40, timeout_seconds=600,\n"
+    timeout_new = (
+        '        step_budget=40, timeout_seconds=int(os.environ.get('
+        '"LR_REFINE_SESSION_TIMEOUT_SECONDS", "1200")),\n'
+    )
+    if timeout_new not in text:
+        text = _replace_once(text, refine.name, timeout_old, timeout_new)
+
+    tool_old = '''    @sdk_tool("render_object", "Build the current object.py and return a montage: the REAL capture "
+                              "photo(s) next to 4 turntable views of your build. Read it to compare.", {})
+    async def render_object(args):
+        res = await asyncio.to_thread(_render_object_sync, obj_dir, targets, blender, tag, counter)
+        return {"content": [{"type": "text", "text": json.dumps(res)}], "is_error": "error" in res}
+'''
+    tool_new = '''    @sdk_tool("render_object", "Build the current object.py and return a montage: the REAL capture "
+                              "photo(s) next to 4 turntable views of your build. Read it to compare.", {})
+    async def render_object(args):
+        try:
+            res = await asyncio.to_thread(_render_object_sync, obj_dir, targets, blender, tag, counter)
+        except Exception as exc:  # noqa: BLE001 — keep failures visible to the agent and run log
+            res = {"error": f"{type(exc).__name__}: {exc}"}
+        if "error" in res:
+            print(f"  [{tag}] render_object failed: {res['error']}", flush=True)
+        return {"content": [{"type": "text", "text": json.dumps(res)}], "is_error": "error" in res}
+'''
+    if tool_new not in text:
+        text = _replace_once(text, refine.name, tool_old, tool_new)
+
+    terminal_old = '''        terminal_ok = False
+        try:
+            async with _SEM:
+                async for m in harness.run(spec):
+                    for block in getattr(m, "content", []) or []:
+                        if type(block).__name__ == "ToolUseBlock":
+                            calls += 1
+                            nm = (getattr(block, "name", "?") or "?").split("__")[-1]
+                            counts[nm] = counts.get(nm, 0) + 1
+                            # Objects refine concurrently, so the line leads with WHICH object.
+                            hint = hint_for(nm, getattr(block, "input", {}) or {}, 34)
+                            print(f"  [{name}] {nm:<14} {hint}".rstrip(), flush=True)
+                    if isinstance(m, providers.SessionResult):
+                        terminal_ok = not m.is_error and not m.stopped
+                        summary = m.result or ""
+                        cost = m.total_cost_usd
+            if not terminal_ok:
+                raise RuntimeError("refinement session incomplete: " + summary[:200])
+'''
+    terminal_new = '''        terminal_ok = False
+        terminal_detail = ""
+        try:
+            async with _SEM:
+                async for m in harness.run(spec):
+                    for block in getattr(m, "content", []) or []:
+                        if type(block).__name__ == "ToolUseBlock":
+                            calls += 1
+                            nm = (getattr(block, "name", "?") or "?").split("__")[-1]
+                            counts[nm] = counts.get(nm, 0) + 1
+                            # Objects refine concurrently, so the line leads with WHICH object.
+                            hint = hint_for(nm, getattr(block, "input", {}) or {}, 34)
+                            print(f"  [{name}] {nm:<14} {hint}".rstrip(), flush=True)
+                    if isinstance(m, providers.SessionResult):
+                        terminal_ok = not m.is_error and not m.stopped
+                        summary = m.result or ""
+                        cost = m.total_cost_usd
+                        if not terminal_ok:
+                            terminal_detail = getattr(m, "stopped", "") or (
+                                "provider error" if m.is_error else "incomplete terminal result"
+                            )
+                            detail = summary.strip()
+                            if detail and not detail.lstrip().startswith("<think>") and not m.stopped:
+                                terminal_detail += f": {detail[:200]}"
+            if not terminal_ok:
+                raise RuntimeError(
+                    "refinement session incomplete: " + (terminal_detail or "missing terminal result")
+                )
+'''
+    if terminal_new not in text:
+        text = _replace_once(text, refine.name, terminal_old, terminal_new)
+    refine.write_text(text, encoding="utf-8")
+
+    cli = package / "cli.py"
+    cli_text = cli.read_text(encoding="utf-8")
+    cli_old = '    return opts\n\n\ndef _reconstruct_options(args) -> dict:'
+    cli_new = (
+        '    refine_objects = os.environ.get("LR_REFINE_OBJECTS", "").strip()\n'
+        '    if refine_objects:\n'
+        '        opts["objects"] = refine_objects\n'
+        '    return opts\n\n\ndef _reconstruct_options(args) -> dict:'
+    )
+    if cli_new not in cli_text:
+        cli_text = _replace_once(cli_text, cli.name, cli_old, cli_new)
+    cli.write_text(cli_text, encoding="utf-8")
 
 
 def _install_author_preview_render_quality(package: Path) -> None:

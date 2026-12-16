@@ -29,6 +29,7 @@ from install_upstream import (
     _install_mesh_wall_evidence,
     _install_evidence_copy_fallback,
     _install_authoring_prompt_efficiency,
+    _install_refinement_session_recovery,
     _install_resume_author_profile,
     _install_acceptance_repair_efficiency,
     _install_texture_metadata_cache,
@@ -111,6 +112,79 @@ def test_resume_author_profile_is_compact_and_registered_with_cli(tmp_path):
     profiles_start = patched_author.index("PROFILES =", resume_start)
     assert "author_resume_summary.md" in patched_author[resume_start:profiles_start]
     assert 'choices=["base", "detail", "simulation", "open", "resume"]' in patched_cli
+
+
+def test_refinement_recovery_installer_exposes_resume_targets_and_session_reason(tmp_path, monkeypatch):
+    package = tmp_path / "src" / "litereality_agent"
+    refine = package / "pipeline" / "realism_authoring" / "author" / "refine_objects.py"
+    cli = package / "cli.py"
+    refine.parent.mkdir(parents=True)
+    refine.write_text(
+        '''import os
+def build_server(obj_dir, targets, blender, tag, counter):
+    @sdk_tool("render_object", "Build the current object.py and return a montage: the REAL capture "
+                              "photo(s) next to 4 turntable views of your build. Read it to compare.", {})
+    async def render_object(args):
+        res = await asyncio.to_thread(_render_object_sync, obj_dir, targets, blender, tag, counter)
+        return {"content": [{"type": "text", "text": json.dumps(res)}], "is_error": "error" in res}
+
+async def refine_one():
+    spec = SessionSpec(
+        step_budget=40, timeout_seconds=600,
+    )
+    for attempt in range(1, 2):
+        terminal_ok = False
+        try:
+            async with _SEM:
+                async for m in harness.run(spec):
+                    for block in getattr(m, "content", []) or []:
+                        if type(block).__name__ == "ToolUseBlock":
+                            calls += 1
+                            nm = (getattr(block, "name", "?") or "?").split("__")[-1]
+                            counts[nm] = counts.get(nm, 0) + 1
+                            # Objects refine concurrently, so the line leads with WHICH object.
+                            hint = hint_for(nm, getattr(block, "input", {}) or {}, 34)
+                            print(f"  [{name}] {nm:<14} {hint}".rstrip(), flush=True)
+                    if isinstance(m, providers.SessionResult):
+                        terminal_ok = not m.is_error and not m.stopped
+                        summary = m.result or ""
+                        cost = m.total_cost_usd
+            if not terminal_ok:
+                raise RuntimeError("refinement session incomplete: " + summary[:200])
+        except Exception as exc:
+            last_err = exc
+''',
+        encoding="utf-8",
+    )
+    cli.write_text(
+        "import os\n"
+        "def _author_options(args):\n"
+        "    opts = {}\n"
+        "    return opts\n\n\n"
+        "def _reconstruct_options(args) -> dict:\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+
+    _install_refinement_session_recovery(package)
+    patched_refine = refine.read_text(encoding="utf-8")
+    patched_cli = cli.read_text(encoding="utf-8")
+    _install_refinement_session_recovery(package)
+
+    assert refine.read_text(encoding="utf-8") == patched_refine
+    assert cli.read_text(encoding="utf-8") == patched_cli
+    compile(patched_refine, str(refine), "exec")
+    assert 'LR_REFINE_SESSION_TIMEOUT_SECONDS", "1200"' in patched_refine
+    assert 'print(f"  [{tag}] render_object failed:' in patched_refine
+    assert 'getattr(m, "stopped", "")' in patched_refine
+    assert 'startswith("<think>")' in patched_refine
+    assert "missing terminal result" in patched_refine
+    assert 'LR_REFINE_OBJECTS", "").strip()' in patched_cli
+
+    namespace = {}
+    exec(compile(patched_cli, str(cli), "exec"), namespace)
+    monkeypatch.setenv("LR_REFINE_OBJECTS", "Wall1_Door_0,Wall5_Window_0")
+    assert namespace["_author_options"](SimpleNamespace())["objects"] == "Wall1_Door_0,Wall5_Window_0"
 
 
 def test_acceptance_repair_prompt_acts_on_saved_findings_within_budget(tmp_path):

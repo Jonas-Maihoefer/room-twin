@@ -90,3 +90,66 @@ Experiment started on 14 December 2026 in Europe/Berlin. Branch `codex/office-ro
 - New geometry-review previews are `evidence/seed-preview-20261216/overview_topdown.png` and `evidence/seed-preview-20261216/overview_three_quarter.png`. These are neutral Workbench renders for geometry inspection, not final visual/material approval. The seed is awaiting the documented human approval. Authoring, refinement, visual validation and publication have not started; do not pass `-ContinueAfterSeedApproval` until that approval is received. No author acceptance record was fabricated.
 - Provider preflight found Docker Engine 29.8.2 and healthy gateway services; the pinned Modal deployment was available, with no duplicate/active job at resume. After the run, no pipeline or Blender process remains and the Modal task count is zero. Image ledger: 8 attempts, `$0.072` billed, no pending entries. Modal ledger: 2 attempts, `$0.260183471` estimated, no outstanding commitments. The added `/4` revalidation recorded 115 DeepSeek/Qwen calls (about 4.56m input and 81.9k output tokens), all `$0.00` under the configured student policy; provider invoice totals were not independently accessible. No new image or TRELLIS generation was needed.
 - Focused floor, Blender exporter/fixture, installer, State B and validator-migration regressions passed in the documented runs. `py_compile` succeeded for the changed pipeline/export modules. This is a completed validated seed, not a completed room. Continue from the existing run only after human seed approval, using the existing image and Modal ledgers and the same high-reasoning models. The preview paths above are the approval materials.
+
+## 16 December continuation — authoring launch
+
+- User approval is explicit to continue the existing validated seed through authoring, refinement, final visual validation and publication. Run ID and output directory are unchanged. Pipeline continuation starts at author and uses the standard launcher with -ContinueAfterSeedApproval -Polish; it retains the existing image and Modal ledgers.
+- Preflight confirmed the source scan (241 files), seed report passed=true with State A USDZ fingerprint 6a833e88038c9bb36f066264dab156f562d52bd347cf1542c3376a2e8a3288dd and State B fingerprint 58b3aea22386a8872f8764e2da0c420030b65d37d83bf86db583c4d33f99cac2. Pipeline record reports ingest, reconstruct and seed completed; authoring and publication were not yet recorded.
+- Docker Engine 29.8.2 and installed Blender 4.2.3 image passed a --version execution. Pinned upstream HEAD is 28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1; install_upstream.py confirmed the repository integration is installed. Pipeline virtualenv runs LiteReality CLI and its focused tests.
+- No local pipeline, Blender or procedural-generator process and no active Modal containers were present. Existing TRELLIS calls are completed. Gateway health/readiness returned 200; selected DeepSeek route and Qwen visual aliases are exposed.
+- Configuration defect found and repaired before launch: visual aliases were routed to GWDG Qwen3.5 despite the requested Hessian Qwen3.8-27B. Updated both aliases and request-record model names; retained 360 s timeout, 16,384 output cap and default Qwen thinking. The router had three distinct values in .env; its runtime was restarted with only credential 1 active (stored .env unchanged) to prevent quota-based credential rotation. No model inference was used for preflight.
+- Focused offline model-routing/VLM tests passed 37/37. Change committed and pushed as 4429f38 on codex/office-room-supervised.
+- Before new work: image ledger has 8 attempts, $0.072 billed and 0 pending; Modal has 2 completed attempts, $0.260183471 estimated and 0 open commitments. Existing request history has 1,035 records. The output log for this continuation is uthoring-pipeline-20261216-01.log.
+- Launcher start timestamp: 2026-12-16T02:13:25.5272661+01:00.
+
+- Launch-wrapper correction: PowerShell rejected `Tee-Object -LiteralPath` before the child process started. Process inspection found no pipeline process; `pipeline.json`, request history (1,035 records) and ledgers were unchanged. The log preserves the failed wrapper timestamp. Reissuing with the supported `-FilePath` option.
+
+### 16 December live supervision — authoring and refinement
+
+- The first open-profile author attempt stopped before editing the room because the installed prompt unconditionally required `author_resume_summary.md`, which is generated only when a prior strict author acceptance exists. The open-profile seed continuation has no such record. The attempt wrote a trace with zero images; no Room.py change was made. Fixed the prompt in the repository installer so fresh open-profile authoring can use the accepted seed and its existing evidence, while the resume profile still requires the saved summary. Regression tests passed (3/3); fix committed and pushed as `988908b`. The active process was installed before that fix, so the corrected prompt must be installed before any later author retry.
+- The standard process continued into the polish refinement stage and is currently reviewing Table1 and Wall5_Window_0. Table0 completed after 1,172.8 s with no object.py diff. The other logged sessions hit bounded `render_object` or montage-path failures; their workspaces are isolated candidates. Blender has been actively rendering Table1's four-view candidate previews at roughly 8–9 CPU cores, with successive view images saved. No source asset or accepted checkpoint was changed by these preview renders.
+- The shared TUDA virtual-key limit is set to 9 requests/minute under the provider's 10/minute ceiling. At least one local 429 per model route occurred when the burst exhausted that shared key budget; both routes resumed successfully after the minute window. The gateway retained the requested DeepSeek high-reasoning and Qwen3.8 thinking settings. No credential rotation or model fallback occurred.
+- At 02:52 CET, request history held 1,170 records (135 added since launch; 11 DeepSeek and 1 Qwen request in the recent 140-record sample returned 429; latest calls subsequently resumed). Pipeline state JSON still reports only the three reused/completed seed stages while the author/refinement lifecycle is active in its runtime logs. Financial ledgers were not reset; no new image or Modal generation was requested during this phase.
+- Current continuation: keep supervising this attached process through its safe stage boundary. Then install the committed prompt fix with the standard installer, verify open/resume prompt behavior, inspect the latest valid author/checkpoint state, and resume the standard strict author-through-publish launcher using the same output directory, ledgers and model settings.
+
+- Object review update at 03:01 CET: the Table1 2×2 panel is four views of one desk. Comparing its pre-refinement GLB/render with the current candidate confirmed its `object.py` diff is only the `STEEL_INNER` material values; its generated geometry and dimensions are unchanged. Table0's saved diff is empty. The Table1 agent exhausted its three bounded sessions, but the refiner is now generating the final closed/open comparison, preserving the partial result and its audit artifacts.
+- The 02:54 quiet interval was investigated rather than treated as success or failure. Logs resumed at 02:58:54; model records resumed, and the active Docker container is Blender rendering `Table1_after_open_views` (four angles). An EGL headless warning was followed by successful saved images. Current room recipe `Room.py` still matches its pre-run hash. No author or final publication stage has completed yet.
+
+## 16 December 2026 — first author attempt stopped; recovery prepared
+
+- The supervised run started at 02:13:25 CET on the approved seed and ended at the author stage with exit code 1 (`needs_repair: object refinement did not finish; saved room retained`) after 3,341.6 s. `pipeline.json` now records ingest, reconstruct and seed completed and author failed. Materials, quality pass, final acceptance, visual review and publication did not run. There is still no `author_acceptance.json` or `author_resume_summary.md`.
+- The first open-profile author attempt made no room edits because its installed prompt required a resume summary that exists only after a prior acceptance. That failure is fixed in the installer (`988908b`) and now applied to the pinned checkout. `Room.py` in the saved work room still has the same SHA256 as the seed recipe; the work room itself is preserved and will not be recopied because it already exists.
+- Object-refinement results and before/after evidence are preserved under `output/office_room/realism_authoring/obj_refine/`: Table0 completed unchanged in 1,172.8 s (empty diff); Table1 returned partial after 2,338.0 s and 41 calls with only a `STEEL_INNER` material-value change (3 added/3 removed lines; no geometry or dimension changes); Wall1_Door_0 ended without edits after 2,452.5 s (empty diff); Wall5_Window_0 ended without edits after 2,514.3 s (empty diff). Every object has a generated before/after image. The Window session repeated a failed `render_object` call; the Door and Table1 sessions stopped without a clean terminal result. The author gate stopped on these refinement errors before independent strict validation.
+- Current request history contains 1,192 records, 157 added during this run: 1,552,844 input, 135,538 output and 13,750 reasoning tokens; $0.00 recorded under the configured TUDA student-access policy (provider invoice not independently available). Thirteen HTTP 429 responses were recorded across DeepSeek and Qwen routes while sharing the configured 9 RPM virtual-key cap below the provider's 10 RPM ceiling; no credential rotation or fallback occurred. Financial ledgers are unchanged: image generation 8 attempts, $0.072 billed and no pending amounts; Modal 2 attempts, $0.260183471 estimated and no outstanding commitments. No new image or Modal jobs were submitted.
+- Recovery integration is now reproducible through `install_upstream.py` and installed at pinned revision `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`: refinement sessions default to a 1,200 s wall limit (override `LR_REFINE_SESSION_TIMEOUT_SECONDS`), terminal stop reasons are logged without model `<think>` text, and render-tool errors are logged at the tool boundary. `LR_REFINE_OBJECTS` lets a resume target only unfinished objects; the active saved Table0 result and Table1 material edit can be preserved. Focused offline regression tests passed 4/4 (68 deselected), and the installed checkout parsed and exercised the target filter successfully.
+- No active pipeline, Blender, or remote generation jobs remain. Next, resume the same run with the normal strict author-through-publish launcher. Keep `LR_REFINE_OBJECTS` limited to `Wall1_Door_0,Wall5_Window_0`; preserve the completed Table0 review and the Table1 partial material edit for the unchanged strict/visual gates to assess. Do not rerun ingest, reconstruction, seed assembly or checkpoint migration.
+
+### Exact continuation command
+
+```powershell
+$p = 'experiments/litereality-agent-poc'
+$run = (Resolve-Path "$p/runs/office-room-supervised-20261214-01").Path
+$scan = 'C:/Users/Jonas/code-repos/example-scans/office_room'
+$upstream = Join-Path $env:LOCALAPPDATA 'Temp/room-twin-litereality-agent-28ffe1fd'
+
+$env:TRELLIS_BACKEND = 'modal'
+$env:LR_MODAL_BUDGET_LEDGER = Join-Path $run 'modal-budget.sqlite'
+$env:LR_MODAL_BUDGET_USD = '2.00'
+$env:LR_IMAGE_BUDGET_USD = '2.00'
+$env:TUDAGPT2_AGENT_MODEL = 'gwdg/deepseek-v4.1-flash-1017'
+$env:LR_LAYOUT_AGENT = '1'
+$env:LR_DEEPSEEK_REASONING_EFFORT = 'high'
+$env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT = 'high'
+$env:LR_GATEWAY_MAX_TOKENS = '16384'
+$env:LR_LAYOUT_GATEWAY_MAX_TOKENS = '16384'
+$env:LR_REFINE_SESSION_TIMEOUT_SECONDS = '1200'
+$env:LR_REFINE_OBJECTS = 'Wall1_Door_0,Wall5_Window_0'
+
+& "$p/run_pipeline.ps1" `
+    -Scan $scan `
+    -RoomPlanSource $scan `
+    -OutputRoot (Join-Path $run 'output') `
+    -ImageBudgetLedger (Join-Path $run 'image-budget.sqlite') `
+    -ContinueAfterSeedApproval `
+    -Polish
+```

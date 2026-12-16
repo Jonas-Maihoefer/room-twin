@@ -120,3 +120,36 @@ $env:LR_LAYOUT_SOURCE_EVIDENCE_IMAGE = Join-Path $run 'evidence/table1-rgbd-floo
 ```
 
 Do not use the author-continuation flag until a seed passes the strict layout and visual gates.
+
+# Current status — 16 December 2026 author continuation
+
+This section supersedes the earlier pre-approval status and continuation instructions above. The seed was approved in this session and the standard author-through-publish pipeline was started on the existing run.
+
+## Checkpoints and output
+
+The accepted seed remains valid and unchanged: spatial-fidelity validator `/4`, State A USDZ fingerprint `6a833e88038c9bb36f066264dab156f562d52bd347cf1542c3376a2e8a3288dd`, accepted State B fingerprint `58b3aea22386a8872f8764e2da0c420030b65d37d83bf86db583c4d33f99cac2`. Ingest, reconstruction and seed are still the last successful pipeline checkpoints. No author acceptance, final visual validation, quality pass or publication artifact exists.
+
+The first author continuation exited 1 at `author` with `needs_repair: object refinement did not finish; saved room retained` after 3,341.6 seconds. The author gate prevented materials, quality validation and publication from running. Its work room and per-object evidence were retained. `Room.py` in the work room still matches the seed recipe; there is no acceptance or resume-summary file.
+
+## Object refinement findings
+
+- Table0 completed unchanged in 1,172.8 seconds; its diff is empty.
+- Table1 returned partial after 2,338.0 seconds. Its only edit changes the `STEEL_INNER` material values; its geometry and dimensions are unchanged. The before/after image and diff are saved.
+- Wall1_Door_0 ended without code edits after 2,452.5 seconds; a before/after image is saved and its diff is empty.
+- Wall5_Window_0 ended without code edits after 2,514.3 seconds; a before/after image is saved and its diff is empty. Its session repeated a failed `render_object` call.
+
+The object-refinement log did not preserve the provider terminal reason or the render tool's inner error. Those logging defects are fixed in the reproducible installer. The pinned checkout now defaults to a 1,200-second refinement-session limit, reports session stops without logging model `<think>` text, and logs render-tool exceptions. `LR_REFINE_OBJECTS` permits resuming only the two failed no-edit reviews, preserving Table0 and Table1 results. The Window render error still needs to be reproduced with the new diagnostic.
+
+The separate author prompt defect is fixed: the open profile no longer requires `author_resume_summary.md`, while the saved-room resume profile retains its summary requirement. The correction is committed as `988908b` and installed into the pinned checkout.
+
+## Resource and test accounting
+
+The existing ledgers were read-only verified after the attempt: image generation has 8 attempts and `$0.072` billed of `$2.00`, with no pending amount; Modal has 2 attempts and `$0.260183471` estimated of `$2.00`, with no outstanding commitments. No image or Modal jobs were submitted during this continuation. The 1,192 request records include 157 new records (1,552,844 input, 135,538 output and 13,750 reasoning tokens); `$0.00` was recorded under TUDA student access, whose provider invoice is not independently available. Thirteen HTTP 429 responses were recorded across DeepSeek and Qwen. No credentials were rotated and no model fallback occurred.
+
+The focused offline installer regressions passed **4 tests** (68 deselected). The installed pinned source parses, and the target filter was exercised against the live package. The checkout remains at revision `28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`.
+
+## Current disposition
+
+This is not a successful end-to-end reconstruction. The last successful checkpoint is the accepted seed. The most advanced usable assembled-room preview is `output/office_room/scene_init/scene_stage/room_init/room_preview/Room.glb`; neutral geometry-review renders are in `evidence/seed-preview-20261216/`. Per-object refinement comparisons are in `output/office_room/realism_authoring/obj_refine/`.
+
+The next continuation command and supervision notes are recorded in `supervision.md`. It resumes the same run with `-ContinueAfterSeedApproval -Polish`, limits object refinement to `Wall1_Door_0,Wall5_Window_0`, and retains the existing ledgers, model routes and spatial checks. No new experiment, seed migration, threshold change or PR was created. Unattended end-to-end execution has not been demonstrated.
