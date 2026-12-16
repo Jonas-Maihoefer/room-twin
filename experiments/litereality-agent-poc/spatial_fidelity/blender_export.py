@@ -48,6 +48,66 @@ def _convex_hull(points):
     return [list(point) for point in lower[:-1] + upper[:-1]]
 
 
+def _wall_visual_measurement(source_points, visual_points):
+    """Compare a visible wall shell in a frame inferred from its measured world mesh.
+
+    Room authoring may bake an object's rotation into its vertices and reset its object
+    matrix. The world geometry is unchanged, but the object matrix no longer carries
+    the wall's tangent/normal axes. Infer the horizontal tangent from the source mesh
+    itself so equivalent baked and unbaked representations get the same measurement.
+    """
+    source = [tuple(float(value) for value in point[:3]) for point in source_points]
+    visual = [tuple(float(value) for value in point[:3]) for point in visual_points]
+    if len(source) < 3 or len(visual) < 3:
+        return None
+
+    mean_x = sum(point[0] for point in source) / len(source)
+    mean_y = sum(point[1] for point in source) / len(source)
+    xx = sum((point[0] - mean_x) ** 2 for point in source)
+    yy = sum((point[1] - mean_y) ** 2 for point in source)
+    xy = sum((point[0] - mean_x) * (point[1] - mean_y) for point in source)
+    if xx + yy < 1e-12:
+        return None
+
+    angle = 0.5 * math.atan2(2.0 * xy, xx - yy)
+    tangent = (math.cos(angle), math.sin(angle), 0.0)
+    normal = (-tangent[1], tangent[0], 0.0)
+    axes = (tangent, normal, (0.0, 0.0, 1.0))
+
+    def bounds(points):
+        projected = [
+            [point[0] * axis[0] + point[1] * axis[1] + point[2] * axis[2] for point in points]
+            for axis in axes
+        ]
+        return [(min(values), max(values)) for values in projected]
+
+    source_bounds = bounds(source)
+    visual_bounds = bounds(visual)
+    tangent_change = max(
+        abs(visual_bounds[axis][side] - source_bounds[axis][side])
+        for axis in (0, 2)
+        for side in (0, 1)
+    )
+    normal_deltas = (
+        visual_bounds[1][0] - source_bounds[1][0],
+        visual_bounds[1][1] - source_bounds[1][1],
+    )
+    retained_face = min(abs(value) for value in normal_deltas)
+    outward_extension = max(abs(value) for value in normal_deltas)
+    source_thickness = source_bounds[1][1] - source_bounds[1][0]
+    visual_thickness = visual_bounds[1][1] - visual_bounds[1][0]
+    unchanged = abs(visual_thickness - source_thickness) <= 0.005
+    thickened_outward = retained_face <= 0.005 and 0.09 <= outward_extension <= 0.105
+    return {
+        "passed": tangent_change <= 0.005 and (unchanged or thickened_outward),
+        "tangent_change": tangent_change,
+        "source_thickness": source_thickness,
+        "visual_thickness": visual_thickness,
+        "retained_face": retained_face,
+        "outward_extension": outward_extension,
+    }
+
+
 def _order_boundary_edges(edges):
     """Return a measured mesh perimeter ring; reject open or branching boundaries."""
     adjacency = {}
@@ -317,8 +377,6 @@ def export(blend_path, layout_path, manifest_path, output_path):
         visual = measured(name, name + "__visual", "wall_visual", visual_obj)
         if visual is None:
             return
-        axes = [Vector([source_wall["rotation_matrix"][r][c] for r in range(3)]) for c in range(3)]
-        origin = Vector(source_wall["position"])
         visual_points = visual.get("_world_points", [])
         source_points = source_wall["_world_points"]
         if not visual_points:
@@ -326,24 +384,17 @@ def export(blend_path, layout_path, manifest_path, output_path):
                                             "entity": source_wall_name,
                                             "detail": "visible wall shell contains no evaluated mesh points"})
             return
-        source_projection = [[(Vector(point) - origin).dot(axis) for point in source_points] for axis in axes]
-        visual_projection = [[(Vector(point) - origin).dot(axis) for point in visual_points] for axis in axes]
-        source_bounds = [(min(values), max(values)) for values in source_projection]
-        visual_bounds = [(min(values), max(values)) for values in visual_projection]
-        tangent_change = max(abs(visual_bounds[axis][side] - source_bounds[axis][side])
-                             for axis in (0, 2) for side in (0, 1))
-        normal_deltas = (visual_bounds[1][0] - source_bounds[1][0],
-                         visual_bounds[1][1] - source_bounds[1][1])
-        retained_face = min(abs(value) for value in normal_deltas)
-        outward_extension = max(abs(value) for value in normal_deltas)
-        source_thickness = source_bounds[1][1] - source_bounds[1][0]
-        visual_thickness = visual_bounds[1][1] - visual_bounds[1][0]
-        unchanged = abs(visual_thickness - source_thickness) <= 0.005
-        thickened_outward = retained_face <= 0.005 and 0.09 <= outward_extension <= 0.105
-        if tangent_change > 0.005 or not (unchanged or thickened_outward):
+        measurement = _wall_visual_measurement(source_points, visual_points)
+        if measurement is None:
+            snapshot["diagnostics"].append({"severity": "blocking", "code": "wall_visual_evidence_missing",
+                                            "entity": source_wall_name,
+                                            "detail": "visible wall shell has degenerate measured world geometry"})
+            return
+        if not measurement["passed"]:
             snapshot["diagnostics"].append({"severity": "blocking", "code": "wall_visual_deviation",
                                             "entity": source_wall_name,
-                                            "detail": "visible wall shell changes State B endpoints or adds thickness toward the room"})
+                                            "detail": "visible wall shell changes State B endpoints or adds thickness toward the room",
+                                            "measurement": measurement})
         visual_obj_source = bpy.data.objects.get(name)
         if visual_obj_source.hide_render:
             snapshot["diagnostics"].append({"severity": "blocking", "code": "wall_visual_hidden",
