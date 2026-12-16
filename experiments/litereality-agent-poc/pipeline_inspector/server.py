@@ -21,10 +21,15 @@ def handler_for(catalog: RunCatalog):
     class Handler(BaseHTTPRequestHandler):
         server_version = "RoomTwinInspector/0.2"
 
+        def log_request(self, code="-", size="-"):
+            # BaseHTTPRequestHandler passes an actual response status here.
+            # Do not log request targets, which may contain local run details.
+            LOGGER.info("HTTP response %s", code)
+
         def log_message(self, fmt, *args):
-            # Keep request URLs and artifact contents out of console logs.
-            status = next((arg for arg in args if isinstance(arg, int)), "unknown")
-            LOGGER.info("HTTP response %s", status)
+            # Suppress the default request-target and error text logging. The
+            # status-only log_request above is the privacy-safe access log.
+            return
 
         def send_bytes(self, status: int, body: bytes, content_type: str):
             self.send_response(status)
@@ -46,7 +51,7 @@ def handler_for(catalog: RunCatalog):
                     body = json.dumps({"runs": runs, "default": runs[0]["id"] if runs else None}, separators=(",", ":")).encode()
                     self.send_bytes(200, body, "application/json; charset=utf-8")
                 except (OSError, ValueError, RuntimeError) as exc:
-                    LOGGER.exception("GET /api/runs failed (%s)", type(exc).__name__)
+                    LOGGER.error("GET /api/runs failed (%s)", type(exc).__name__)
                     self.send_bytes(503, b'{"error":"Run discovery failed; see inspector console for details."}', "application/json")
                 return
             if path == "/api/state":
@@ -62,7 +67,7 @@ def handler_for(catalog: RunCatalog):
                     body = json.dumps(data, separators=(",", ":")).encode()
                     self.send_bytes(200, body, "application/json; charset=utf-8")
                 except (OSError, ValueError, RuntimeError) as exc:
-                    LOGGER.exception("GET /api/state failed (%s)", type(exc).__name__)
+                    LOGGER.error("GET /api/state failed (%s)", type(exc).__name__)
                     self.send_bytes(503, b'{"error":"Run state could not be read; see inspector console for details."}', "application/json")
                 return
             if path.startswith("/artifact/"):
@@ -88,7 +93,7 @@ def handler_for(catalog: RunCatalog):
                         data.decode("utf-8")
                         if ext == ".json": json.loads(data)
                     except (OSError, UnicodeError, ValueError) as exc:
-                        LOGGER.exception("Artifact response failed (%s)", type(exc).__name__)
+                        LOGGER.error("Artifact response failed (%s)", type(exc).__name__)
                         self.send_error(409); return
                     mime = "application/json; charset=utf-8" if ext == ".json" else "text/plain; charset=utf-8"
                     self.send_bytes(200, data, mime)
@@ -99,7 +104,7 @@ def handler_for(catalog: RunCatalog):
                     handle = artifact_path.open("rb")
                     current = handle.fstat() if hasattr(handle, "fstat") else None
                 except (OSError, ValueError) as exc:
-                    LOGGER.exception("Artifact stream could not be opened (%s)", type(exc).__name__)
+                    LOGGER.error("Artifact stream could not be opened (%s)", type(exc).__name__)
                     try: handle.close()
                     except Exception: pass
                     self.send_error(409); return
@@ -116,7 +121,7 @@ def handler_for(catalog: RunCatalog):
                     self.end_headers()
                     shutil.copyfileobj(handle, self.wfile, length=1024 * 1024)
                 except (OSError, ConnectionError):
-                    LOGGER.exception("Artifact stream was interrupted")
+                    LOGGER.error("Artifact stream was interrupted")
                 finally:
                     handle.close()
                 return

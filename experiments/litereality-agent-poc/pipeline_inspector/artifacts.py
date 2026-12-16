@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -141,26 +142,32 @@ class Inspector:
         self.root = Path(run_dir).expanduser().resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("run directory must be a directory")
-        self._known: dict[str, dict[str, Any]] = {}
+        self._publication_lock = threading.Lock()
+        self._snapshot_generation = 0
+        self._published_generation = 0
+        self._published_index: tuple[int, dict[str, dict[str, Any]]] = (0, {})
 
     def _walk(self):
-        self._object_dirs = set()
+        files = []
+        object_dirs = set()
         for base, dirs, names in os.walk(self.root, followlinks=False):
             base_path = Path(base)
             tail = base_path.parts
             if any(_archived_component(x) for x in tail[len(self.root.parts):]):
                 dirs[:] = []
                 continue
+            dirs[:] = [d for d in dirs if not _archived_component(d) and not (base_path / d).is_symlink()]
             in_object_container = any(x in {"parsed_images", "object_refs", "opening_refs", "references", "objects", "procedural_objs", "generated_objects"} for x in tail[-3:])
             if in_object_container:
-                self._object_dirs.update(d for d in dirs if OBJECT_ID.fullmatch(d) and not d.startswith("ChairCluster"))
-            dirs[:] = [d for d in dirs if not _archived_component(d) and not (base_path / d).is_symlink()]
+                object_dirs.update(d for d in dirs if OBJECT_ID.fullmatch(d) and not d.startswith("ChairCluster"))
             for name in names:
                 path = base_path / name
-                rel = _safe_relative(path, self.root)
-                if rel is None or path.is_dir() or path.suffix.lower() not in ALLOWED_EXTS:
+                if path.suffix.lower() not in ALLOWED_EXTS:
                     continue
                 if name.lower() in DENY_NAMES or name.startswith(".") or re.search(r"(credential|secret|api.?key|token|request.?record)", name, re.I):
+                    continue
+                rel = _safe_relative(path, self.root)
+                if rel is None or path.is_dir():
                     continue
                 try:
                     s = path.stat()
@@ -168,10 +175,23 @@ class Inspector:
                     continue
                 if not stat.S_ISREG(s.st_mode):
                     continue
-                yield path, rel, s.st_size, s.st_mtime_ns
+                files.append((path, rel, s.st_size, s.st_mtime_ns))
+        # Sorting makes indexes and association input independent of os.walk order.
+        files.sort(key=lambda item: item[1])
+        return files, object_dirs
 
     def snapshot(self) -> dict[str, Any]:
-        files = list(self._walk())
+        with self._publication_lock:
+            self._snapshot_generation += 1
+            generation = self._snapshot_generation
+        files, object_dirs = self._walk()
+        json_cache: dict[Path, Any] = {}
+
+        def read_json(path: Path) -> Any:
+            if path not in json_cache:
+                json_cache[path] = _json(path)
+            return json_cache[path]
+
         known: dict[str, dict[str, Any]] = {}
         by_rel: dict[str, dict[str, Any]] = {}
         for path, rel, size, mtime in files:
@@ -181,9 +201,9 @@ class Inspector:
             by_rel[rel] = item
 
         pipeline_path = self.root / ".litereality" / "pipeline.json"
-        pipeline = _json(pipeline_path) if _safe_relative(pipeline_path, self.root) else None
+        pipeline = read_json(pipeline_path) if _safe_relative(pipeline_path, self.root) else None
         manifest_path = self.root / "scene_init" / "obj_stage" / "manifest.json"
-        manifest = _json(manifest_path) if _safe_relative(manifest_path, self.root) else None
+        manifest = read_json(manifest_path) if _safe_relative(manifest_path, self.root) else None
         if not isinstance(manifest, dict):
             manifest = {}
         stage_map = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
@@ -196,16 +216,16 @@ class Inspector:
         author_status = _stage_status(stage_map, "author")
         reconstruct_options = reconstruct_stage.get("input_options", {})
         reconstruct_options = reconstruct_options if isinstance(reconstruct_options, dict) else {}
-        for oid in getattr(self, "_object_dirs", set()):
+        # First discover every object identifier from directories, GLBs and manifests.
+        # Artifact association happens only after this complete inventory exists.
+        for oid in sorted(object_dirs, key=str.lower):
             objects.setdefault(oid, {"id": oid, "category": self._category(oid), "artifacts": [], "shared": [], "stages": {}})
-        for _, rel, _, _ in files:
+        for path, rel, _, _ in files:
             path = Path(rel)
             if path.suffix.lower() == ".glb" and path.parent.name in {"reconstructed_objs", "objects", "procedural_objs", "generated_objects"} and OBJECT_ID.fullmatch(path.stem):
-                objects.setdefault(path.stem, {"id": path.stem, "category": self._category(path.stem), "artifacts": [], "shared": [], "stages": {}})["artifacts"].append(rel)
-            for part in path.parts:
-                if part in objects:
-                    objects[part]["artifacts"].append(rel)
-        # Merge reliable per-object metadata when a manifest is present.
+                oid = path.stem
+                objects.setdefault(oid, {"id": oid, "category": self._category(oid), "artifacts": [], "shared": [], "stages": {}})
+        # Merge reliable per-object metadata before associating any files.
         for group in (manifest.get("objects", []), manifest.get("openings", [])):
             if not isinstance(group, list):
                 continue
@@ -218,8 +238,17 @@ class Inspector:
                     o["metadata"] = entry
                     o["category"] = entry.get("category") or entry.get("type") or o["category"]
 
+        # Associate files in a separate pass, now that object discovery is complete.
+        for _, rel, _, _ in files:
+            path = Path(rel)
+            if path.suffix.lower() == ".glb" and path.parent.name in {"reconstructed_objs", "objects", "procedural_objs", "generated_objects"} and OBJECT_ID.fullmatch(path.stem):
+                objects[path.stem]["artifacts"].append(rel)
+            for part in path.parts:
+                if part in objects:
+                    objects[part]["artifacts"].append(rel)
+
         chair_path = self.root / "scene_init/obj_stage/object_init/chair_clusters/input/chair_clusters.json"
-        chairs = _json(chair_path) if _safe_relative(chair_path, self.root) else None
+        chairs = read_json(chair_path) if _safe_relative(chair_path, self.root) else None
         if isinstance(chairs, dict):
             for cluster in chairs.get("clusters", []):
                 if not isinstance(cluster, dict):
@@ -242,7 +271,7 @@ class Inspector:
             dino_meta = []
             for meta_path in rels:
                 if meta_path.suffix.lower() != ".json": continue
-                meta_value = _json(self.root.joinpath(*meta_path.parts))
+                meta_value = read_json(self.root.joinpath(*meta_path.parts))
                 if isinstance(meta_value, dict) and any(k in meta_value for k in ("dino_refined", "dino_iou", "dino_prompt")):
                     dino_meta.append({"file": meta_path.name, "refined": meta_value.get("dino_refined"), "iou": meta_value.get("dino_iou"), "prompt": meta_value.get("dino_prompt"), "bbox": meta_value.get("bbox")})
             glbs = [p for p in rels if p.suffix.lower() == ".glb"]
@@ -256,7 +285,7 @@ class Inspector:
             visible_keys = {"provider", "model", "backend", "mode", "status", "reconstruction_mode", "validation", "validated", "attempt", "seed", "dino_iou"}
             for meta_path in rels:
                 if meta_path.suffix.lower() != ".json": continue
-                meta_value = _json(self.root.joinpath(*meta_path.parts))
+                meta_value = read_json(self.root.joinpath(*meta_path.parts))
                 if isinstance(meta_value, dict):
                     visible = {k: v for k, v in meta_value.items() if k.lower() in visible_keys and isinstance(v, (str, int, float, bool))}
                     if visible: model_metadata.append({"file": meta_path.name, "fields": visible})
@@ -309,10 +338,14 @@ class Inspector:
         completed_refs = sum(x["availability"]["reference"] for x in object_rows)
         available_glb = sum(x["availability"]["glb"] for x in object_rows)
         confirmed = sum(x["stages"]["validation"] == "confirmed" for x in object_rows)
-        last_mtime = max((x[2] for x in files), default=0)
+        last_mtime = max((x[3] for x in files), default=0)
         # Publish one complete index at a time; artifact requests can run in
-        # parallel with polling and must not observe a partially rebuilt map.
-        self._known = known
+        # parallel with polling and must not observe a partially rebuilt map. A
+        # slower older snapshot may not replace an index from a newer request.
+        with self._publication_lock:
+            if generation > self._published_generation:
+                self._published_index = (generation, known)
+                self._published_generation = generation
         return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "seedValidation": seed_validation, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
 
     @staticmethod
@@ -324,7 +357,8 @@ class Inspector:
         return match.group(1).lower() if match else "object"
 
     def artifact(self, token: str) -> tuple[Path, dict[str, Any]] | None:
-        item = self._known.get(token)
+        _generation, known = self._published_index
+        item = known.get(token)
         if not item:
             return None
         path = self.root.joinpath(*Path(item["path"]).parts)
