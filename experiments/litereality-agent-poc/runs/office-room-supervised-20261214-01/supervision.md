@@ -153,3 +153,5 @@ $env:LR_REFINE_OBJECTS = 'Wall1_Door_0,Wall5_Window_0'
     -ContinueAfterSeedApproval `
     -Polish
 ```
+
+- The tested recovery installer, scoped-resume filter and regression test were committed and pushed as 8c9f9df on codex/office-room-supervised. The prior open-profile prompt fix is 988908b; the visual model-route fix is 4429f38.

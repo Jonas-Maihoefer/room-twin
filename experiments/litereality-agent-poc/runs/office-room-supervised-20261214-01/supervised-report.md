@@ -153,3 +153,5 @@ The focused offline installer regressions passed **4 tests** (68 deselected). Th
 This is not a successful end-to-end reconstruction. The last successful checkpoint is the accepted seed. The most advanced usable assembled-room preview is `output/office_room/scene_init/scene_stage/room_init/room_preview/Room.glb`; neutral geometry-review renders are in `evidence/seed-preview-20261216/`. Per-object refinement comparisons are in `output/office_room/realism_authoring/obj_refine/`.
 
 The next continuation command and supervision notes are recorded in `supervision.md`. It resumes the same run with `-ContinueAfterSeedApproval -Polish`, limits object refinement to `Wall1_Door_0,Wall5_Window_0`, and retains the existing ledgers, model routes and spatial checks. No new experiment, seed migration, threshold change or PR was created. Unattended end-to-end execution has not been demonstrated.
+
+The refinement recovery installer, scoped-resume filter and regression test were committed and pushed as 8c9f9df on codex/office-room-supervised. The open-profile prompt fix remains in 988908b; the visual model-route fix remains in 4429f38.
