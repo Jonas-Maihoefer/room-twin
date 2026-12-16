@@ -201,3 +201,21 @@ $env:LR_REFINE_OBJECTS = 'Wall1_Door_0,Wall5_Window_0'
 
 - The first Wall5 view completed and was archived as evidence/author-render-archive/wall-focus-preview-01-frame_00008.png, 56,073 bytes, SHA-256 5CC0DE3DF9068235908A8BF0E8023D2076686567DC29C7274E2786521F2DD637.
 - The image shows the window wall, chair, table and blue carpet. The tabletop remains nearly clipped white and the framing is a close wall crop. It is useful author feedback, not final whole-room visual evidence. The other three requested views remain in the active Blender render; CPU and memory use are stable, with no new errors.
+
+## 16 December 2026 — wall-focused view 11 reviewed (06:47 CET)
+
+- The second Wall5 frame completed and was archived as evidence/author-render-archive/wall-focus-preview-02-frame_00011.png, 51,290 bytes, SHA-256 30BEF34D5173A6BB4A8ACCC102DAC270A643F3BA5E501A6BD51FD7A63CD56D3E.
+- Visual review: view 11 includes the window, tabletop, chair and more carpet than view 8, but the tabletop is still strongly overexposed. It remains a close view, not whole-room evidence. The active Blender job is continuing with the remaining capture indices 16 and 20; no new render errors have appeared.
+
+## 16 December 2026 — wall-focused view 16 reviewed (07:20 CET)
+
+- Capture index 16 completed and was archived as evidence/author-render-archive/wall-focus-preview-03-frame_00016.png, 54,566 bytes, SHA-256 D95B70CBA011FF82A639DE7AC1AEC721D22DF1224B43D97EBDE85BBAE373D0BC.
+- Visual review: this view shows more of the blue carpet and chair, but the table surface remains blown out and the composition remains a corner crop. It does not show the full room. Capture index 20 is the last view in the active Wall5 render; the Blender process remains active without new errors.
+
+## 16 December 2026 — supervision-window checkpoint (07:35 CET)
+
+- The four-view Wall5 render is still active in container elated_antonelli. Captures 8, 11 and 16 are archived under evidence/author-render-archive; capture 20 is rendering and has not produced a PNG. Blender remains CPU-active at about 2–3 cores with stable memory and no render failure.
+- The authorized four-hour supervision window from the 03:38 CET launcher start ends at about 07:38 CET. Do not terminate the active render. The attached launcher session is 36023. Do not start a duplicate pipeline; if continued after this window, first inspect whether that same session/job is still active and resume supervision from it.
+- Pipeline JSON still marks authoring needs_repair because object refinement did not finish, though its room artifacts were retained. No author acceptance, repaired refinement completion, strict spatial gate, quality pass, or publication has been recorded. The three previews are not final visual evidence; they show tight wall crops and persistent table overexposure.
+- Model history for this attempt remains 93 records (89 successful, four recoverable errors); recorded inference cost remains zero under TUDA student access. No new image-generation or Modal jobs were submitted. Existing cumulative ledgers remain image generation $0.072 billed and Modal $0.260183471 estimated, with zero outstanding commitment.
+- The wall-measurement regression fix is in commit 609a282 and its focused suite passed eight tests. It has not yet been copied into the pinned upstream checkout; do not install while Blender is active. The documentation-only commit bc05679 is pushed. backend/output remains untouched and untracked.

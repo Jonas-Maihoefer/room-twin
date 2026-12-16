@@ -185,3 +185,17 @@ The third image is archived at evidence/author-render-archive/author-preview-01-
 ### Wall-focused view 8 (06:31 CET)
 
 The first Wall5 frame is archived at evidence/author-render-archive/wall-focus-preview-01-frame_00008.png (56,073 bytes; SHA-256 5CC0DE3DF9068235908A8BF0E8023D2076686567DC29C7274E2786521F2DD637). It shows the window wall, chair, table and blue carpet, but the table remains nearly clipped white and the composition is a close crop. The remaining three views are still rendering. Strict acceptance, polishing, final visual validation and publication have not run.
+
+### Wall-focused view 11 (06:47 CET)
+
+The second Wall5 frame is archived at evidence/author-render-archive/wall-focus-preview-02-frame_00011.png (51,290 bytes; SHA-256 30BEF34D5173A6BB4A8ACCC102DAC270A643F3BA5E501A6BD51FD7A63CD56D3E). It shows the window, table, chair and more floor than view 8, but the table is still strongly overexposed and the view remains a close crop. Frames for capture indices 16 and 20 are still rendering.
+
+### Wall-focused view 16 (07:20 CET)
+
+Capture index 16 is archived at evidence/author-render-archive/wall-focus-preview-03-frame_00016.png (54,566 bytes; SHA-256 D95B70CBA011FF82A639DE7AC1AEC721D22DF1224B43D97EBDE85BBAE373D0BC). It shows more blue carpet and chair, but the tabletop is still blown out and the view is another corner crop rather than a full-room composition. Capture 20 is the final requested frame and remains in the active Blender render.
+
+### Supervision window checkpoint (07:35 CET)
+
+The active four-view Wall5 render is in container elated_antonelli. Captures 8, 11 and 16 are archived in evidence/author-render-archive; capture 20 is still rendering. Blender remains CPU-active with stable memory and no new error. The four-hour window from the 03:38 CET launcher start ends around 07:38 CET. The author pipeline remains incomplete: pipeline JSON records needs_repair for unfinished object refinement, and no author acceptance, strict spatial gate, quality pass or publication is recorded. Do not terminate the healthy render or launch a duplicate. If further supervision is authorized, first inspect the existing attached session 36023 and continue from its state.
+
+No new image or Modal jobs were submitted. Attempt inference remains at $0 recorded cost; cumulative ledgers remain $0.072 image billed and $0.260183471 Modal estimated, with no outstanding commitment. The spatial regression fix is committed in 609a282 and eight focused tests passed; the exporter refresh is pending a safe Blender boundary. Documentation updates are pushed in bc05679. backend/output remains untouched.
