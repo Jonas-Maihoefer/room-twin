@@ -169,3 +169,19 @@ This attempt has 81 new model records so far: two DeepSeek 429 responses and two
 ### Validator diagnosis and correction (04:35 CET)
 
 The author preview's nine wall visual-deviation diagnostics were false positives caused by using a reset object matrix as the orientation frame after a world-transform bake. All nine author-preview wall bounding boxes match the accepted seed stage exactly in world coordinates. The exporter now derives wall orientation from measured world vertices; its 5 mm and 90–105 mm limits are unchanged. Eight focused regression tests pass. The live Blender render began before this fix, so the corrected exporter has not yet been installed into the pinned checkout and the existing preview sidecar remains stale. After the render exits, the standard installer must refresh the pinned copy and the checkpointed pipeline must regenerate strict evidence before any acceptance result is reported. The author render is still CPU-active at about 33 minutes with no PNG output; it remains under supervision.
+
+### First author preview (04:47 CET)
+
+The first author preview completed around 04:44 CET after roughly 42 minutes. It produced one 240×180 frame for capture 20 and fresh scene/render manifests. My review found a partial corner view with the new blue carpet and wall finishes; the window highlights were clipped and the frame did not establish whole-room quality. Qwen reviewed it, the author ran its collision check, made two more recipe edits, and started a second render. Strict downstream acceptance was still pending.
+
+### Author render follow-up (05:34 CET)
+
+The second render completed after roughly 40 minutes. The author changed lighting/material appearance, rebuilt the room scene and GLB, and started a third render. The tool cleared its reused render directory before I could preserve the second image, so an evidence watcher was added for subsequent frames. At 05:34 CET, the third render was active in pedantic_lehmann with stable CPU/memory use. Pipeline state recorded needs_repair because object refinement had not finished, while retaining the generated room. This was not an acceptance pass.
+
+### Third author preview (06:08 CET)
+
+The third image is archived at evidence/author-render-archive/author-preview-01-frame_00020.png (50,028 bytes; SHA-256 638239929D3D34C8DB2922FD8ED0C3B50B4BB5FB1C8C6A6AC4BD6FE39DCCCC5A). It is another tight corner crop, with strongly overexposed tabletop and upper wall/window highlights. It is not final visual evidence. The author then launched a four-view Wall5 render for capture indices 8, 11, 16 and 20.
+
+### Wall-focused view 8 (06:31 CET)
+
+The first Wall5 frame is archived at evidence/author-render-archive/wall-focus-preview-01-frame_00008.png (56,073 bytes; SHA-256 5CC0DE3DF9068235908A8BF0E8023D2076686567DC29C7274E2786521F2DD637). It shows the window wall, chair, table and blue carpet, but the table remains nearly clipped white and the composition is a close crop. The remaining three views are still rendering. Strict acceptance, polishing, final visual validation and publication have not run.

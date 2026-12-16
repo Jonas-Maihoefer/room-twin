@@ -174,3 +174,30 @@ $env:LR_REFINE_OBJECTS = 'Wall1_Door_0,Wall5_Window_0'
 - Added `spatial_fidelity/tests/test_blender_wall_visual_measurement.py`; the focused regression run passed **8 tests**. Coverage includes rotated/baked walls, the allowed shell thickness, out-of-range thickness, endpoint movement and degenerate evidence.
 - The active Blender render started before this fix and still uses the installed exporter revision. Do not overwrite the live run's preview evidence by hand. Once its Blender container exits, rerun the standard installer to copy the corrected exporter into the pinned checkout, then let the normal checkpointed pipeline regenerate evidence and run strict acceptance. The old preview `spatial_evidence.json` still has the stale nine diagnostics until that regeneration.
 - At 04:35 CET the current single-frame author render had run about 33 minutes, with Blender CPU-active near two cores and stable memory around 2.0 GB; the `_renders` directory still had no PNG and there were no new log lines. It remains attached and is not being terminated while active.
+
+## 16 December 2026 — first preview completed; second author render active (04:47 CET)
+
+- Attempt 02 resumed the existing approved seed and output around 03:38 CET on the existing branch, with the established DeepSeek high-reasoning/16,384-token settings, Qwen thinking, both existing ledgers and the standard continue-after-approval plus polish launcher options. No seed, object reconstruction, image-generation or Modal work was repeated.
+- The author added surface materials and wall fixtures through the normal authoring tools, including tiled dado, cable trunking and sockets, shelves, whiteboard and noticeboard. The room compiled to Blender and GLB artifacts and wrote author spatial evidence; strict acceptance was still pending.
+- The first single-frame preview completed around 04:44 CET after about 42 minutes. At 240×180 it showed only a room corner, with blue carpet and new finishes; bright window highlights were clipped. It did not establish whole-room visual quality. The author reviewed the frame, ran its collision check and made two more recipe edits before starting the next render.
+- The active author render was using capture frame 20, one-eighth resolution, EEVEE and four samples. The GLB exporter warned that multi-image texture nodes use the first sampler, then emitted EGL_BAD_MATCH after export; neither warning had stopped the render or GLB output.
+- This attempt had 88 new request records at the time: two DeepSeek 429s and two Qwen replies rejected as truncated at the configured output cap; subsequent calls succeeded. Recorded inference cost was zero under TUDA student access. Image ledger remained at $0.072 billed and Modal at $0.260183471 estimated with no outstanding commitment. Refinement, strict downstream acceptance, polishing and publication had not completed.
+
+## 16 December 2026 — author render follow-up (05:34 CET)
+
+- The second author render completed after about 40 minutes. The author reviewed it, changed lighting/material appearance, rebuilt the room scene and GLB, and started a third render. The tool reuses and clears its render directory, so that second frame was replaced before supervision could archive it. An evidence watcher was added for subsequent PNGs.
+- The third render was active in Docker container pedantic_lehmann. It used the same single capture view and low-resolution EEVEE setup, with steady CPU and memory and no render error. The saved Room.py, Room.blend and Room.glb remained available.
+- The pipeline JSON author entry recorded needs_repair because object refinement had not finished, while preserving the saved room. This was not an accepted author result. The author process and render were still active; do not treat the JSON entry or partial room as a successful stage.
+- Request history had grown to 93 records for this attempt: 82 DeepSeek and 11 Qwen, 89 successful and four errors. Recorded model cost remained zero. No new image-generation or Modal job was submitted.
+
+## 16 December 2026 — third preview reviewed; Wall5 views active (06:08 CET)
+
+- The third single-frame render completed after about 40 minutes and was copied before the author reused the directory. Archived file: evidence/author-render-archive/author-preview-01-frame_00020.png, 50,028 bytes, SHA-256 638239929D3D34C8DB2922FD8ED0C3B50B4BB5FB1C8C6A6AC4BD6FE39DCCCC5A.
+- My visual review found another narrow 240×180 corner crop rather than a whole-room view. The tabletop and upper wall/window highlights were severely clipped; the blue carpet was visible. This was not acceptable final visual evidence.
+- After reviewing it, the author selected Wall5 and started a four-view render for capture indices 8, 11, 16 and 20 in the wall_focus render folder. Container elated_antonelli remained active. Separate watchers now cover both scene and wall-focused render folders so later images are preserved before reuse.
+- Strict spatial acceptance, refinement completion, polishing, final multi-view visual validation and publication remained pending. The committed wall-measurement correction had not yet been installed in the pinned upstream checkout; defer that installer refresh until no relevant Blender render is active.
+
+## 16 December 2026 — wall-focused view 8 reviewed (06:31 CET)
+
+- The first Wall5 view completed and was archived as evidence/author-render-archive/wall-focus-preview-01-frame_00008.png, 56,073 bytes, SHA-256 5CC0DE3DF9068235908A8BF0E8023D2076686567DC29C7274E2786521F2DD637.
+- The image shows the window wall, chair, table and blue carpet. The tabletop remains nearly clipped white and the framing is a close wall crop. It is useful author feedback, not final whole-room visual evidence. The other three requested views remain in the active Blender render; CPU and memory use are stable, with no new errors.
