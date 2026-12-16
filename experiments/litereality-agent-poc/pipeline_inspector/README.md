@@ -24,7 +24,7 @@ The Issue #30 run appears as `issue-30-custom-kitchen / output / input · failed
 
 ## Discovery and status
 
-The inspector discovers runs below `--runs-root` through `/api/runs` and polls the selected run snapshot through `/api/state`. The browser refreshes run choices and selected state every two seconds; artifact URLs carry a size/mtime revision and use ETags. It recognizes IDs from artifact directory names and merges the optional `scene_init/obj_stage/manifest.json` plus chair-cluster metadata. Missing or malformed metadata is ignored, and discovery works before a stage manifest exists.
+The inspector discovers runs below `--runs-root` through `/api/runs` and polls the selected run snapshot through `/api/state`. The browser waits about two seconds after each completed refresh before polling again, so slow snapshots do not overlap; artifact URLs carry a size/mtime revision and use ETags. It recognizes IDs from artifact directory names and merges the optional `scene_init/obj_stage/manifest.json` plus chair-cluster metadata. Missing or malformed metadata is ignored, and discovery works before a stage manifest exists.
 
 It correlates projected crops (`parsed_images`), source evidence images, object/opening references, prompts, reference images and `reference_meta.json`, procedural source/render artifacts and GLBs. Shared chair cluster files are linked to member IDs without claiming a per-chair mesh. Discovery skips RGB-D datasets, USDZ files, raw request/trace logs and common scratch paths. It does not recursively serve arbitrary paths.
 
@@ -49,14 +49,16 @@ Run offline regression tests from the same directory:
 
 ```powershell
 python -m unittest discover -s pipeline_inspector\tests -v
+node --test pipeline_inspector\tests\test_frontend.cjs
 ```
 
-Tests use temporary fixture directories and verify failed, finished, incomplete and newly appearing runs are selectable. They also verify the inspector does not change fixture file hashes. They do not copy private scan artifacts into the repository.
+Python tests use temporary fixture directories and verify failed, finished, incomplete and newly appearing runs are selectable, concurrent snapshots and catalog refreshes stay consistent, and artifact reads remain available during refresh. They also verify the inspector does not change fixture file hashes. The Node tests use a small mocked DOM and delayed requests to cover sequential polling, run switches, recovery and asynchronous model callbacks. Tests do not copy private scan artifacts into the repository.
 
 ## Known limitations and next steps
 
 - Three.js comes from a CDN; package it locally if offline browser use becomes necessary.
 - The inspector checks the persisted strict seed report and output hashes; it does not rerun the spatial validator or independently verify the attestation's provenance chain.
+- Large runs still require full filesystem traversal and active-artifact revision checks on each snapshot. Caching or filesystem-watch support needs a separate design that preserves path safety and detects same-size edits and invalidation reliably.
 - The first version uses file-tree conventions plus the existing manifest and does not interpret every upstream trace format.
 - Camera source metadata is available as related JSON paths; this version does not build a dedicated camera metadata table or compare an unpreserved pre-DINO crop.
 - The room viewer chooses the newest readable, non-archived `Room.glb`; it does not independently validate the model before display.

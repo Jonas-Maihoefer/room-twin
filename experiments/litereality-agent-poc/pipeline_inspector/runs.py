@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +17,18 @@ class RunCatalog:
         self.root = Path(runs_root).expanduser().resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("runs root must be a directory")
-        self._inspectors: dict[str, Inspector] = {}
-        self._entries: dict[str, dict[str, Any]] = {}
+        self._publication_lock = threading.Lock()
+        self._refresh_generation = 0
+        self._published_generation = 0
+        self._published: tuple[dict[str, dict[str, Any]], dict[str, Inspector]] = ({}, {})
 
     def refresh(self) -> list[dict[str, Any]]:
+        with self._publication_lock:
+            self._refresh_generation += 1
+            generation = self._refresh_generation
+            _previous_entries, previous_inspectors = self._published
         found: dict[str, dict[str, Any]] = {}
         inspectors: dict[str, Inspector] = {}
-        previous_inspectors = self._inspectors
         for base, dirs, names in os.walk(self.root, followlinks=False):
             path = Path(base)
             depth = len(path.relative_to(self.root).parts)
@@ -106,18 +112,23 @@ class RunCatalog:
                 continue
             found[rid] = {"id": rid, "label": label, "path": rel, "scan": scan or candidate.name, "outcome": outcome, "lastModified": changed, "stageCount": len(values)}
             inspectors[rid] = inspector
-        self._entries = found
-        # Keep each inspector's artifact index alive across polls. Replacing it
-        # here leaves a window where browser artifact requests see an empty index.
-        self._inspectors = inspectors
-        return sorted(found.values(), key=lambda x: (x["lastModified"], x["label"].lower()), reverse=True)
+        # Publish entries and their inspectors together. A delayed older refresh
+        # cannot replace the catalog produced by a newer request.
+        with self._publication_lock:
+            if generation > self._published_generation:
+                self._published = (found, inspectors)
+                self._published_generation = generation
+            entries, _current_inspectors = self._published
+        return sorted(entries.values(), key=lambda x: (x["lastModified"], x["label"].lower()), reverse=True)
 
     def inspector(self, rid: str | None) -> tuple[Inspector, dict[str, Any]] | None:
-        if not self._entries:
+        entries, inspectors = self._published
+        if not entries:
             self.refresh()
+            entries, inspectors = self._published
         if rid is None:
-            listing = self.refresh()
+            listing = sorted(entries.values(), key=lambda x: (x["lastModified"], x["label"].lower()), reverse=True)
             rid = listing[0]["id"] if listing else None
-        if rid not in self._entries or rid not in self._inspectors:
+        if rid not in entries or rid not in inspectors:
             return None
-        return self._inspectors[rid], self._entries[rid]
+        return inspectors[rid], entries[rid]
