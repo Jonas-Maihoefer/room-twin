@@ -113,7 +113,7 @@ def test_multi_image_request_routes_alias_and_preserves_role(env, tmp_path):
         "data:image/jpeg;base64", "data:image/webp;base64"]
     record = log.read()[0]
     assert record["role"] == "completeness" and record["alias"] == "vision-multi"
-    assert record["model"] == "gwdg/qwen3.5-397b-a17b"
+    assert record["model"] == "hessian.ai/Qwen3.8-27B"
 
 
 def test_single_image_record_keeps_effective_alias(env):
@@ -130,7 +130,7 @@ def test_record_written_with_known_zero_cost(env):
     assert r["status"] == "ok" and r["endpoint"] == "gateway:/v1/chat/completions"
     assert r["cost_status"] == "known" and r["cost_usd"] == 0 and r["input_tokens"] == 2754
     assert r["cost_kind"] == "none"
-    assert r["model"] == "gwdg/qwen3.5-397b-a17b"
+    assert r["model"] == "hessian.ai/Qwen3.8-27B"
 
 
 def test_missing_cost_uses_configured_free_tuda_policy(env):
@@ -297,7 +297,7 @@ def test_json_visual_request_preserves_json_mode_and_default_thinking(env):
 
 def test_empty_reasoning_only_response_has_durable_diagnostics(env):
     img, log, ctx = env
-    response = (200, {}, {"id": "resp_reasoning", "model": "gwdg/qwen3.5-397b-a17b",
+    response = (200, {}, {"id": "resp_reasoning", "model": "hessian.ai/Qwen3.8-27B",
         "choices": [{"message": {"content": None, "reasoning": "private reasoning text"},
                      "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 30, "completion_tokens": 300, "completion_tokens_details": {
@@ -326,7 +326,7 @@ def test_truncated_response_reports_usage_and_persists_response_shape(env):
     assert "input_tokens=1234" in str(exc.value) and "completion_tokens=8192" in str(exc.value)
     record = log.read()[0]
     assert record["diagnostics"]["response_id"] == "resp_truncated"
-    assert record["diagnostics"]["provider_model"] == "gwdg/qwen3.5-397b-a17b"
+    assert record["diagnostics"]["provider_model"] == "hessian.ai/Qwen3.8-27B"
     assert record["diagnostics"]["alias"] == "vision"
     assert record["diagnostics"]["reasoning_tokens"] == 8192
     assert record["input_tokens"] == 1234 and record["output_tokens"] == 8192

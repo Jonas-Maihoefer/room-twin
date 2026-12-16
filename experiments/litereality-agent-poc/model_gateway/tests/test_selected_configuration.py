@@ -14,8 +14,8 @@ def test_gateway_routes_only_to_the_selected_tuda_models():
     config = yaml.safe_load((GATEWAY / "litellm_config.yaml").read_text(encoding="utf-8"))
     models = {entry["model_name"]: entry["litellm_params"] for entry in config["model_list"]}
     assert models["coding"]["model"] == "openai/gwdg/deepseek-v4-flash-0731"
-    assert models["vision"]["model"] == "openai/gwdg/qwen3.5-397b-a17b"
-    assert models["vision-multi"]["model"] == "openai/gwdg/qwen3.5-397b-a17b"
+    assert models["vision"]["model"] == "openai/hessian.ai/Qwen3.8-27B"
+    assert models["vision-multi"]["model"] == "openai/hessian.ai/Qwen3.8-27B"
     assert models["vision"]["model"] == models["vision-multi"]["model"]
     assert models["vision"]["max_tokens"] == models["vision-multi"]["max_tokens"] == 16384
     assert models["vision"]["timeout"] == models["vision-multi"]["timeout"] == 360

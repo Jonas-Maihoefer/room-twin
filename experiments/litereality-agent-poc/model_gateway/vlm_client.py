@@ -41,12 +41,12 @@ MODEL_BY_ROLE = {
     "materials": "gwdg/deepseek-v4-flash-0731",
     "refine": "gwdg/deepseek-v4-flash-0731",
     "procedural": "gwdg/deepseek-v4-flash-0731",
-    "critic": "gwdg/qwen3.5-397b-a17b",
-    "classify": "gwdg/qwen3.5-397b-a17b",
-    "chair-judge": "gwdg/qwen3.5-397b-a17b",
-    "completeness": "gwdg/qwen3.5-397b-a17b",
-    "vision": "gwdg/qwen3.5-397b-a17b",
-    "vision-multi": "gwdg/qwen3.5-397b-a17b",
+    "critic": "hessian.ai/Qwen3.8-27B",
+    "classify": "hessian.ai/Qwen3.8-27B",
+    "chair-judge": "hessian.ai/Qwen3.8-27B",
+    "completeness": "hessian.ai/Qwen3.8-27B",
+    "vision": "hessian.ai/Qwen3.8-27B",
+    "vision-multi": "hessian.ai/Qwen3.8-27B",
 }
 _TEXT_ROLES = {"critic", "classify", "chair-judge", "completeness", "vision"}
 _REQUEST_SLOTS = threading.BoundedSemaphore(3)

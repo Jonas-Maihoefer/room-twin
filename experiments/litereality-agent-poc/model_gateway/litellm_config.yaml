@@ -13,7 +13,7 @@ model_list:
       # here would clamp procedural requests (including the 16,384-token role setting).
   - model_name: vision
     litellm_params: &vision
-      model: openai/gwdg/qwen3.5-397b-a17b
+      model: openai/hessian.ai/Qwen3.8-27B
       api_base: http://tuda-router:8001/v1
       api_key: os.environ/LITELLM_MASTER_KEY
       timeout: 360
@@ -23,7 +23,7 @@ model_list:
       max_tokens: 16384
   - model_name: vision-multi
     litellm_params:
-      model: openai/gwdg/qwen3.5-397b-a17b
+      model: openai/hessian.ai/Qwen3.8-27B
       api_base: http://tuda-router:8001/v1
       api_key: os.environ/LITELLM_MASTER_KEY
       timeout: 360
