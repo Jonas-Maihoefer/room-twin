@@ -12,7 +12,7 @@ from typing import Any
 # Deliberately skip datasets and operational logs: the inspector is for visual artifacts,
 # not a general filesystem browser or a telemetry/log viewer.
 SKIP_DIRS = {"rgbd", "usdz_files", "_responses", "logs", ".git", "__pycache__", ".live",
-             ".layout-migrations", "quarantine", "quarantined", "rejected", "invalidated", "stale"}
+             ".layout-migrations", "test-upstream", "quarantine", "quarantined", "rejected", "invalidated", "stale"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_EXTS = IMAGE_EXTS | {".glb", ".txt", ".md", ".py", ".json"}
 DENY_NAMES = {".env", ".env.local", ".env.production", "credentials.json", "secrets.json"}
@@ -172,12 +172,12 @@ class Inspector:
 
     def snapshot(self) -> dict[str, Any]:
         files = list(self._walk())
-        self._known = {}
+        known: dict[str, dict[str, Any]] = {}
         by_rel: dict[str, dict[str, Any]] = {}
         for path, rel, size, mtime in files:
             token = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:20]
             item = {"id": token, "path": rel, "name": path.name, "ext": path.suffix.lower(), "size": size, "mtime": mtime, "revision": f"{mtime:x}-{size:x}"}
-            self._known[token] = item
+            known[token] = item
             by_rel[rel] = item
 
         pipeline_path = self.root / ".litereality" / "pipeline.json"
@@ -299,8 +299,10 @@ class Inspector:
         for item in rooms:
             item["validation"] = seed_validation if "scene_init" in Path(item["path"]).parts else "unknown"
             item["current"] = item["readable"] and item["validation"] == "validated"
-        rooms.sort(key=lambda x: (x["current"], x["mtime"]), reverse=True)
-        room = next((r for r in rooms if r["current"]), None)
+        rooms.sort(key=lambda x: (x["mtime"], x["path"]), reverse=True)
+        # Show the newest readable preview immediately. Seed attestation remains
+        # available as status metadata, but it does not gate the preview viewer.
+        room = next((r for r in rooms if r["readable"]), None)
         scan = self.root.name
         if isinstance(pipeline, dict) and isinstance(pipeline.get("scan"), str):
             scan = pipeline["scan"]
@@ -308,6 +310,9 @@ class Inspector:
         available_glb = sum(x["availability"]["glb"] for x in object_rows)
         confirmed = sum(x["stages"]["validation"] == "confirmed" for x in object_rows)
         last_mtime = max((x[2] for x in files), default=0)
+        # Publish one complete index at a time; artifact requests can run in
+        # parallel with polling and must not observe a partially rebuilt map.
+        self._known = known
         return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "seedValidation": seed_validation, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
 
     @staticmethod
