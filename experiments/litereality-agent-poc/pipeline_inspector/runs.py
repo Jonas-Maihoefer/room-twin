@@ -21,6 +21,8 @@ class RunCatalog:
 
     def refresh(self) -> list[dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
+        inspectors: dict[str, Inspector] = {}
+        previous_inspectors = self._inspectors
         for base, dirs, names in os.walk(self.root, followlinks=False):
             path = Path(base)
             depth = len(path.relative_to(self.root).parts)
@@ -28,14 +30,29 @@ class RunCatalog:
             # Keep discovery bounded even if a run contains a deeply nested dataset.
             if depth >= 7:
                 dirs[:] = []
-            if ".litereality" not in dirs and ".litereality" not in names and not ({"scene_init", "realism_authoring"} & set(dirs)):
+            has_state = ".litereality" in dirs or ".litereality" in names
+            has_run_layout = (
+                ("scene_init" in dirs and any(
+                    (path / "scene_init" / stage).is_dir()
+                    for stage in ("obj_stage", "scene_stage")
+                ))
+                or ("realism_authoring" in dirs and any(
+                    (path / "realism_authoring" / stage).is_dir()
+                    for stage in ("objects", "published")
+                ))
+            )
+            # Pipeline source checkouts can contain scene_init and realism_authoring
+            # packages too. Only accept markerless candidates in a conventional
+            # output/<scan> directory or when their child layout looks like run data.
+            if not has_state and path.parent.name.casefold() != "output" and not has_run_layout:
                 continue
             if path.name == ".litereality":
                 continue
-            if ".litereality" in dirs or ".litereality" in names:
-                candidate = path
-            else:
-                candidate = path
+            candidate = path
+            # A run root owns everything below it. Don't recursively probe its
+            # artifacts for nested run candidates; large output trees can stall
+            # the catalog endpoint before the selector is populated.
+            dirs[:] = []
             rel = candidate.relative_to(self.root).as_posix() or "."
             rid = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:16]
             status_path = candidate / ".litereality" / "pipeline.json"
@@ -82,14 +99,17 @@ class RunCatalog:
             if isinstance(scan, str) and scan and scan != candidate.name:
                 label = f"{label} · {scan}"
             try:
-                inspector = Inspector(candidate)
+                inspector = previous_inspectors.get(rid)
+                if inspector is None or inspector.root != candidate.resolve():
+                    inspector = Inspector(candidate)
             except (OSError, ValueError):
                 continue
             found[rid] = {"id": rid, "label": label, "path": rel, "scan": scan or candidate.name, "outcome": outcome, "lastModified": changed, "stageCount": len(values)}
-            self._inspectors[rid] = inspector
+            inspectors[rid] = inspector
         self._entries = found
-        # Retain only live candidate mappings, avoiding stale file access after a run is removed.
-        self._inspectors = {k: v for k, v in self._inspectors.items() if k in found}
+        # Keep each inspector's artifact index alive across polls. Replacing it
+        # here leaves a window where browser artifact requests see an empty index.
+        self._inspectors = inspectors
         return sorted(found.values(), key=lambda x: (x["lastModified"], x["label"].lower()), reverse=True)
 
     def inspector(self, rid: str | None) -> tuple[Inspector, dict[str, Any]] | None:

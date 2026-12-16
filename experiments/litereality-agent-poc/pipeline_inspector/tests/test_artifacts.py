@@ -128,18 +128,20 @@ class InspectorTests(unittest.TestCase):
         o = self.snapshot()["objects"][0]
         self.assertEqual(o["stages"]["reconstruction"], "failed")
 
-    def test_new_room_glb_discovered_and_replacement(self):
+    def test_newest_readable_room_glb_is_shown_without_seed_attestation(self):
         p = self.root / "scene_init/scene_stage/room_init/room_preview/Room.glb"
         glb(p)
         first = self.snapshot()["rooms"][0]
         self.assertTrue(first["readable"])
         self.assertFalse(first["current"])
-        self.assertIsNone(self.snapshot()["room"])
-        p.write_bytes(b"glTF\x02\x00\x00\x00\x40\x00\x00\x00short")
-        self.assertIsNone(self.snapshot()["room"])
-        glb(self.root / "realism_authoring/published/room_preview/Room.glb")
-        # A GLB is an available artifact, but without a current strict attestation it is not current.
-        self.assertIsNone(self.snapshot()["room"])
+        self.assertEqual(self.snapshot()["room"]["path"], p.relative_to(self.root).as_posix())
+        newer = self.root / "realism_authoring/published/room_preview/Room.glb"
+        glb(newer)
+        selected = self.snapshot()["room"]
+        self.assertEqual(selected["path"], newer.relative_to(self.root).as_posix())
+        self.assertEqual(selected["validation"], "unknown")
+        newer.write_bytes(b"glTF\x02\x00\x00\x00\x40\x00\x00\x00short")
+        self.assertEqual(self.snapshot()["room"]["path"], p.relative_to(self.root).as_posix())
 
     def test_validation_requires_explicit_completion_and_glb(self):
         p = self.root / "scene_init/obj_stage/manifest.json"
@@ -155,7 +157,7 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(d["objects"][0]["stages"]["validation"], "confirmed")
         self.assertEqual(d["counts"]["confirmed"], 1)
 
-    def test_seed_room_requires_current_strict_attestation_and_exact_outputs(self):
+    def test_seed_attestation_status_does_not_hide_latest_room_preview(self):
         seed_attestation(self.root)
         snapshot = self.snapshot()
         self.assertEqual(snapshot["seedValidation"], "validated")
@@ -163,7 +165,8 @@ class InspectorTests(unittest.TestCase):
         (self.root / "scene_init/scene_stage/room_init/room_preview/Room.blend").write_text("changed", encoding="utf-8")
         stale = self.snapshot()
         self.assertEqual(stale["seedValidation"], "stale")
-        self.assertIsNone(stale["room"])
+        self.assertEqual(stale["room"]["validation"], "stale")
+        self.assertFalse(stale["room"]["current"])
 
     def test_invalidated_seed_and_quarantine_rejection_are_not_current_artifacts(self):
         active = self.root / "scene_init/scene_stage/room_init/room_preview/Room.glb"
@@ -180,7 +183,8 @@ class InspectorTests(unittest.TestCase):
         paths = {a["path"] for o in snapshot["objects"] for a in o["artifacts"]}
         paths.update(a["path"] for a in snapshot["rooms"])
         self.assertEqual(snapshot["seedValidation"], "stale")
-        self.assertIsNone(snapshot["room"])
+        self.assertIsNotNone(snapshot["room"])
+        self.assertFalse(snapshot["room"]["current"])
         self.assertFalse(any(".layout-migrations" in p or "/rejected/" in p for p in paths))
 
     def test_selective_reconstruction_invalidation_marks_leftover_glb_noncurrent(self):
@@ -222,7 +226,8 @@ class InspectorTests(unittest.TestCase):
         report.write_text(json.dumps(record), encoding="utf-8")
         snapshot = self.snapshot()
         self.assertEqual(snapshot["seedValidation"], "rejected")
-        self.assertIsNone(snapshot["room"])
+        self.assertIsNotNone(snapshot["room"])
+        self.assertFalse(snapshot["room"]["current"])
 
     def test_updated_artifact_revision(self):
         p = self.root / "object_refs/Chair0/prompt.txt"
