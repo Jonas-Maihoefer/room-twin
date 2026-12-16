@@ -1607,30 +1607,33 @@ def _install_authoring_prompt_efficiency(package: Path) -> None:
         text, replacements = re.subn(pattern, new, text, flags=re.DOTALL)
     if replacements != 3:
         raise RuntimeError(f"Expected three author prompt blocks in {author.name}, found {replacements}.")
-    open_marker = "ROOM TWIN RECOVERY: fast continuation of saved room"
-    if open_marker not in text:
+    open_marker = "ROOM TWIN RECOVERY: open authoring from validated seed"
+    legacy_open_marker = "ROOM TWIN RECOVERY: fast continuation of saved room"
+    open_guidance = (
+        "ROOM TWIN RECOVERY: open authoring from validated seed. Ingest, object reconstruction and seed are "
+        "complete. The `open` profile is a new authoring pass. Do not assume prior acceptance feedback exists "
+        "or treat its absence as a blocker. Read `Room.md` once, inspect the supplied surface "
+        "references and selected source captures for important appearance differences, and use bounded `Room.py` "
+        "reads. Make evidence-supported appearance and material refinements within the room. Preserve accepted "
+        "geometry, object identities, completed reconstructed assets, and strict checks. Do not start a new scan "
+        "survey or regenerate assets unless a demonstrated validation finding or source evidence requires it. "
+        "Save a compiling edit before previewing; do not lower or bypass validation."
+    )
+    if open_marker not in text and legacy_open_marker in text:
+        start = text.index(legacy_open_marker)
+        end = text.find("\n\nTHE ROOM. `Room.py` in your working directory", start)
+        if end < 0:
+            raise RuntimeError(f"Could not locate the end of the legacy open-profile guidance in {author.name}.")
+        text = text[:start] + open_guidance + text[end:]
+    elif open_marker not in text:
         anchor = (
             "engine could pick it up and simulate it without being told anything else.\n\n"
             "THE ROOM. `Room.py` in your working directory"
         )
         replacement = (
             "engine could pick it up and simulate it without being told anything else.\n\n"
-            "ROOM TWIN RECOVERY: fast continuation of saved room. This resumes an already completed "
-            "ingest, reconstruction and seed. Preserve the existing `Room.py`, assets, materials and "
-            "accepted geometry. Read exactly `author_resume_summary.md` in the room directory. It "
-            "contains the saved strict acceptance verdict and the actionable visual findings. Do not "
-            "search parent directories, other acceptance files, or attempt reports. Use the existing "
-            "captures only to resolve an ambiguity in one listed issue. "
-            "Make the smallest evidence-supported repairs to those specific findings. Do not start a "
-            "fresh scan survey, read all contact sheets or stitches, inspect old attempt logs, enumerate "
-            "directories, or reread the large recipe. Read `Room.md` once and only bounded `Room.py` "
-            "ranges needed for a listed issue. Save a compiling edit before rendering. Use at most three "
-            "`analyze_images` calls and two renders, only for those issues; author renders use resolution "
-            "divisor 8. Reuse existing paired captures and previews. Do not fetch or regenerate assets "
-            "unless a saved finding requires it. Do not delete reconstructed assets or relax room-QC/physics "
-            "checks. Do not claim success until strict acceptance and publish pass. Finish the repair within "
-            "30 tool calls; if an issue cannot be resolved from saved evidence, report it and proceed to "
-            "validation.\n\nTHE ROOM. `Room.py` in your working directory"
+            + open_guidance
+            + "\n\nTHE ROOM. `Room.py` in your working directory"
         )
         text = _replace_once(text, author.name, anchor, replacement)
     # Upgrade an already installed fast-continuation prompt with an exact acceptance path.
@@ -1639,10 +1642,9 @@ def _install_authoring_prompt_efficiency(package: Path) -> None:
         "paths and read only their findings/summary, plus `_observations_run009.md`. Do not search "
         "for other acceptance files or attempt reports. Make the smallest evidence-supported repairs "
         "to those specific findings.",
-        "Read exactly `author_resume_summary.md` in the room directory. It contains the saved strict "
-        "acceptance verdict and actionable visual findings. Do not search parent directories, other "
-        "acceptance files, or attempt reports. Use existing captures only to resolve an ambiguity in "
-        "one listed issue. Make the smallest evidence-supported repairs to those specific findings.",
+        "The `open` profile may not have a saved acceptance summary. Do not require or search for one. "
+        "Use the supplied surface references, current room and source captures to make evidence-supported "
+        "appearance refinements while preserving accepted geometry, identities and completed assets.",
     )
     author.write_text(text, encoding="utf-8")
 

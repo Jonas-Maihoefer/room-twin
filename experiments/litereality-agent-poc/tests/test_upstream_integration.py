@@ -56,11 +56,31 @@ def test_authoring_prompt_uses_bounded_recipe_reads_and_existing_evidence(tmp_pa
     assert patched.count("ROOM TWIN RECOVERY v5: fast saved-evidence repair") == 3
     assert patched.count("one `analyze_images` call") == 3
     assert "Do not enumerate directories" in patched
-    assert patched.count("ROOM TWIN RECOVERY: fast continuation of saved room") == 1
-    assert "read all contact sheets or stitches" in patched
-    assert "author_resume_summary.md" in patched
-    assert "Do not search parent directories" in patched
+    assert patched.count("ROOM TWIN RECOVERY: open authoring from validated seed") == 1
+    assert "Do not start a new scan survey" in patched
+    assert "author_resume_summary.md" not in patched
+    assert "The `open` profile is a new authoring pass" in patched
     assert "IN FULL" not in patched
+
+
+def test_legacy_open_profile_migrates_away_required_resume_summary(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    author = package / "agent" / "author.py"
+    author.parent.mkdir(parents=True)
+    old = "FIRST Read `Room.md` and `Room.py` IN FULL to learn the helper API"
+    legacy_open = (
+        "engine could pick it up and simulate it without being told anything else.\n\n"
+        "ROOM TWIN RECOVERY: fast continuation of saved room. Read exactly `author_resume_summary.md`; "
+        "stop if it is absent.\n\nTHE ROOM. `Room.py` in your working directory"
+    )
+    author.write_text(old + ".\n" + old + ".\n" + old + ".\n" + legacy_open, encoding="utf-8")
+
+    _install_authoring_prompt_efficiency(package)
+    patched = author.read_text(encoding="utf-8")
+
+    assert "ROOM TWIN RECOVERY: fast continuation of saved room" not in patched
+    assert "ROOM TWIN RECOVERY: open authoring from validated seed" in patched
+    assert "author_resume_summary.md" not in patched
 
 
 def test_resume_author_profile_is_compact_and_registered_with_cli(tmp_path):
@@ -87,6 +107,9 @@ def test_resume_author_profile_is_compact_and_registered_with_cli(tmp_path):
     assert "one bounded Read" in patched_author
     assert "If the summary says the saved review is unavailable" in patched_author
     assert "If a path is `BLOCKED:` or `NOT_FOUND:`" in patched_author
+    resume_start = patched_author.index("RESUME_PROMPT =")
+    profiles_start = patched_author.index("PROFILES =", resume_start)
+    assert "author_resume_summary.md" in patched_author[resume_start:profiles_start]
     assert 'choices=["base", "detail", "simulation", "open", "resume"]' in patched_cli
 
 
