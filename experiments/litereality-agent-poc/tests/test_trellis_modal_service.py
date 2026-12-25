@@ -80,6 +80,27 @@ def test_bad_base64_and_glb_fail_without_final_file(tmp_path):
         assert not list((tmp_path / str(len(bad_response))).glob("*.glb"))
 
 
+def test_modal_experiment_budget_persists_unresolved_reservation(monkeypatch, tmp_path):
+    class InterruptedCall(Call):
+        def get(self, timeout=None):
+            raise TimeoutError("result unavailable")
+
+    monkeypatch.setenv("LR_MODAL_BUDGET_LEDGER", str(tmp_path / "modal-budget.sqlite"))
+    monkeypatch.setenv("LR_MODAL_BUDGET_USD", "0.60")
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
+    first = ModalTrellisService(client=FakeFunction(InterruptedCall()))
+    with pytest.raises(TimeoutError):
+        first.reconstruct_many({"Chair0": image}, out_dir=str(tmp_path / "first"))
+
+    transport = FakeFunction()
+    second = ModalTrellisService(client=transport)
+    with pytest.raises(ModalTrellisError, match="budget cannot cover"):
+        second.reconstruct_many({"Chair1": image}, out_dir=str(tmp_path / "second"))
+    assert transport.requests == []
+    assert not (tmp_path / "second" / "Chair1.trellis.json").exists()
+
+
 def test_interrupted_call_recovers_by_id_without_second_paid_submission(tmp_path):
     image = tmp_path / "input.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\nimage")

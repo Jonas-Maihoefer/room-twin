@@ -1,0 +1,17 @@
+{
+  "before": 2,
+  "after": 2,
+  "moved": [],
+  "resized": [],
+  "remaining": [
+    "Table1           outside_room           footprint 0.08 m off the floor plate",
+    "Table1           wall_clash             footprint 0.22 m into Wall7"
+  ],
+  "actions": [
+    "slide",
+    "fidelity_rejected"
+  ],
+  "fidelity_errors": [],
+  "stop_reason": "agent_disabled",
+  "repair_decision": "rejected"
+}

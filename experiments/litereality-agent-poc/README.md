@@ -1,8 +1,14 @@
 # LiteReality-Agent PoC (Issue 18)
 
-> **Current on `main`:** the scan-input converter and university TRELLIS.2 adapter are implemented, including a pinned-upstream installer and standalone image-to-GLB smoke tool. The complete Room Twin pipeline, Deep Agents harness, LiteLLM model factory, university DINO services and end-to-end live reconstruction are not operational as an integrated Room Twin workflow. Offline adapter tests are documented below; the latest PR #31 report did not verify a successful live GLB.
+> The supervised pipeline integrates Deep Agents, LiteLLM, CPU DINO, university and Modal TRELLIS.2, spatial validation and native Blender previews. Office Room reached an accepted seed with six assets. Materials authoring, final acceptance and publication remain open under #30.
 
 See the [active architecture](../../docs/architecture/architecture.md) and [stage/model status](../../docs/architecture/litereality-agent.md).
+
+## Room rendering
+
+[Native Blender setup, Docker selection, isolation and verification](NATIVE_RENDERING.md)
+covers the default GPU camera backend and the 960 × 720 Office Room preview.
+Reapply the upstream installer before using the new launcher.
 
 ## Local CPU GroundingDINO and DINOv2
 
@@ -21,6 +27,23 @@ The integration remains a patch applied by `install_upstream.py`; it does not ad
 checkout or vendor LiteReality-Agent. TRELLIS supports university, Modal, and per-asset university-first
 automatic fallback; it does not add a competing reconstruction pipeline.
 Local DINO does not remove the other remote services required by the complete reconstruction pipeline.
+
+## Layout reconciliation and strict reconstruction fidelity
+
+The upstream layout solver uses the pinned `0.60 m` horizontal, `0.08 m` vertical, `15%` furniture
+and `35%` other-category correction limits, followed by its geometric validation. The installer
+restores these upstream limits; it does not clamp proposed corrections. Room Twin preserves its
+stricter downstream checks (`5 mm`, `0.5%`, `0.25°`, and `5 mm` wall endpoints) for seed, authoring,
+refinement and publish.
+
+The original RoomPlan source remains immutable at `.litereality/spatial_baseline.json`. Once the
+upstream layout checkpoint and Room Twin architectural checks pass, the accepted output is persisted
+separately as `.litereality/reconciled_layout.json`. Strict downstream recipe and evaluated Blender
+checks use that accepted reference. Reports continue measuring cumulative deviations from the
+original source, including deliberate layout corrections. The accepted reference is bound to the
+exact solver outputs, the source fingerprint and the effective layout policy; downstream outputs can
+never replace it. See [the spatial-fidelity guide](spatial_fidelity/README.md) for policy details and
+the safe resume and migration procedure for the office-room experiment.
 
 ### Isolated CPU environment
 

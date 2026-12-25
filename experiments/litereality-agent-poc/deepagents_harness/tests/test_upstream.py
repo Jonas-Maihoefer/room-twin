@@ -34,7 +34,7 @@ def test_real_session_spec_runs_through_harness(tmp_path):
     assert isinstance(out[-1], base.SessionResult) and out[-1].result == "fertig"
 
 
-def test_install_makes_deepagents_selectable(monkeypatch):
+def test_install_makes_deepagents_selectable(monkeypatch, tmp_path):
     original = providers.resolve
     monkeypatch.setattr(base, "PROVIDERS", base.PROVIDERS)
     monkeypatch.setattr(providers, "resolve", original)
@@ -44,6 +44,9 @@ def test_install_makes_deepagents_selectable(monkeypatch):
     monkeypatch.setenv("LR_AGENT_PROVIDER", NAME)
     harness = providers.resolve("author")
     assert isinstance(harness, DeepAgentsHarness)
+    monkeypatch.setenv("LR_SELECTED_AGENT_MODEL", "gwdg/glm-5.3")
+    spec = base.SessionSpec(prompt="test", cwd=tmp_path)
+    assert harness.effective_model(spec) == "gwdg/glm-5.3"
     monkeypatch.setenv("LR_AGENT_PROVIDER", "codex")
     assert providers.resolve("author").name == "codex"
 

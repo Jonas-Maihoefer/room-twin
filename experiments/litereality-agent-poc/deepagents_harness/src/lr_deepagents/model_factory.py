@@ -32,6 +32,16 @@ def _last_successful_tool(session_id: str | None) -> str | None:
         return None
     with _TOOL_PROGRESS_LOCK:
         return _LAST_SUCCESSFUL_TOOL.get(session_id)
+
+
+def _token_limit(role: str) -> int:
+    default = "16384" if role in {"procedural", "layout"} else "8192"
+    configured = int(os.environ.get("LR_GATEWAY_MAX_TOKENS") or default)
+    if role == "layout":
+        # Layout repair needs enough completion budget for high-reasoning spatial review. Keep
+        # the role-specific override available, while matching the established 16k default.
+        return min(configured, int(os.environ.get("LR_LAYOUT_GATEWAY_MAX_TOKENS") or "16384"))
+    return configured
 ROLE_TO_ALIAS = {
     "author": "coding",
     "materials": "coding",
@@ -39,6 +49,7 @@ ROLE_TO_ALIAS = {
     "critic": "coding",
     "refine": "coding",
     "procedural": "coding",
+    "layout": "coding",
 }
 HERE = Path(__file__).resolve()
 GATEWAY_DIR = HERE.parents[3] / "model_gateway"
@@ -73,10 +84,9 @@ def _usage_recorder(role: str):
             input_details = usage.get("input_token_details") or {}
             tool_calls = getattr(message, "tool_calls", None) or []
             invalid_tool_calls = getattr(message, "invalid_tool_calls", None) or []
-            requested_limit = int(os.environ.get(
-                "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192"))
+            requested_limit = _token_limit(role)
             diagnostics = {
-                "gateway_alias": "coding", "effective_model": CODING_MODEL,
+                "gateway_alias": "coding", "effective_model": effective_model(role),
                 "semantic_role": role, "session_id": os.environ.get("LR_SESSION_ID"),
                 "model_turn": self.model_turn, "requested_output_limit": requested_limit,
                 "finish_reason": metadata.get("finish_reason") or metadata.get("stop_reason"),
@@ -100,11 +110,10 @@ def _usage_recorder(role: str):
             except (TypeError, ValueError):
                 retry_after = redact(retry_after)
             diagnostics = {
-                "gateway_alias": "coding", "effective_model": CODING_MODEL,
+                "gateway_alias": "coding", "effective_model": effective_model(role),
                 "semantic_role": role, "session_id": os.environ.get("LR_SESSION_ID"),
                 "model_turn": self.model_turn,
-                "requested_output_limit": int(os.environ.get(
-                    "LR_GATEWAY_MAX_TOKENS", "16384" if role == "procedural" else "8192")),
+                "requested_output_limit": _token_limit(role),
                 "http_status": getattr(response, "status_code", None),
                 "retry_after": retry_after,
                 "rate_limit_headers": {k: redact(v, 120) for k, v in headers.items()
@@ -113,9 +122,9 @@ def _usage_recorder(role: str):
             self._write(start, tick, "error", redact(error), {}, {}, diagnostics)
 
         def _write(self, start, tick, status, error, usage, metadata, diagnostics=None):
-            model = metadata.get("model_name") or metadata.get("model") or CODING_MODEL
+            model = metadata.get("model_name") or metadata.get("model") or effective_model(role)
             if str(model).lower() in {"coding", "author", "materials", "critic", "refine", "procedural"}:
-                model = CODING_MODEL
+                model = effective_model(role)
             self.log.append(RequestRecord(
                 schema=SCHEMA, run_id=os.environ.get("LR_RUN_ID", "unknown"),
                 session_id=os.environ.get("LR_SESSION_ID"), stage=os.environ.get("LR_STAGE", "agent"),
@@ -166,7 +175,7 @@ def effective_model(role: str) -> str:
         raise ValueError("a LiteReality role is required for explicit gateway routing")
     if role.lower() not in ROLE_TO_ALIAS:
         raise ValueError(f"unsupported Deep Agents role {role!r}; refusing implicit model selection")
-    return CODING_MODEL
+    return os.environ.get("LR_SELECTED_AGENT_MODEL", "").strip() or CODING_MODEL
 
 
 def make_model(spec, *, role: str | None = None):
@@ -183,24 +192,33 @@ def make_model(spec, *, role: str | None = None):
     # Full procedural Blender recipes can exceed the standard coding response ceiling. The
     # first pinned-upstream run reached exactly 8,192 completion tokens and produced no build
     # recipe; raise only this role. An explicit operator setting still overrides the defaults.
-    default_token_limit = 16384 if selected_role == "procedural" else 8192
-    token_limit = int(os.environ.get("LR_GATEWAY_MAX_TOKENS", str(default_token_limit)))
-    # Live issue-44 runs showed the provider default spending most of long procedural turns on
-    # hidden reasoning before the first recipe. The tested `low` setting retained tool use and
-    # produced the first Blender script/GLB quickly; keep higher settings operator-selectable.
-    reasoning_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
-    if not reasoning_effort and selected_role == "procedural":
-        reasoning_effort = "low"
+    token_limit = _token_limit(selected_role)
+    # Complex code, asset generation and spatial repair keep the established high-reasoning
+    # policy unless an operator explicitly selects another supported effort.
+    model_id = effective_model(selected_role)
+    supports_deepseek_reasoning = model_id.startswith("gwdg/deepseek-")
+    if not supports_deepseek_reasoning:
+        reasoning_effort = ""
+    else:
+        global_effort = os.environ.get("LR_DEEPSEEK_REASONING_EFFORT", "").strip().lower() or "high"
+        if selected_role == "layout":
+            reasoning_effort = (
+                os.environ.get("LR_LAYOUT_DEEPSEEK_REASONING_EFFORT", "").strip().lower()
+                or global_effort
+            )
+        else:
+            reasoning_effort = global_effort
     if reasoning_effort and reasoning_effort not in {"none", "low", "high", "max"}:
         raise ValueError("LR_DEEPSEEK_REASONING_EFFORT must be one of: none, low, high, max")
     return ChatOpenAI(
-        model="coding",
+        # LiteLLM exposes the probed provider IDs directly; pass the locked choice unchanged.
+        model=model_id,
         base_url=f"{base}/v1",
         api_key=key,
         timeout=timeout,
-        # LiteLLM retries are disabled; the OpenAI-compatible client owns the only bounded
-        # retry layer for DeepSeek coding calls and honors provider Retry-After headers.
-        max_retries=2,
+        # The central TUDA bridge owns the only retry layer. SDK retries could replay a
+        # shared-quota rejection or an ambiguous streamed tool call.
+        max_retries=0,
         max_tokens=token_limit,
         # DeepSeek V4 supports reasoning_effort. Procedural uses tested low effort by default;
         # operators can choose none, high, or max when a task needs a different tradeoff.

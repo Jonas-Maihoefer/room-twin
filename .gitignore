@@ -28,6 +28,7 @@ credentials.json
 
 # Private captures and generated model output
 scan-captures/
+/outputs/
 
 ios/
 android/
@@ -42,5 +43,8 @@ build/
 
 processed-scans/
 frames/
+
+# LiteReality-Agent Issue #30 generated room runs (potentially large model assets)
+experiments/litereality-agent-poc/runs/
 
 

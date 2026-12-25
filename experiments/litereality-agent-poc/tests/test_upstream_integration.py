@@ -24,8 +24,337 @@ from install_upstream import (
     _install_procedural_preview_framing,
     _install_procedural_validation_fail_closed,
     _install_procedural_workspace,
+    _install_procedural_artifact_freshness,
+    _install_sim_validation_checkpoints,
+    _install_mesh_wall_evidence,
+    _install_evidence_copy_fallback,
+    _install_authoring_prompt_efficiency,
+    _install_refinement_session_recovery,
+    _install_resume_author_profile,
+    _install_acceptance_repair_efficiency,
+    _install_texture_metadata_cache,
     install,
 )
+
+
+def test_authoring_prompt_uses_bounded_recipe_reads_and_existing_evidence(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    author = package / "agent" / "author.py"
+    author.parent.mkdir(parents=True)
+    old = "FIRST Read `Room.md` and `Room.py` IN FULL to learn the helper API"
+    open_prompt = (
+        "engine could pick it up and simulate it without being told anything else.\n\n"
+        "THE ROOM. `Room.py` in your working directory"
+    )
+    author.write_text(
+        old + ".\n" + old + " (how shell materials are assigned).\n" + old + ".\n" + open_prompt,
+        encoding="utf-8",
+    )
+    _install_authoring_prompt_efficiency(package)
+    patched = author.read_text(encoding="utf-8")
+    _install_authoring_prompt_efficiency(package)
+    assert author.read_text(encoding="utf-8") == patched
+    assert patched.count("ROOM TWIN RECOVERY v5: fast saved-evidence repair") == 3
+    assert patched.count("one `analyze_images` call") == 3
+    assert "Do not enumerate directories" in patched
+    assert patched.count("ROOM TWIN RECOVERY: open authoring from validated seed") == 1
+    assert "Do not start a new scan survey" in patched
+    assert "author_resume_summary.md" not in patched
+    assert "The `open` profile is a new authoring pass" in patched
+    assert "IN FULL" not in patched
+
+
+def test_legacy_open_profile_migrates_away_required_resume_summary(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    author = package / "agent" / "author.py"
+    author.parent.mkdir(parents=True)
+    old = "FIRST Read `Room.md` and `Room.py` IN FULL to learn the helper API"
+    legacy_open = (
+        "engine could pick it up and simulate it without being told anything else.\n\n"
+        "ROOM TWIN RECOVERY: fast continuation of saved room. Read exactly `author_resume_summary.md`; "
+        "stop if it is absent.\n\nTHE ROOM. `Room.py` in your working directory"
+    )
+    author.write_text(old + ".\n" + old + ".\n" + old + ".\n" + legacy_open, encoding="utf-8")
+
+    _install_authoring_prompt_efficiency(package)
+    patched = author.read_text(encoding="utf-8")
+
+    assert "ROOM TWIN RECOVERY: fast continuation of saved room" not in patched
+    assert "ROOM TWIN RECOVERY: open authoring from validated seed" in patched
+    assert "author_resume_summary.md" not in patched
+
+
+def test_resume_author_profile_is_compact_and_registered_with_cli(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    author = package / "agent" / "author.py"
+    cli = package / "cli.py"
+    author.parent.mkdir(parents=True)
+    author.write_text(
+        'PROFILES = {"base": PROMPT, "detail": DETAIL_PROMPT, "simulation": SIMULATION_PROMPT, "open": OPEN_PROMPT}\n',
+        encoding="utf-8",
+    )
+    cli.write_text('--author-profile", choices=["base", "detail", "simulation", "open"],', encoding="utf-8")
+
+    _install_resume_author_profile(package)
+    patched_author = author.read_text(encoding="utf-8")
+    patched_cli = cli.read_text(encoding="utf-8")
+    _install_resume_author_profile(package)
+
+    assert author.read_text(encoding="utf-8") == patched_author
+    assert patched_author.count("ROOM TWIN RECOVERY: compact saved-scene profile") == 1
+    assert '"resume": RESUME_PROMPT' in patched_author
+    assert "Do not list or" in patched_author
+    assert "Choose one high-impact listed finding." in patched_author
+    assert "one bounded Read" in patched_author
+    assert "If the summary says the saved review is unavailable" in patched_author
+    assert "If a path is `BLOCKED:` or `NOT_FOUND:`" in patched_author
+    resume_start = patched_author.index("RESUME_PROMPT =")
+    profiles_start = patched_author.index("PROFILES =", resume_start)
+    assert "author_resume_summary.md" in patched_author[resume_start:profiles_start]
+    assert 'choices=["base", "detail", "simulation", "open", "resume"]' in patched_cli
+
+
+def test_refinement_recovery_installer_exposes_resume_targets_and_session_reason(tmp_path, monkeypatch):
+    package = tmp_path / "src" / "litereality_agent"
+    refine = package / "pipeline" / "realism_authoring" / "author" / "refine_objects.py"
+    cli = package / "cli.py"
+    refine.parent.mkdir(parents=True)
+    refine.write_text(
+        '''import os
+def build_server(obj_dir, targets, blender, tag, counter):
+    @sdk_tool("render_object", "Build the current object.py and return a montage: the REAL capture "
+                              "photo(s) next to 4 turntable views of your build. Read it to compare.", {})
+    async def render_object(args):
+        res = await asyncio.to_thread(_render_object_sync, obj_dir, targets, blender, tag, counter)
+        return {"content": [{"type": "text", "text": json.dumps(res)}], "is_error": "error" in res}
+
+async def refine_one():
+    spec = SessionSpec(
+        step_budget=40, timeout_seconds=600,
+    )
+    for attempt in range(1, 2):
+        terminal_ok = False
+        try:
+            async with _SEM:
+                async for m in harness.run(spec):
+                    for block in getattr(m, "content", []) or []:
+                        if type(block).__name__ == "ToolUseBlock":
+                            calls += 1
+                            nm = (getattr(block, "name", "?") or "?").split("__")[-1]
+                            counts[nm] = counts.get(nm, 0) + 1
+                            # Objects refine concurrently, so the line leads with WHICH object.
+                            hint = hint_for(nm, getattr(block, "input", {}) or {}, 34)
+                            print(f"  [{name}] {nm:<14} {hint}".rstrip(), flush=True)
+                    if isinstance(m, providers.SessionResult):
+                        terminal_ok = not m.is_error and not m.stopped
+                        summary = m.result or ""
+                        cost = m.total_cost_usd
+            if not terminal_ok:
+                raise RuntimeError("refinement session incomplete: " + summary[:200])
+        except Exception as exc:
+            last_err = exc
+''',
+        encoding="utf-8",
+    )
+    cli.write_text(
+        "import os\n"
+        "def _author_options(args):\n"
+        "    opts = {}\n"
+        "    return opts\n\n\n"
+        "def _reconstruct_options(args) -> dict:\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+
+    _install_refinement_session_recovery(package)
+    patched_refine = refine.read_text(encoding="utf-8")
+    patched_cli = cli.read_text(encoding="utf-8")
+    _install_refinement_session_recovery(package)
+
+    assert refine.read_text(encoding="utf-8") == patched_refine
+    assert cli.read_text(encoding="utf-8") == patched_cli
+    compile(patched_refine, str(refine), "exec")
+    assert 'LR_REFINE_SESSION_TIMEOUT_SECONDS", "1200"' in patched_refine
+    assert 'print(f"  [{tag}] render_object failed:' in patched_refine
+    assert 'getattr(m, "stopped", "")' in patched_refine
+    assert 'startswith("<think>")' in patched_refine
+    assert "missing terminal result" in patched_refine
+    assert 'LR_REFINE_OBJECTS", "").strip()' in patched_cli
+
+    namespace = {}
+    exec(compile(patched_cli, str(cli), "exec"), namespace)
+    monkeypatch.setenv("LR_REFINE_OBJECTS", "Wall1_Door_0,Wall5_Window_0")
+    assert namespace["_author_options"](SimpleNamespace())["objects"] == "Wall1_Door_0,Wall5_Window_0"
+
+
+def test_acceptance_repair_prompt_acts_on_saved_findings_within_budget(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    acceptance = package / "pipeline" / "realism_authoring" / "acceptance.py"
+    acceptance.parent.mkdir(parents=True)
+    acceptance.write_text(
+        '''prompt=f"""Repair this room's remaining support and visual defects.
+Read {report} and its referenced validation/review evidence. Read Room.md and capture evidence
+under {scan}. Edit only this room directory. Fix support FIRST: floor contacts, appropriate
+table/shelf surfaces, wall attachments, every member of merged groups and chair stacks.
+Use actual geometry, not bounding-box top heights. For articulated furniture declare
+support_part on each supported group so it follows the correct moving link.
+Preserve manifest identities, represents_prims, source neural meshes and articulated joints.
+Do not delete difficult objects, add invisible supports, change checks or edit reports.
+Inspect renders against photographs. Save valid Room.py frequently. Do not launch another
+model. The supervisor will rebuild and independently check your result. Budget: {steps} tool
+calls / {seconds} seconds. Return a concise summary of fixes and unresolved problems.""",
+''',
+        encoding="utf-8",
+    )
+    _install_acceptance_repair_efficiency(package)
+    patched = acceptance.read_text(encoding="utf-8")
+    _install_acceptance_repair_efficiency(package)
+    compile(patched, str(acceptance), "exec")
+    assert acceptance.read_text(encoding="utf-8") == patched
+    assert patched.count("ROOM TWIN RECOVERY: focused acceptance repair") == 1
+    assert "save Room.py immediately after each coherent fix" in patched
+    assert "Do not render or analyze the same unchanged recipe twice." in " ".join(patched.split())
+    assert "The saved support check is authoritative" in patched
+
+
+def test_mesh_wall_evidence_fallback_parses_wall_meshes_and_ignores_openings(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    parser = package / "agent" / "tools" / "shared" / "stitch_wall_image" / "stitch_wall.py"
+    parser.parent.mkdir(parents=True)
+    parser.write_text(
+        "import re, zipfile\nfrom pathlib import Path\nfrom dataclasses import dataclass\nimport numpy as np\n"
+        "@dataclass\nclass WallPlane:\n    name: str\n    center: np.ndarray\n    u_axis: np.ndarray\n    v_axis: np.ndarray\n    normal: np.ndarray\n    width_m: float\n    height_m: float\n"
+        "def _parse_numbers(text): return [float(v) for v in re.findall(r'[-+]?\\d*\\.?\\d+', text)]\n"
+        "def _parse_matrix4d(text): return np.eye(4)\n"
+        "def load_wall_planes(usdz_path):\n"
+        "    planes=[]\n    with zipfile.ZipFile(usdz_path) as archive:\n"
+        "        for name in archive.namelist():\n"
+        "            if not re.search(r'assets/Parametric/Walls/(Wall\\d+)/(Wall\\d+)\\.usda$', name): continue\n"
+        "    # Existing parser leaves planes empty for mesh-only exports.\n"
+        "    planes.sort(key=lambda p: p.name)\n    return planes\n",
+        encoding="utf-8",
+    )
+    _install_mesh_wall_evidence(package)
+    patched = parser.read_text(encoding="utf-8")
+    _install_mesh_wall_evidence(package)
+    assert parser.read_text(encoding="utf-8") == patched
+
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("mesh_wall_test_parser", parser)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    wall_points = "[(0, 0, 0), (3, 0, 0), (3, 2.4, 0), (0, 2.4, 0), (0, 0, -0.1), (3, 0, -0.1), (3, 2.4, -0.1), (0, 2.4, -0.1)]"
+    scan = tmp_path / "mesh-only.usdz"
+    import zipfile
+    with zipfile.ZipFile(scan, "w") as archive:
+        archive.writestr("assets/Mesh/Walls/Wall0/Wall0.usda", f"point3f[] points = {wall_points}")
+        archive.writestr("assets/Mesh/Walls/Wall0/Window0.usda", f"point3f[] points = {wall_points}")
+    planes = module.load_wall_planes(scan)
+    assert [plane.name for plane in planes] == ["Wall0"]
+    assert planes[0].width_m == pytest.approx(3.0)
+    assert planes[0].height_m == pytest.approx(2.4)
+
+
+def test_evidence_pack_copies_directories_when_windows_denies_symlinks(tmp_path, monkeypatch):
+    package = tmp_path / "src" / "litereality_agent"
+    source = package / "agent" / "evidence_pack.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "import os, shutil\nfrom pathlib import Path\n"
+        "def _link(link: Path, target: Path) -> None:\n"
+        "    if link.is_symlink() or link.exists():\n"
+        "        if link.is_symlink() or link.is_file():\n            link.unlink()\n"
+        "        else:\n            shutil.rmtree(link)\n"
+        "    os.symlink(os.path.realpath(target), link)\n"
+        "def has_capture(path): raise AssertionError('cached capture must not be enumerated')\n"
+        "def build(authoring_root, scan_dir, surface_ref, *, sheets=True, force=False, scene_dir=None):\n"
+        "    from litereality_agent import evidence_kit\n"
+        "    pack=Path(authoring_root)/'evidence'\n"
+        '    if pack.is_dir() and not force and (pack / "README.md").is_file() and has_capture(pack / "scan"):\n'
+        "        return pack\n"
+        "    raise AssertionError('complete evidence pack must be reused')\n",
+        encoding="utf-8",
+    )
+    _install_evidence_copy_fallback(package)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("evidence_pack_test", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    denied = OSError("symlink privilege unavailable")
+    denied.winerror = 1314
+
+    def deny_symlink(*args, **kwargs):
+        raise denied
+
+    monkeypatch.setattr(module.os, "symlink", deny_symlink)
+    target = tmp_path / "scan"
+    target.mkdir()
+    (target / "frame_00001.json").write_text("{}", encoding="utf-8")
+    link = tmp_path / "evidence" / "scan"
+    link.parent.mkdir()
+    module._link(link, target)
+    assert (link / "frame_00001.json").read_text(encoding="utf-8") == "{}"
+    assert not link.is_symlink()
+
+    removal_attempted = False
+
+    def deny_remove(*args, **kwargs):
+        nonlocal removal_attempted
+        removal_attempted = True
+        raise PermissionError("scan copy is currently open")
+
+    monkeypatch.setattr(module.shutil, "rmtree", deny_remove)
+    module._link(link, target)
+    assert (link / "frame_00001.json").read_text(encoding="utf-8") == "{}"
+    assert removal_attempted is False
+    (link.parent / "README.md").write_text("complete", encoding="utf-8")
+    fake_package = types.ModuleType("litereality_agent")
+    fake_package.evidence_kit = types.SimpleNamespace(__file__=str(tmp_path / "evidence_kit.py"))
+    monkeypatch.setitem(sys.modules, "litereality_agent", fake_package)
+    assert module.build(tmp_path, target, None) == link.parent
+
+
+def test_polyhaven_metadata_cache_survives_module_restart_without_network(tmp_path, monkeypatch):
+    package = tmp_path / "src" / "litereality_agent"
+    materializer = package / "room_ops" / "compile" / "fetch_textures.py"
+    materializer.parent.mkdir(parents=True)
+    materializer.write_text(
+        "import hashlib, requests\nfrom pathlib import Path\n"
+        "CACHE=Path('unused')\n_FILES_CACHE={}\nAPI='https://example.invalid/{id}'\n"
+        "def _api_files(asset_id: str) -> dict:\n"
+        "    if asset_id not in _FILES_CACHE:\n"
+        "        r = requests.get(API.format(id=asset_id), timeout=30)\n"
+        "        r.raise_for_status()\n"
+        "        _FILES_CACHE[asset_id] = r.json()\n"
+        "    return _FILES_CACHE[asset_id]\n",
+        encoding="utf-8",
+    )
+    _install_texture_metadata_cache(package)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("texture_cache_test", materializer)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.CACHE = tmp_path / "texcache"
+    expected = {"Diffuse": {"1k": {"jpg": {"url": "https://cdn.invalid/wood.jpg", "md5": "abc"}}}}
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return expected
+
+    monkeypatch.setattr(module.requests, "get", lambda *a, **k: calls.append(a[0]) or Response())
+    assert module._api_files("oak_veneer_01") == expected
+    assert len(calls) == 1
+    module._FILES_CACHE.clear()
+
+    def offline(*args, **kwargs):
+        raise AssertionError("cached metadata must not issue another request")
+
+    monkeypatch.setattr(module.requests, "get", offline)
+    assert module._api_files("oak_veneer_01") == expected
 
 
 def test_procedural_workspace_patch_is_idempotent_and_job_scoped(tmp_path):
@@ -87,6 +416,31 @@ def test_procedural_workspace_patch_migrates_broad_legacy_read_roots(tmp_path):
     assert "read_roots=(job.image, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME)" in patched
 
 
+def test_procedural_workspace_patch_accepts_read_only_source_evidence_root(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    installed = (
+        "    spec = providers.SessionSpec(\n"
+        "        prompt=prompt,\n"
+        "        cwd=job.glb.parent,\n"
+        "        read_roots=tuple([job.image, job.glb.parent, AGENT_PKG / '.claude' / 'skills' / SKILL_NAME]\n"
+        "                         + ([Path(source_evidence).resolve()]\n"
+        "                            if source_evidence and Path(source_evidence).is_dir() else [])),\n"
+        '        capability_tools=("fetch_material",),\n'
+        "        capability_scene=job.glb.parent,\n"
+        "    )\n"
+    )
+    generator.write_text(installed, encoding="utf-8")
+
+    _install_procedural_workspace(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_workspace(package)
+    assert generator.read_text(encoding="utf-8") == patched
+    assert "read_roots=tuple([job.image, job.glb.parent" in patched
+    assert "controlled PBR texture retrieval" in patched
+
+
 def test_preview_framing_patch_is_repeatable_and_keeps_tall_objects_in_frame(tmp_path):
     package = tmp_path / "src" / "litereality_agent"
     renderer = (package / "models" / "object_generation" / "articulated-glb-agent" / ".claude"
@@ -101,6 +455,59 @@ def test_preview_framing_patch_is_repeatable_and_keeps_tall_objects_in_frame(tmp
     assert renderer.read_text(encoding="utf-8") == patched
     assert "radius * 4.2" in patched
     assert "camera framing fits object height" in patched
+
+
+def test_sim_validation_checkpoint_reuses_only_unchanged_passing_artifacts(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    sim_package = package / "models" / "object_generation" / "sim"
+    sim_package.mkdir(parents=True)
+    pipeline = sim_package / "pipeline.py"
+    pipeline.write_text(
+        "from pathlib import Path\nimport json\n"
+        "def compile_object(glb, run_checks=True):\n    return {'object': glb.stem, 'status': 'compiled'}\n"
+        "def compile_directory(recon_dir: Path, *, run_checks: bool = True) -> dict:\n"
+        "    recon_dir = Path(recon_dir)\n"
+        "    glbs = sorted(recon_dir.glob('*/*.glb')) + sorted(recon_dir.glob('*.glb'))\n"
+        "    rows = [compile_object(glb, run_checks=run_checks) for glb in glbs]\n"
+        "    return {'rows': rows, 'passed': sum(row.get('check') == 'pass' for row in rows)}\n",
+        encoding="utf-8",
+    )
+    for name in ("checks.py", "properties.py", "urdf.py"):
+        (sim_package / name).write_text("# stable validator\n", encoding="utf-8")
+
+    _install_sim_validation_checkpoints(package)
+    patched = pipeline.read_text(encoding="utf-8")
+    _install_sim_validation_checkpoints(package)
+    assert pipeline.read_text(encoding="utf-8") == patched
+    assert "_reuse_sim_checkpoint(glb) if run_checks else None" in patched
+
+    glb = tmp_path / "reconstruct" / "Chair0.glb"
+    glb.parent.mkdir()
+    glb.write_bytes(b"valid glb fixture")
+    out = glb.parent / "sim"
+    out.mkdir()
+    for name in ("Chair0.physics.json", "Chair0.urdf", "Chair0_drop.xml",
+                 "Chair0_release.xml", "Chair0_tilt.xml"):
+        (out / name).write_text("valid artifact", encoding="utf-8")
+    (out / "Chair0.sim_check.json").write_text(
+        json.dumps({"object": "Chair0", "pass": True, "findings": []}), encoding="utf-8"
+    )
+
+    namespace = {"__file__": str(pipeline), "Path": Path, "json": json}
+    exec(compile(patched, str(pipeline), "exec"), namespace)
+    result = namespace["compile_directory"](glb.parent)
+    assert result["rows"] == [{"object": "Chair0", "status": "ok", "check": "pass", "cached": True}]
+    checkpoint = out / "Chair0.validation_checkpoint.json"
+    assert json.loads(checkpoint.read_text(encoding="utf-8"))["schema"] == 1
+
+    restarted = {"__file__": str(pipeline), "Path": Path, "json": json}
+    exec(compile(patched, str(pipeline), "exec"), restarted)
+    result = restarted["compile_directory"](glb.parent)
+    assert result["rows"][0]["cached"] is True
+
+    glb.write_bytes(b"changed glb fixture")
+    result = restarted["compile_directory"](glb.parent)
+    assert result["rows"] == [{"object": "Chair0", "status": "compiled"}]
 
 
 def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
@@ -150,6 +557,7 @@ def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
     assert '"pass": False' in patched
     assert 'report.get("pass", False)' in patched
     assert "probe exited" in patched and "completeness check exited" in patched
+    assert "preserve structured completeness rejection" in patched
     assert "reference image or rendered previews unavailable" in patched
     assert 'if comp.get("pass", False):' in patched
     assert 'job.physics = physics' in patched
@@ -159,6 +567,57 @@ def test_procedural_validation_patch_is_repeatable_and_fails_closed(tmp_path):
     assert "completeness fails closed" in checker_text
     assert 'setdefault("pass", False)' in checker_text
     assert '"pass": False' in checker_text
+    assert 'if not Path(gateway_dir).is_dir()' in checker_text
+    assert '"deferred": True' in checker_text
+    assert "mandatory host-side final gate" in checker_text
+
+
+def test_procedural_artifact_freshness_patch_is_idempotent_and_rejects_stale_pairs(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    generator = package / "models" / "object_generation" / "generate.py"
+    generator.parent.mkdir(parents=True)
+    generator.write_text(
+        'def verify_reasons(job: Job) -> list[str]:\n'
+        '    d = job.glb.parent\n'
+        '    previews = d / "previews"\n'
+        '    n_prev = len(list(previews.glob("*.png"))) if previews.is_dir() else 0\n'
+        '    missing = []\n'
+        '    if not job.glb.is_file():\n'
+        '        missing.append("no glb")\n'
+        '    if n_prev < 2:\n'
+        '        missing.append(f"{n_prev} preview(s), need 2")\n'
+        '    return missing\n'
+        'def verify(job: Job) -> bool:\n'
+        '    d = job.glb.parent\n'
+        '    previews = d / "previews"\n'
+        '    n_prev = len(list(previews.glob("*.png"))) if previews.is_dir() else 0\n'
+        '    files_ok = (\n'
+        '        job.glb.is_file()\n'
+        '        and n_prev >= 2\n'
+        '        and (d / "object.py").is_file()\n'
+        '        and (d / "object.md").is_file()\n'
+        '    )\n'
+        '    return files_ok\n'
+        'async def process(job):\n'
+        '    async with sem:\n'
+        '        if args.skip_existing and job.glb.parent.exists():\n'
+        '            saved = resume_note(job)\n'
+        '            if saved:\n'
+        '                # room-twin: procedural interrupted-work recovery\n'
+        '                feedback = saved\n'
+        '            feedback = resume_note(job) + probe_feedback(job.probe)\n',
+        encoding="utf-8",
+    )
+
+    _install_procedural_artifact_freshness(package)
+    patched = generator.read_text(encoding="utf-8")
+    _install_procedural_artifact_freshness(package)
+
+    assert generator.read_text(encoding="utf-8") == patched
+    compile(patched, str(generator), "exec")
+    assert "_artifact_staleness_reasons(job)" in patched
+    assert "STALE BUILD OR RENDER ARTIFACTS" in patched
+    assert "Rebuild the GLB from the current object.py recipe" in patched
 
 
 class _Settings:
@@ -169,6 +628,9 @@ class _Settings:
         self.dino_embed_model = values.get("dino_embed_model", os.environ.get("LR_DINO_EMBED_MODEL", "facebook/dinov2-small"))
         self.repo_root = Path.cwd()
         self.final_root = None
+        self.image_model = values.get(
+            "image_model", "black-forest-labs/flux-3-image-klein"
+        )
 
     def modal_configured(self):
         return bool(getattr(self, "modal_token_id", None) and getattr(self, "modal_token_secret", None))
@@ -202,15 +664,35 @@ class _ApiResponse:
         pass
 
 
+@pytest.fixture(autouse=True)
+def isolate_model_selection(monkeypatch):
+    # Model selection has its own transport-injected tests. Stage tests must not probe
+    # the developer's gateway or consume a live TUDA quota.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "model_gateway"))
+    from resilience import MODELS
+    import resilience
+
+    def select_offline(state, _state_path):
+        return state.setdefault("selected_agent_model", MODELS[0])
+
+    monkeypatch.setattr(resilience, "select_for_pipeline_run", select_offline)
+
+
 @pytest.fixture(scope="module")
 def upstream():
     checkout_value = os.environ.get("LITEREALITY_UPSTREAM_CHECKOUT")
     if not checkout_value:
         pytest.fail("LITEREALITY_UPSTREAM_CHECKOUT is required; pinned integration tests must run.")
     checkout = Path(checkout_value).resolve()
-    head = __import__("subprocess").run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    ).stdout.strip()
+    # Match the installer: an incomplete Desktop-injected GIT_CONFIG_COUNT can make
+    # this read-only revision check fail before pinned integration coverage starts.
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+    revision = __import__("subprocess").run(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True, env=git_env
+    )
+    if revision.returncode:
+        pytest.fail(f"Could not verify pinned upstream revision: {revision.stderr.strip()}")
+    head = revision.stdout.strip()
     if head != PIN:
         pytest.fail(f"Expected pinned upstream {PIN}, found {head}.")
     install(checkout)
@@ -296,6 +778,68 @@ def upstream():
 def _valid_glb() -> bytes:
     chunk = b"{}  "
     return struct.pack("<4sII", b"glTF", 2, 20 + len(chunk)) + struct.pack("<II", len(chunk), 0x4E4F534A) + chunk
+
+
+def _write_spatial_test_shell(context):
+    """Write a minimal candidate matching the immutable synthetic RoomPlan source."""
+    from unittest.mock import patch
+
+    paths = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
+    with patch.dict(os.environ, context.environment, clear=True):
+        candidate_scan = Path(context.scene_dir).name
+        paths.set_scan(candidate_scan)
+        candidate = paths.scene_data_dir(candidate_scan) / "layout_shell.json"
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    candidate.write_text(json.dumps({
+        "objects": {"Table1": {"center": [0, 0, 0], "size": [1, 1, 1], "yaw": 0, "category": "table"}},
+        "walls": {}, "openings": {}, "floor_z": 0, "ceiling_z": 2.5,
+        "floor": {"verts": [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]]},
+    }), encoding="utf-8")
+    return candidate
+
+
+def _install_spatial_test_evidence(context, monkeypatch, upstream, *, stages=("ingest",)):
+    """Provide valid source, identity, geometry and stage attestations for runner tests."""
+    import pickle
+
+    root = Path(__file__).resolve().parents[1]
+    source = context.capture_dir / "synthetic-roomplan-source"
+    source.mkdir(parents=True, exist_ok=True)
+    uid = "F9D740F5-2A86-4F5A-9FEB-85763749ECAF"  # stable Table1 mapping in the fixture
+    room = {
+        "objects": [{"identifier": uid, "category": {"table": {}}, "dimensions": [1, 1, 1],
+                     "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}],
+        "walls": [], "doors": [], "windows": [], "openings": [],
+        "floors": [{"identifier": "synthetic-floor", "category": {"floor": {}},
+                    "dimensions": [2, 0.1, 2],
+                    "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}],
+        "ceiling_elevation": 2.5,
+        "floor_polygon": [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+    }
+    (source / "room.json").write_text(json.dumps(room), encoding="utf-8")
+    monkeypatch.setenv("LR_SPATIAL_FIDELITY_ROOT", str(root))
+    monkeypatch.setenv("LR_SPATIAL_SOURCE_DIR", str(source))
+    monkeypatch.delenv("LR_SPATIAL_EVIDENCE_DIR", raising=False)
+    _write_spatial_test_shell(context)
+    from spatial_fidelity import pipeline as spatial_pipeline
+    scene_data = spatial_pipeline._layout_scene_data(Path(context.scene_dir))
+    for name in ("objects.extracted.pkl", "objects.pre_layout.pkl", "objects.pkl"):
+        path = scene_data / name
+        if not path.exists():
+            path.write_bytes(pickle.dumps([]))
+    for name in ("layout_baseline.json", "layout_validation.json"):
+        path = scene_data / name
+        if not path.exists():
+            path.write_text("{}\n", encoding="utf-8")
+    (scene_data / "layout_report.json").write_text(json.dumps({"agent_calls": 0}), encoding="utf-8")
+    monkeypatch.setattr(spatial_pipeline, "_upstream_layout_checkpoint_current", lambda _path: True)
+    monkeypatch.setattr(spatial_pipeline, "_inspect_upstream_layout", lambda _path: {"passed": True})
+    from spatial_fidelity.pipeline import validate_checkpoint, checkpoint_current
+    ordered_stages = ("ingest", *tuple(stage for stage in stages if stage != "ingest"))
+    for stage in ordered_stages:
+        record = validate_checkpoint(context, stage)
+        assert record["passed"], record
+        assert checkpoint_current(context, stage)
 
 
 def _mock_api(monkeypatch, remote_module, *, failed=False):
@@ -443,11 +987,12 @@ def test_real_pipeline_runner_invalidates_fast_mode_and_preserves_downstream_inv
     from litereality_agent.pipeline.runner import PipelineRunner
     from litereality_agent.pipeline.stage import Stage
 
-    scene = tmp_path / "scene"
+    scene = tmp_path / "scan-a"
     context = RunContext(
         scan="scan-a", capture_dir=tmp_path, scene_dir=scene, output_root=tmp_path,
         repo_root=tmp_path, settings=_Settings(),
     )
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("reconstruct",))
     helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
     from unittest.mock import patch
 
@@ -492,7 +1037,7 @@ def test_real_pipeline_runner_invalidates_fast_mode_and_preserves_downstream_inv
     author = Stage("author", lambda _context, _options: StageResult("author", StageStatus.COMPLETED))
     result = PipelineRunner((reconstruct, author)).run_stage(context, "reconstruct")
     saved = json.loads(context.state_path.read_text(encoding="utf-8"))
-    assert result.status == StageStatus.COMPLETED
+    assert result.status == StageStatus.COMPLETED, result.error
     assert ran == [True]
     assert "author" not in saved["stages"]
     assert saved["stages"]["reconstruct"]["input_options"]["trellis_mode"] == "normal"
@@ -504,6 +1049,8 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
 
     output_root = tmp_path / "custom-output"
@@ -515,6 +1062,7 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
         repo_root=upstream.checkout,
         settings=_Settings(),
     )
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("reconstruct",))
     helper = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
     from unittest.mock import patch
 
@@ -557,9 +1105,28 @@ def test_real_completion_uses_run_context_and_pinned_path_helpers_in_fresh_conte
     runner = PipelineRunner((reconstruct_stage,))
     first = runner.run_stage(context, "reconstruct")
     second = runner.run_stage(context, "reconstruct")
-    assert first.status == StageStatus.COMPLETED
+    assert first.status == StageStatus.COMPLETED, first.error
     assert second.status == StageStatus.REUSED
     assert executions == [True]
+
+
+def test_pipeline_scene_and_nested_scene_data_paths_use_canonical_helpers(tmp_path, upstream):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.scene_init import paths
+    from unittest.mock import patch
+
+    scan = "studio-scan"
+    output_root = tmp_path / "arbitrary-output"
+    context = RunContext.resolve(scan, output_root=output_root)
+    with patch.dict(os.environ, context.environment, clear=True):
+        paths.set_scan(scan)
+        scene_data = paths.scene_data_dir(scan)
+    assert context.scene_dir == output_root / scan
+    assert context.state_path == output_root / scan / ".litereality" / "pipeline.json"
+    assert scene_data == (
+        output_root / scan / "scene_init" / "obj_stage" / "object_init"
+        / "input" / "scene_data" / scan
+    )
 
 
 def test_pipeline_runner_persists_scan_run_and_stage_usage_context(monkeypatch, tmp_path, upstream):
@@ -591,6 +1158,8 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
     monkeypatch.setenv("TRELLIS_API_KEY", "integration-test-key")
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
 
     output_root = tmp_path / "output"
@@ -627,6 +1196,8 @@ def test_real_completion_rejects_missing_or_corrupt_references_and_assets(
 
 
 def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp_path, upstream):
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
 
     output_root = tmp_path / "output"
@@ -638,11 +1209,20 @@ def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp
     (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
     (procedural / "object.py").write_text("# built", encoding="utf-8")
     (procedural / "object.md").write_text("built", encoding="utf-8")
+    previews = procedural / "previews"
+    previews.mkdir()
+    (previews / "front.png").write_bytes(b"front")
+    (previews / "closed.png").write_bytes(b"closed")
+    reference = tmp_path / "reference.png"
+    reference.write_bytes(b"reference")
+    from litereality_agent.models.object_generation.room_twin_checkpoint import publish_checkpoint
+    publish_checkpoint(procedural, reference)
     with __import__("unittest.mock", fromlist=["patch"]).patch.dict(os.environ, context.environment, clear=True):
         helper.set_scan(context.scan)
         routing = helper.work_root() / "routing" / "routing_manifest.json"
         routing.parent.mkdir(parents=True)
-        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Cabinet0", "route": "procedural"}]}}))
+        routing.write_text(json.dumps({"scans": {context.scan: [{"name": "Cabinet0", "route": "procedural",
+                                                                  "reference": str(reference)}]}}))
     # There is no TRELLIS workload; the procedural GLB plus its source sentinels are complete.
     assert upstream.stage.complete(context) is True
 
@@ -650,6 +1230,8 @@ def test_real_completion_accepts_procedural_only_reconstruction(monkeypatch, tmp
 def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkeypatch, tmp_path, upstream):
     monkeypatch.setenv("TRELLIS_MODE", "normal")
     monkeypatch.setattr(upstream.remote, "ENV_CONFIG", {})
+    layout_stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    monkeypatch.setattr(layout_stage, "layout_checkpoint_current", lambda _scene: True)
     from litereality_agent.pipeline.context import RunContext
     from unittest.mock import patch
 
@@ -662,7 +1244,7 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
         routing.parent.mkdir(parents=True)
         routing.write_text(json.dumps({"scans": {context.scan: [
             {"name": "ChairCluster0", "route": "trellis"},
-            {"name": "Cabinet0", "route": "procedural"},
+            {"name": "Cabinet0", "route": "procedural", "reference": str(tmp_path / "procedural-reference.png")},
         ]}}), encoding="utf-8")
         chair_refs = helper.chair_clusters_root() / context.scan / "references"
         chair_refs.mkdir(parents=True)
@@ -680,8 +1262,25 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
     (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
     (procedural / "object.py").write_text("# built", encoding="utf-8")
     (procedural / "object.md").write_text("built", encoding="utf-8")
+    previews = procedural / "previews"
+    previews.mkdir()
+    (previews / "front.png").write_bytes(b"front")
+    (previews / "closed.png").write_bytes(b"closed")
+    procedural_reference = tmp_path / "procedural-reference.png"
+    procedural_reference.write_bytes(b"reference")
+    from litereality_agent.models.object_generation.room_twin_checkpoint import publish_checkpoint
+    publish_checkpoint(procedural, procedural_reference)
     assert upstream.stage.complete(context) is False  # required opening is missing
-    (recon / "Door0.glb").write_bytes(_valid_glb())
+    opening = recon / "Door0"
+    opening.mkdir()
+    (opening / "Door0.glb").write_bytes(_valid_glb())
+    (opening / "object.py").write_text("# built", encoding="utf-8")
+    (opening / "object.md").write_text("built", encoding="utf-8")
+    opening_previews = opening / "previews"
+    opening_previews.mkdir()
+    (opening_previews / "front.png").write_bytes(b"front")
+    (opening_previews / "closed.png").write_bytes(b"closed")
+    publish_checkpoint(opening, opening_refs / "reference_1024.png")
     assert upstream.stage.complete(context) is False  # required TRELLIS asset is still missing
 
     chair_glb = recon / "ChairCluster0.glb"
@@ -693,23 +1292,17 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
     assert upstream.stage.complete(context) is True
 
     (procedural / "Cabinet0.glb").unlink()
-    (procedural / "object.py").unlink()
-    (procedural / "object.md").unlink()
-    procedural.rmdir()
     assert upstream.stage.complete(context) is False  # the required procedural object is missing
-    procedural.mkdir()
     (procedural / "Cabinet0.glb").write_bytes(_valid_glb())
-    (procedural / "object.py").write_text("# built", encoding="utf-8")
-    (procedural / "object.md").write_text("built", encoding="utf-8")
     assert upstream.stage.complete(context) is True
 
     (procedural / "object.md").unlink()
     assert upstream.stage.complete(context) is False  # procedural builder's own completion sentinel
     (procedural / "object.md").write_text("built", encoding="utf-8")
     assert upstream.stage.complete(context) is True
-    (recon / "Door0.glb").unlink()
+    (opening / "Door0.glb").unlink()
     assert upstream.stage.complete(context) is False
-    (recon / "Door0.glb").write_bytes(_valid_glb())
+    (opening / "Door0.glb").write_bytes(_valid_glb())
     assert upstream.stage.complete(context) is True
 
     chair_glb.write_bytes(b"corrupt")
@@ -1376,6 +1969,7 @@ def test_public_cli_runs_pinned_cpu_detection_embedding_and_propagates_worker_fa
         {"mesh_id": "Table0", "bbox": [1.0, 1.0, 0.7], "position": [1, 0, 0]},
     ]), ("wall_holes", []), ("floor", {})):
         (scene_data / f"{name}.pkl").write_bytes(pickle.dumps(value))
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("ingest",))
 
     monkeypatch.setattr(ingest_flow.merge_boxes, "policy_current", lambda _path: True)
     monkeypatch.setattr(ingest_flow.merge_boxes, "merge_for_scan", lambda _scan: {"merged": {}})
@@ -1486,7 +2080,7 @@ for line in sys.stdin:
                               "dino_model": "detector-old", "dino_embed_model": "embedder-old"},
         }, "reconstruct": {"stage": "reconstruct", "status": "completed", "input_options": {}}},
     }
-    context.state_path.parent.mkdir(parents=True)
+    context.state_path.parent.mkdir(parents=True, exist_ok=True)
     context.state_path.write_text(json.dumps(state), encoding="utf-8")
 
     from litereality_agent.pipeline.scene_init import ingest as ingest_stage
@@ -1503,7 +2097,9 @@ for line in sys.stdin:
         detector.set_service(None)
         previous_cwd = Path.cwd()
         try:
-            return ingest_flow.main([str(arg) for arg in args]), "pinned ingest flow executed"
+            result = ingest_flow.main([str(arg) for arg in args])
+            _write_spatial_test_shell(context)
+            return result, "pinned ingest flow executed"
         finally:
             os.chdir(previous_cwd)
 
@@ -1542,6 +2138,7 @@ def test_real_ingest_cache_reuses_valid_identity_but_invalidates_checkpoint_chan
         "scan-cache", tmp_path, tmp_path / "scene", tmp_path, tmp_path,
         _Settings(dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-a"),
     )
+    _install_spatial_test_evidence(context, monkeypatch, upstream, stages=("ingest",))
     stage = Stage(
         "ingest",
         lambda _context, options: (
@@ -1580,6 +2177,7 @@ def test_real_ingest_cache_reuses_valid_identity_but_invalidates_checkpoint_chan
     assert rerun.status == StageStatus.COMPLETED
     assert executions == [{"use_dino": True, "force": True}]
 
+
     changed_settings.dino_cpu_threads = 8
     thread_only = RunContext(
         context.scan, context.capture_dir, context.scene_dir, context.output_root,
@@ -1588,6 +2186,410 @@ def test_real_ingest_cache_reuses_valid_identity_but_invalidates_checkpoint_chan
     second = runner.run_stage(thread_only, "ingest", options={"use_dino": True})
     assert second.status == StageStatus.REUSED
     assert len(executions) == 1
+
+
+def test_failed_prerequisite_without_spatial_evidence_fails_closed(upstream, tmp_path, monkeypatch):
+    from litereality_agent.pipeline.context import RunContext
+    from litereality_agent.pipeline.result import StageResult, StageStatus
+    from litereality_agent.pipeline.runner import PipelineRunner
+    from litereality_agent.pipeline.stage import Stage
+
+    context = RunContext("resume", tmp_path, tmp_path / "scene", tmp_path)
+    monkeypatch.delenv("LR_SPATIAL_FIDELITY_ROOT", raising=False)
+    monkeypatch.delenv("LR_SPATIAL_SOURCE_DIR", raising=False)
+    context.state_path.parent.mkdir(parents=True, exist_ok=True)
+    context.state_path.write_text(json.dumps({
+        "version": 1,
+        "scan": context.scan,
+        "stages": {"author": {
+            "stage": "author", "status": StageStatus.FAILED.value,
+            "error": "an earlier authoring attempt failed after saving its recipe",
+        }},
+    }), encoding="utf-8")
+    author = Stage("author", lambda *_args: StageResult("author", StageStatus.COMPLETED),
+                   is_complete=lambda _context: True)
+    publish = Stage(
+        "publish", lambda *_args: StageResult("publish", StageStatus.COMPLETED),
+        prerequisites=("author",),
+    )
+
+    with pytest.raises(RuntimeError, match="LR_SPATIAL_FIDELITY_ROOT is required"):
+        PipelineRunner((author, publish)).run(
+            context, start="publish", through="publish", strict=True,
+        )
+
+    saved = json.loads(context.state_path.read_text(encoding="utf-8"))
+    assert saved["stages"]["author"]["status"] == StageStatus.FAILED.value
+    assert "publish" not in saved["stages"]
+
+
+def test_visual_renderer_accepts_configured_executable_wrapper(upstream, tmp_path, monkeypatch):
+    renderer = importlib.import_module(
+        "litereality_agent.room_ops.rendering.room_render.render_vs_capture"
+    )
+    wrapper = tmp_path / "docker-blender.cmd"
+    wrapper.write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.setenv("LITEREALITY_BLENDER", str(wrapper))
+
+    assert Path(renderer._blender_bin()) == wrapper
+    acceptance = Path(upstream.checkout) / "src/litereality_agent/pipeline/realism_authoring/acceptance.py"
+    acceptance_lines = [
+        line.strip() for line in acceptance.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(
+        acceptance_lines[index:index + 4]
+        == ['"--frames",', '"6",', '"--res-div",', '"8",']
+        for index in range(len(acceptance_lines) - 3)
+    )
+
+
+def test_author_and_acceptance_render_resolution_is_configured(upstream):
+    worker = Path(upstream.checkout) / "src/litereality_agent/agent/tools/render/source/_blender_frames.py"
+    source = worker.read_text(encoding="utf-8")
+
+    assert "ROOM TWIN RECOVERY: author preview resolution" in source
+    assert 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")' in source
+    assert 'os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"' in source
+    assert "res_div=res_div" in source
+    camera_renderer = Path(upstream.checkout) / "src/litereality_agent/room_ops/rendering/room_render/render_room_cameras.py"
+    camera_source = camera_renderer.read_text(encoding="utf-8")
+    render = camera_source.split("def render_room_from_cameras(", 1)[1]
+    assert render.index("eng = setup_render(") < render.index("render_bridge.render(")
+    assert render.index("render_bridge.render(") < render.index("rotate_png_cw(out_path)")
+    assert "scene.render_from(fi, out_path, res_div=res_div)" in render
+    assert "ROOM TWIN RECOVERY: skip EEVEE ray tracing in author previews" in camera_source
+    assert 'os.environ.get("LR_ACCEPTANCE_RENDER_FAST") == "1"' in camera_source
+    assert "sc.eevee.use_raytracing = not fast_visual_render" in camera_source
+    assert 'sc.eevee.taa_render_samples = 4' in camera_source
+    assert 'sc.eevee.use_shadows = not fast_visual_render' in camera_source
+    acceptance = Path(upstream.checkout) / "src/litereality_agent/pipeline/realism_authoring/acceptance.py"
+    acceptance_source = acceptance.read_text(encoding="utf-8")
+    acceptance_lines = [line.strip() for line in acceptance_source.splitlines()]
+    assert any(
+        acceptance_lines[index:index + 2] == ['"--res-div",', '"8",']
+        for index in range(len(acceptance_lines) - 1)
+    )
+
+
+def test_resume_summary_reads_visual_review_object_ids():
+    script = Path(__file__).resolve().parents[1] / "run_pipeline.ps1"
+    source = script.read_text(encoding="utf-8")
+
+    assert "$_.object_id" in source
+    assert '$scenePath = Join-Path $outputPath $scanName' in source
+    assert 'run $scenePath --from author --through publish' in source
+    assert "$authorProfile = 'open'" in source
+    assert "$authorProfile = 'resume'" in source
+    assert "Chair0" not in source
+
+
+def test_ingest_checkpoint_uses_context_paths_before_any_stage_runs(upstream, tmp_path, monkeypatch):
+    from litereality_agent.pipeline.scene_init import ingest
+    from litereality_agent.pipeline.scene_init.ingest import merge_boxes
+    from litereality_agent.pipeline.scene_init.layout import stage, validation
+
+    root = tmp_path / "object_init"
+    (root / "object_refs" / "scan").mkdir(parents=True)
+    (root / "object_init_summary.json").write_text("{}", encoding="utf-8")
+    scene = root / "input" / "scene_data" / "scan"
+    monkeypatch.setattr(stage, "layout_checkpoint_current", lambda path: path == scene)
+    monkeypatch.setattr(merge_boxes, "policy_current", lambda path: path == scene)
+    monkeypatch.setattr(validation, "inspect_layout", lambda path: {"passed": path == scene})
+    assert ingest.complete(SimpleNamespace(scan="scan", object_root=tmp_path))
+
+
+def test_procedural_prompt_and_glb_probe_preserve_roomplan_height(upstream, tmp_path, monkeypatch):
+    from litereality_agent.models.object_generation import generate
+
+    meta = {"bbox": [1.63, 0.75, 0.99]}
+    dims = generate._dims_str(meta)
+    assert dims == "1.63 (X, width) x 0.99 (Y, depth) x 0.75 (Z, height)"
+    job = generate.Job("scan", "Desk0", "desk", tmp_path / "ref.png", tmp_path / "Desk0.glb", dims,
+                       gltf_dimensions=generate._gltf_dimensions(meta))
+    for extents, passes in (([1.63, 0.99, 0.75], False), ([1.62, 0.76, 0.98], True)):
+        monkeypatch.setattr(generate, "probe_glb", lambda _glb: {"pass": True, "extents": extents, "violations": []})
+        report = generate._probe_job(job)
+        assert report["pass"] is passes
+        if not passes:
+            assert report["violations"][0]["check"] == "height-depth-swap"
+
+
+def test_completeness_rejection_json_survives_exit_code_one(upstream, tmp_path, monkeypatch):
+    from litereality_agent.models.object_generation import generate
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    reference = tmp_path / "reference.png"
+    reference.write_bytes(b"ref")
+    for name in ("preview_front.png", "preview_closed.png"):
+        (previews / name).write_bytes(name.encode())
+    job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "1.2 x 0.7 x 0.75 m")
+    expected = {
+        "pass": False,
+        "missing": ["horizontal crossbar under the tabletop"],
+        "notes": "The reference shows a crossbar connecting the legs.",
+    }
+    monkeypatch.setattr(
+        generate,
+        "subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: SimpleNamespace(
+            returncode=1, stdout=json.dumps(expected), stderr=""
+        )),
+    )
+
+    assert generate.completeness_report(job) == expected
+
+
+def test_procedural_validation_rejects_stale_glb_recipe_and_previews(upstream, tmp_path, monkeypatch):
+    from litereality_agent.models.object_generation import generate
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    glb = root / "asset.glb"
+    recipe = root / "object.py"
+    builder = root / "build_asset.py"
+    metadata = root / "object.md"
+    glb.write_bytes(b"glb")
+    recipe.write_bytes(b"recipe")
+    builder.write_bytes(b"builder")
+    metadata.write_bytes(b"metadata")
+    old_render = (previews / "preview_closed.png", previews / "preview_open.png")
+    for render in old_render:
+        render.write_bytes(b"old render")
+    job = generate.Job("scan", "asset", "table", tmp_path / "ref.png", glb, "fixture")
+    monkeypatch.setattr(generate, "_probe_job", lambda _job: {"pass": True, "violations": []})
+
+    baseline = 1_700_000_000_000_000_000
+    second = 1_000_000_000
+    for path, timestamp in ((recipe, baseline - 30 * second), (builder, baseline - 40 * second),
+                            (glb, baseline),
+                            (old_render[0], baseline - 20 * second),
+                            (old_render[1], baseline - 10 * second)):
+        os.utime(path, ns=(timestamp, timestamp))
+    reasons = generate.verify_reasons(job)
+    assert any("render previews are current with the GLB" in reason for reason in reasons)
+    assert not generate.verify(job)
+
+    for render, timestamp in zip(old_render, (baseline + 10 * second, baseline + 20 * second)):
+        os.utime(render, ns=(timestamp, timestamp))
+    assert generate.verify_reasons(job) == []
+    assert generate.verify(job)
+
+    os.utime(recipe, ns=(baseline + 30 * second, baseline + 30 * second))
+    assert any("GLB is older than object.py" in reason for reason in generate.verify_reasons(job))
+
+    os.utime(recipe, ns=(baseline - 30 * second, baseline - 30 * second))
+    os.utime(builder, ns=(baseline + 40 * second, baseline + 40 * second))
+    builder_reasons = generate.verify_reasons(job)
+    assert any("object.py is older than build_asset.py" in reason for reason in builder_reasons)
+    assert not generate.verify(job)
+
+    import asyncio
+    feedbacks = []
+
+    async def record_repair(_job, _args, feedback):
+        feedbacks.append(feedback)
+
+    monkeypatch.setattr(generate, "run_one", record_repair)
+    asyncio.run(generate.process(
+        job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True, retries=0)
+    ))
+    assert len(feedbacks) == 1
+    assert "STALE BUILD OR RENDER ARTIFACTS" in feedbacks[0]
+    assert "Rebuild the GLB from the current object.py recipe" in feedbacks[0]
+    assert "regenerate object.py from it with make_selfcontained.py" in feedbacks[0]
+
+
+def test_procedural_session_retry_waits_for_explicit_provider_reset(upstream, tmp_path, monkeypatch):
+    import asyncio
+    from litereality_agent.models.object_generation import generate
+    from litereality_agent.models.object_generation import room_twin_checkpoint
+
+    job = generate.Job("scan", "asset", "table", tmp_path / "ref.png", tmp_path / "asset.glb", "fixture")
+    calls = []
+    waits = []
+
+    async def run_one(_job, _args, _feedback):
+        calls.append("run")
+        if len(calls) == 1:
+            _job.error = (
+                "OpenAIException - Rate limit: 10 chat requests per minute. "
+                "Try again in a minute."
+            )
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(generate, "run_one", run_one)
+    monkeypatch.setattr(generate, "verify", lambda _job: True)
+    monkeypatch.setattr(generate, "physics_report", lambda _job: {"pass": True})
+    monkeypatch.setattr(generate, "completeness_report", lambda _job: {"pass": True})
+    monkeypatch.setattr(room_twin_checkpoint, "publish_checkpoint", lambda *_args: None)
+    monkeypatch.setattr(generate.asyncio, "sleep", sleep)
+
+    asyncio.run(generate.process(
+        job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=False, retries=1)
+    ))
+
+    assert calls == ["run", "run"]
+    assert waits == [60.5]
+    assert job.status == "ok"
+
+
+def test_interrupted_procedural_job_is_prompted_to_finish_saved_work(upstream):
+    source = (upstream.checkout / "src/litereality_agent/models/object_generation/generate.py").read_text(
+        encoding="utf-8"
+    )
+    assert source.count("# room-twin: procedural interrupted-work recovery") == 1
+    assert "saved = resume_note(job)" in source
+    assert "Complete the existing work before further cosmetic iterations" in source
+    assert 'if await asyncio.to_thread(verify, job):' in source
+    assert 'physics = await asyncio.to_thread(physics_report, job)' in source
+    assert 'comp = await asyncio.to_thread(completeness_report, job)' in source
+
+
+def test_legacy_procedural_reuse_revalidates_all_gates(upstream, tmp_path, monkeypatch):
+    import asyncio
+    from litereality_agent.models.object_generation import generate
+    from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
+    from litereality_agent.pipeline.scene_init.flow import _asset_is_built
+    from litereality_agent.pipeline.scene_init import paths
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    reference = tmp_path / "reference.png"
+    for path in (root / "asset.glb", root / "object.py", root / "object.md",
+                 previews / "front.png", previews / "closed.png", reference):
+        path.write_bytes(b"fixture")
+    job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "fixture")
+    routing = tmp_path / "routing"
+    routing.mkdir()
+    (routing / "routing_manifest.json").write_text(json.dumps({"scans": {"scan": [
+        {"name": "asset", "route": "procedural", "reference": str(reference)}
+    ]}}), encoding="utf-8")
+    monkeypatch.setattr(paths, "work_root", lambda: tmp_path)
+    monkeypatch.setattr(paths, "current_scan", lambda: "scan")
+    calls = []
+    monkeypatch.setattr(generate, "verify_reasons", lambda _job: [])
+    monkeypatch.setattr(generate, "physics_report", lambda _job: calls.append("physics") or {"pass": True})
+    monkeypatch.setattr(generate, "completeness_report", lambda _job: calls.append("visual") or {"pass": True})
+    assert not _asset_is_built(tmp_path, "asset")
+    asyncio.run(generate.process(job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True)))
+    assert calls == ["physics", "visual"]
+    assert checkpoint_current(root)
+    assert _asset_is_built(tmp_path, "asset")
+    calls.clear()
+    asyncio.run(generate.process(job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True)))
+    assert calls == []
+
+
+def test_saved_visual_failure_is_passed_to_existing_asset_repair(upstream, tmp_path, monkeypatch):
+    import asyncio
+    from litereality_agent.models.object_generation import generate
+
+    root = tmp_path / "asset"
+    previews = root / "previews"
+    previews.mkdir(parents=True)
+    reference = tmp_path / "reference.png"
+    for path in (root / "asset.glb", root / "object.py", root / "object.md",
+                 previews / "front.png", previews / "closed.png", reference):
+        path.write_bytes(path.name.encode())
+    job = generate.Job("scan", "asset", "table", reference, root / "asset.glb", "1.2 x 0.7 x 0.75 m")
+    failures = iter([
+        {"pass": False, "missing": ["horizontal crossbar under the tabletop"],
+         "notes": "The reference shows a prominent crossbar connecting the legs."},
+        {"pass": True, "missing": [], "notes": "complete"},
+    ])
+    seen_feedback = []
+
+    async def record_repair(_job, _args, feedback):
+        seen_feedback.append(feedback)
+
+    monkeypatch.setattr(generate, "verify_reasons", lambda _job: [])
+    monkeypatch.setattr(generate, "physics_report", lambda _job: {"pass": True})
+    monkeypatch.setattr(generate, "completeness_report", lambda _job: next(failures))
+    monkeypatch.setattr(generate, "verify", lambda _job: True)
+    monkeypatch.setattr(generate, "run_one", record_repair)
+
+    asyncio.run(generate.process(
+        job, asyncio.Semaphore(1), SimpleNamespace(skip_existing=True, retries=1)
+    ))
+
+    assert len(seen_feedback) == 1
+    assert "Inspect the existing GLB, object.py recipe, object.md and previews" in seen_feedback[0]
+    assert "horizontal crossbar under the tabletop" in seen_feedback[0]
+    assert "prominent crossbar connecting the legs" in seen_feedback[0]
+    installed = (upstream.checkout / "src/litereality_agent/models/object_generation/generate.py").read_text(
+        encoding="utf-8"
+    )
+    assert "ORIGINAL SCAN EVIDENCE (read-only)" in installed
+    assert "job.completeness and job.completeness.get(\"pass\") is not True" in installed
+
+
+def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):
+    from PIL import Image
+
+    renderer = importlib.import_module(
+        "litereality_agent.room_ops.rendering.room_render.render_vs_capture"
+    )
+    scan, renders, pairs = tmp_path / "scan", tmp_path / "renders", tmp_path / "pairs"
+    scan.mkdir()
+    renders.mkdir()
+    Image.new("RGB", (16, 12), "white").save(scan / "frame_0001.jpg")
+    (scan / "frame_0001.json").write_text(json.dumps({"cameraPoseARFrame": []}), encoding="utf-8")
+    Image.new("RGB", (16, 12), "gray").save(renders / "frame_00001.png")
+
+    result = renderer._make_pairs(scan, renders, pairs)
+
+    assert len(result) == 1
+    assert result[0].name == "pair_00001.png"
+
+
+def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp_path, monkeypatch):
+    from PIL import Image
+
+    context_module = importlib.import_module("litereality_agent.pipeline.context")
+    acceptance = importlib.import_module(
+        "litereality_agent.pipeline.realism_authoring.acceptance"
+    )
+    scan = tmp_path / "scan"
+    scan.mkdir()
+    for number in range(1, 4):
+        Image.new("RGB", (12, 8), "white").save(scan / f"frame_{number:04d}.jpg")
+        (scan / f"frame_{number:04d}.json").write_text("{}", encoding="utf-8")
+    context = context_module.RunContext("scan", scan, tmp_path / "scene", tmp_path)
+    source_pairs = tmp_path / "source-pairs"
+    source_pairs.mkdir()
+    pairs = []
+    for number in range(1, 4):
+        pair = source_pairs / f"pair_{number:05d}.png"
+        Image.new("RGB", (24, 8), "gray").save(pair)
+        pairs.append(pair)
+    fingerprint_value = {"room": "same checked Room.py and GLB"}
+
+    monkeypatch.setenv("LR_RENDER_BACKEND", "docker")
+    for name in ("Room.glb", "room_layout.json", "manifest.json"):
+        (source_pairs / name).touch()
+    docker = acceptance.fingerprint(source_pairs, source_pairs)
+    monkeypatch.setenv("LR_RENDER_BACKEND", "native")
+    assert docker != acceptance.fingerprint(source_pairs, source_pairs)
+    old = tmp_path / "assessment/compare/pairs"
+    old.mkdir(parents=True)
+    (old / "pair_99999.png").write_bytes(b"stale")
+    acceptance._save_review_pair_checkpoint(context, fingerprint_value, pairs)
+    reused = acceptance._reuse_review_pair_checkpoint(
+        context, fingerprint_value, tmp_path / "assessment"
+    )
+
+    assert reused and len(reused) == 3 and all(path.is_file() for path in reused)
+    Image.new("RGB", (12, 8), "black").save(scan / "frame_0001.jpg")
+    invalidated = acceptance._reuse_review_pair_checkpoint(
+        context, fingerprint_value, tmp_path / "assessment-2"
+    )
+    assert invalidated is None
 
 
 def test_real_reference_fingerprint_invalidates_chair_references_for_embedding_change(
@@ -1618,6 +2620,39 @@ def test_real_reference_fingerprint_invalidates_chair_references_for_embedding_c
     assert before["dino_identity"]["embedding_model"] == "embedder-a"
     assert after["dino_identity"]["embedding_model"] == "embedder-b"
     assert before != after
+
+
+def test_real_reference_fingerprint_ignores_volatile_crop_stamp_but_hashes_evidence(
+    monkeypatch, tmp_path, upstream
+):
+    fingerprint = importlib.import_module(
+        "litereality_agent.pipeline.scene_init.ingest.references.fingerprint"
+    )
+    paths = importlib.import_module("litereality_agent.pipeline.scene_init.paths")
+    settings_module = sys.modules["litereality_agent.settings"]
+    parsed = tmp_path / "parsed-stable-refs"
+    parsed.mkdir()
+    evidence = parsed / "Chair0.jpg"
+    evidence.write_bytes(b"crop evidence")
+    stamp = parsed / ".crop_inputs.json"
+    stamp.write_text('{"inputs":{"capture":[["frame.jpg",1,100]]}}', encoding="utf-8")
+    monkeypatch.setattr(paths, "parsed_images_dir", lambda _scan: parsed)
+    monkeypatch.setattr(
+        fingerprint, "_input_fingerprint",
+        lambda *_args: {"scene_data": {"objects": "same"}, "capture": [["frame.jpg", 1, 100]]},
+    )
+    monkeypatch.setattr(
+        settings_module, "load_settings",
+        lambda **_kwargs: _Settings(dino_backend="cpu", dino_model="detector-a", dino_embed_model="embedder-a"),
+    )
+    before = fingerprint.reference_inputs("scan-refs")
+    stamp.write_text('{"inputs":{"capture":[["frame.jpg",1,200]]}}', encoding="utf-8")
+    after_metadata_refresh = fingerprint.reference_inputs("scan-refs")
+    assert before == after_metadata_refresh
+
+    evidence.write_bytes(b"changed crop evidence")
+    after_crop_change = fingerprint.reference_inputs("scan-refs")
+    assert after_crop_change != after_metadata_refresh
 
 
 def test_real_bbox_marker_reuses_same_checkpoint_and_invalidates_changed_checkpoint(
@@ -1684,3 +2719,210 @@ def test_installer_refreshes_relative_config_after_experiment_moves(monkeypatch,
     assert f"/ {relative!r}" in adapter
     assert str(moved_experiment) not in settings
     assert str(moved_experiment) not in adapter
+
+
+def test_scene_reconstruction_worker_limit_can_be_set_for_gateway_capacity(
+    monkeypatch, upstream
+):
+    scene_flow = importlib.import_module("litereality_agent.pipeline.scene_init.flow")
+    default_limit = scene_flow.MAX_PARALLEL_OBJECTS
+    monkeypatch.setenv("LR_MAX_PARALLEL_OBJECTS", "1")
+    try:
+        scene_flow = importlib.reload(scene_flow)
+        assert scene_flow.MAX_PARALLEL_OBJECTS == 1
+        assert scene_flow.branch_concurrency(8) == 1
+        assert scene_flow.branch_concurrency(8, explicit=2) == 2
+    finally:
+        monkeypatch.setenv("LR_MAX_PARALLEL_OBJECTS", str(default_limit))
+        importlib.reload(scene_flow)
+
+
+def test_pinned_upstream_rejects_excessive_repair_and_migrates_install(upstream):
+    converge_path = upstream.checkout / "src/litereality_agent/pipeline/scene_init/layout/converge.py"
+    converge_source = converge_path.read_text(encoding="utf-8")
+    assert "_room_twin_clamp_fidelity" not in converge_source
+    converge = importlib.import_module("litereality_agent.pipeline.scene_init.layout.converge")
+    # Upgrade the actual installed-code shape produced by the previous 5 mm policy.
+    strict_patch = converge_source.replace(
+        "math.dist(obj['center'][:2], old['center'][:2]) > 0.6",
+        "math.dist(obj['center'][:2], old['center'][:2]) > 0.005",
+        1,
+    ).replace("def fidelity_errors(shell, baseline):\n",
+              "# room-twin: seed spatial fidelity limit v2\ndef fidelity_errors(shell, baseline):\n", 1)
+    assert strict_patch != converge_source
+    converge_path.write_text(strict_patch, encoding="utf-8")
+    install(upstream.checkout)
+    restored = converge_path.read_text(encoding="utf-8")
+    assert "old['center'][:2]) > 0.6" in restored
+    assert "old['center'][:2]) > 0.005" not in restored
+    assert "seed spatial fidelity limit" not in restored
+    converge = importlib.reload(converge)
+    # Initial deterministic reconciliation uses the pinned upstream acceptance limits.
+    baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    proposed = {"objects": {"Storage0": {"category": "storage", "center": [0.145, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(proposed, baseline) == []
+    within_contract = {"objects": {"Storage0": {"category": "storage", "center": [0.004, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(within_contract, baseline) == []
+    too_far = {"objects": {"Storage0": {"category": "storage", "center": [0.6008, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(too_far, baseline) == ["Storage0"]
+    too_high = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0.081], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(too_high, baseline) == ["Storage0"]
+    assert converge.fidelity_errors({"objects": {}}, baseline) == ["Storage0"]
+    merged_baseline = {"objects": {"Group0": {
+        "category": "storage", "center": [0, 0, 0], "size": [1, 1, 1],
+        "merged_members": {"Member0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}},
+    }}}
+    merged_candidate = {"objects": {"Member0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    assert converge.fidelity_errors(merged_candidate, merged_baseline) == []
+    table_baseline = {"objects": {"Table0": {"category": "table", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    table_within = {"objects": {"Table0": {"category": "table", "center": [0, 0, 0], "size": [1.149, 1, 1]}}}
+    table_over = {"objects": {"Table0": {"category": "table", "center": [0, 0, 0], "size": [1.151, 1, 1]}}}
+    assert converge.fidelity_errors(table_within, table_baseline) == []
+    assert converge.fidelity_errors(table_over, table_baseline) == ["Table0"]
+    other_within = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1.349, 1, 1]}}}
+    other_over = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1.351, 1, 1]}}}
+    assert converge.fidelity_errors(other_within, baseline) == []
+    assert converge.fidelity_errors(other_over, baseline) == ["Storage0"]
+    rotated = {"objects": {"Storage0": {**baseline["objects"]["Storage0"], "yaw": 90}}}
+    assert converge.fidelity_errors(rotated, baseline) == []  # upstream has no rotation tolerance
+
+    legacy_clamp = '''def _room_twin_clamp_fidelity(shell, baseline, max_horizontal=0.59):
+    return shell
+
+
+'''
+    patched = converge_source.replace("def solve(shell, baseline, *, use_agent, max_rounds=6):\n",
+                                     legacy_clamp + "def solve(shell, baseline, *, use_agent, max_rounds=6):\n", 1)
+    patched = patched.replace("    current, moves, log = repair(shell)\n",
+                              "    current, moves, log = repair(shell)\n"
+                              "    current = _room_twin_clamp_fidelity(current, baseline)\n", 1)
+    converge_path.write_text(patched, encoding="utf-8")
+    install(upstream.checkout)
+    migrated = converge_path.read_text(encoding="utf-8")
+    assert "_room_twin_clamp_fidelity" not in migrated
+    install(upstream.checkout)
+    assert converge_path.read_text(encoding="utf-8") == migrated
+
+
+def test_repeated_upstream_install_retains_layout_completion_guards(upstream):
+    package = upstream.checkout / "src" / "litereality_agent"
+    guarded = {
+        "pipeline/scene_init/ingest/__init__.py": "layout_checkpoint_current",
+        "pipeline/scene_init/reconstruct/__init__.py": "layout_checkpoint_current",
+        "pipeline/scene_init/seed.py": "layout_checkpoint_current",
+        "pipeline/realism_authoring/author/__init__.py": "layout_checkpoint_current",
+        "pipeline/room_qc/publish/__init__.py": "layout_checkpoint_current",
+    }
+    before = {relative: (package / relative).read_bytes() for relative in guarded}
+    assert all(marker in (package / relative).read_text(encoding="utf-8")
+               for relative, marker in guarded.items())
+    install(upstream.checkout)
+    after = {relative: (package / relative).read_bytes() for relative in guarded}
+    assert all(marker in (package / relative).read_text(encoding="utf-8")
+               for relative, marker in guarded.items())
+    assert before == after
+
+
+def test_compiled_geometry_exporter_installation_is_idempotent(tmp_path):
+    import install_upstream as installer
+
+    package = tmp_path / "src" / "litereality_agent"
+    compile_dir = package / "room_ops" / "compile"
+    compile_dir.mkdir(parents=True)
+    builder = compile_dir / "build_room.py"
+    builder.write_text('''class RoomScene:
+    def build(self):
+        imported, mapping = self._load_shell()
+        walls = [o for o in imported if o.type == "MESH" and re.match(r"Wall\\d+$", o.name)]
+        floors = [o for o in imported if o.type == "MESH" and category_of(o.name) == "floor"]
+        object_box_names = [
+            o.name
+            for o in imported
+            if o.type == "MESH" and o not in walls and o not in floors and o.name not in mapping
+        ]
+        for o in walls + floors:
+            move_to_collection(o, shell)
+        n_thick = thicken_walls(walls, room_center, floor_tris=_floor_triangles(floors))
+        n_cut = sum(cut_opening(op, wall) for op, wall in mapping.items())
+        placed = self._place_all_assets()
+        # bake shell transforms LAST so local coords == world metres (downstream)
+        self._apply_shell_transforms()
+    def _load_shell(self):
+        pass
+    def _build_shell_from_compact(self, S):
+        if S.get("floor"):  # the floor polygon, kept faithful
+            f = S["floor"]
+        rm = S.get("root_matrix")
+    def _place_in_box(self, glb_path, box_name):
+        # the placeholder box is consumed; free its name for the asset handle
+        bpy.data.objects.remove(box, do_unlink=True)
+        coll = get_or_make_collection(COLL_OPEN if is_open else COLL_FURN)
+        handle = self._wrap_handle(
+            box_name, cat, roots, imported, coll, source=os.path.basename(glb_path)
+        )
+        return handle is not None
+    def _wrap_handle(self, name, cat, roots, all_objs, coll, source=None):
+        """Create a named empty parent for an asset and move it into a collection."""
+        handle = bpy.data.objects.new(name, None)
+        handle.empty_display_size = 0.1
+        handle["room_id"] = name
+        handle["category"] = cat
+        if source:
+            handle["source_glb"] = source
+        coll.objects.link(handle)
+    def _apply_blank_shell(self):
+            if o.type == "MESH" and (re.match(r"Wall\\d+$", o.name) or o.name == "Floor0"):
+                o.data.materials.append(mat)
+''', encoding="utf-8")
+    build = compile_dir / "build_from_room.py"
+    build.write_text('''    if not out_glb.is_file():
+        print(console.row("error", "Room.glb", f"missing   {detail}", "yellow"))
+        return 1
+''', encoding="utf-8")
+    installer._install_compiled_geometry_exporter(package)
+    first = build.read_text(encoding="utf-8")
+    first_builder = builder.read_text(encoding="utf-8")
+    assert "_room_twin_keep_apertures" in first_builder
+    assert "_room_twin_parent_apertures(mapping)" in first_builder
+    assert 'aperture.parent = handle' in first_builder
+    assert 'aperture["room_id"]' not in first_builder
+    assert "thicken_walls(visual_walls if self._room_twin_compact_shell else walls" in first_builder
+    assert "def _room_twin_make_visual_walls" in first_builder
+    assert "ceiling_mesh.from_pydata" in first_builder
+    assert "self._apply_shell_transforms()" not in first_builder
+    exporter = compile_dir / "room_twin_spatial_export.py"
+    assert exporter.is_file()
+    installer._install_compiled_geometry_exporter(package)
+    assert build.read_text(encoding="utf-8") == first
+    assert builder.read_text(encoding="utf-8") == first_builder
+    assert first.count("# room-twin: compiled spatial evidence export v1") == 1
+    assert "evaluated_depsgraph_get" in exporter.read_text(encoding="utf-8")
+
+
+def test_deterministic_layout_candidate_within_upstream_limits_is_accepted_and_reported(
+    monkeypatch, upstream
+):
+    import copy
+
+    converge = importlib.import_module("litereality_agent.pipeline.scene_init.layout.converge")
+    repair_module = importlib.import_module("litereality_agent.pipeline.scene_init.layout.repair")
+    baseline = {"objects": {"Storage0": {"category": "storage", "center": [0, 0, 0], "size": [1, 1, 1]}}}
+    shell = copy.deepcopy(baseline)
+    proposed = copy.deepcopy(baseline)
+    proposed["objects"]["Storage0"]["center"] = [0.145, 0, 0]
+    monkeypatch.setattr(repair_module, "repair", lambda _shell: (copy.deepcopy(proposed), [], []))
+    monkeypatch.setattr(converge, "check", lambda _shell: [])
+
+    accepted, _moves, decisions, progress = converge.solve(shell, baseline, use_agent=False)
+    assert accepted["objects"] == proposed["objects"]
+    assert not any(item.get("action") == "fidelity_rejected" for item in decisions)
+    assert progress["fidelity_errors"] == []
+    assert progress["raw_deterministic_candidate"]["objects"]["Storage0"]["center"] == [0.145, 0, 0]
+
+    stage = importlib.import_module("litereality_agent.pipeline.scene_init.layout.stage")
+    repaired = copy.deepcopy(baseline)
+    repaired["objects"]["Storage0"]["center"] = [0.59, 0, 0]
+    repaired["objects"]["Storage0"]["size"] = [1, 0.679, 1]
+    delta = stage._geometry_delta(baseline, repaired)["Storage0"]
+    assert delta["horizontal_displacement_m"] == 0.59
+    assert delta["dimension_delta_m"] == [0, -0.321, 0]

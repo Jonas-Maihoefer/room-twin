@@ -8,10 +8,10 @@ Room Twin captures a semantic and visual scan on an iOS device. The target backe
 | --- | --- | --- |
 | Native Swift frontend | RoomPlan semantic room capture; ARKit RGB/depth/confidence frames and classified mesh where device/session support allows; local export, preview and sharing | Implemented |
 | Scan preparation and inference adapter | Convert Room Twin frames to LiteReality-Agent inputs; adapt the pinned upstream TRELLIS.2 path to the university API | Converter, adapter, installer and standalone smoke utility implemented; a successful live GLB has not been verified |
-| LiteReality-Agent | Ingest, reconstruct, create a seed room, agentic authoring and publish | Upstream is pinned and input compatibility was checked; full pipeline is not integrated or run by Room Twin on `main` |
-| Agent harness | LangChain Deep Agents replaces upstream Codex/Claude Code execution for Room Twin | Agreed in [#28](https://github.com/Jonas-Maihoefer/room-twin/issues/28); implementation/integration remains work in progress |
-| Model gateway | LiteLLM separates agent/model clients from provider-specific APIs and credentials | Agreed in [#29](https://github.com/Jonas-Maihoefer/room-twin/issues/29); gateway and joint harness integration are not complete on `main` |
-| Inference | TRELLIS.2, GroundingDINO, DINOv2 and reference-image generation | TRELLIS.2 university adapter is implemented; GroundingDINO/DINOv2 hosting and image generation remain unresolved |
+| LiteReality-Agent | Ingest, reconstruct, create a seed room, agentic authoring and publish | Pinned installer and supervised launcher. Final acceptance and publication pending |
+| Agent harness | LangChain Deep Agents replaces upstream Codex/Claude Code execution for Room Twin | Integrated for supervised authoring |
+| Model gateway | LiteLLM separates agent/model clients from provider-specific APIs and credentials | Integrated with TUDA model routing and persistent budget controls |
+| Inference | TRELLIS.2, GroundingDINO, DINOv2 and reference-image generation | University and Modal TRELLIS.2, local CPU DINO and OpenRouter image generation available |
 
 The former Python/OpenUSD asset-replacement implementation remains in the repository as legacy code. It is not the active backend direction. See [architecture history](../legacy/architecture-history.md) and [legacy pipeline notes](../legacy/python-openusd-pipeline.md).
 
@@ -51,4 +51,4 @@ These are intentionally unresolved:
 4. **Image generation:** final model and hosting provider. University hosting and a low-cost Pollinations service are candidates, not a decision.
 5. **GroundingDINO and DINOv2 hosting:** university hosting is a plan to evaluate, not a confirmed deployment. Issue #18 currently also names the upstream Modal L4 service; reconcile the deployment record before implementation.
 6. **Production model selection:** evaluate the PoC for quality, capability and cost before selecting production models.
-7. **Coding model/provider discrepancy:** the requested initial configuration names `deepseek-v4.1-flash-1017` through OpenRouter/LiteLLM. The latest text in [#18](https://github.com/Jonas-Maihoefer/room-twin/issues/18), [#28](https://github.com/Jonas-Maihoefer/room-twin/issues/28) and [#29](https://github.com/Jonas-Maihoefer/room-twin/issues/29) instead says owner-provided DeepSeek V4.1 API access and requires verifying its actual model identifier and endpoint. No checked-in `main` configuration verifies `deepseek-v4.1-flash-1017`; the model/provider plan needs reconciliation. No identifier or provider is silently substituted here.
+7. **Production model availability** remains deployment-specific. The supervised experiment selects DeepSeek through TUDA and Qwen for visual review.

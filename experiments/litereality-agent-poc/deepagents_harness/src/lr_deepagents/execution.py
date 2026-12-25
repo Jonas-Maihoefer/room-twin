@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import shlex
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -30,20 +31,40 @@ class ExecutionError(RuntimeError):
 class DockerExecution:
     def __init__(self, policy: PathPolicy, read_roots=(), *, image=None, docker=None):
         self.policy = policy
-        self.read_roots = [echter_pfad(p) for p in read_roots]
+        self._temporary_input_dirs: list[tempfile.TemporaryDirectory] = []
+        self._input_roots: list[tuple[Path, Path, str | None]] = []
+        for root in (echter_pfad(p) for p in read_roots):
+            if root.is_file():
+                # Docker Desktop's Windows 9p bind mounts can expose a single host file as an
+                # unreadable mount (EIO). Stage that one authorized file in its own directory,
+                # then mount the directory read-only. Never mount its broader source parent.
+                temporary = tempfile.TemporaryDirectory(prefix="lr-agent-input-")
+                self._temporary_input_dirs.append(temporary)
+                staged_dir = Path(temporary.name)
+                shutil.copy2(root, staged_dir / root.name)
+                self._input_roots.append((root, staged_dir, root.name))
+            else:
+                self._input_roots.append((root, root, None))
         self.image = image or os.environ.get("LR_EXECUTION_IMAGE", DEFAULT_IMAGE)
         self.docker = docker or shutil.which("docker") or "docker"
 
+    def close(self):
+        """Remove private staged copies of file-only read roots after the agent session."""
+        while self._temporary_input_dirs:
+            self._temporary_input_dirs.pop().cleanup()
+
     @property
     def path_aliases(self):
-        return [("/workspace", self.policy.cwd)] + [
-            (target, root) for root, target, _mode in self._mounts()[1:]
-        ]
+        aliases = [("/workspace", self.policy.cwd)]
+        for index, (original, _mounted, filename) in enumerate(self._input_roots):
+            target = f"/inputs/{index}"
+            aliases.append((f"{target}/{filename}", original) if filename else (target, original))
+        return aliases
 
     def _mounts(self):
         mounts = [(self.policy.cwd, "/workspace", "rw")]
         seen = {self.policy.cwd}
-        for root in self.read_roots:
+        for _original, root, _filename in self._input_roots:
             if root in seen or liegt_in(root, self.policy.cwd):
                 continue
             seen.add(root)
@@ -56,16 +77,21 @@ class DockerExecution:
         if liegt_in(host, self.policy.cwd):
             suffix = host.relative_to(self.policy.cwd).as_posix()
             return "/workspace" if suffix == "." else f"/workspace/{suffix}"
-        for root, target, _mode in self._mounts()[1:]:
-            if liegt_in(host, root):
-                suffix = host.relative_to(root).as_posix()
-                return target if suffix == "." else f"{target}/{suffix}"
+        for index, (original, _mounted, filename) in enumerate(self._input_roots):
+            if filename and host == original:
+                return f"/inputs/{index}/{filename}"
+            if not filename and liegt_in(host, original):
+                suffix = host.relative_to(original).as_posix()
+                return f"/inputs/{index}" if suffix == "." else f"/inputs/{index}/{suffix}"
         raise ExecutionError(f"Path is not mounted in the execution container: {path}")
 
     def rewrite_prompt(self, prompt: str) -> str:
         # Match either Windows separator at every level, including paths quoted by another tool.
         roots = [(self.policy.cwd, "/workspace")]
-        roots.extend((r, target) for r, target, _mode in self._mounts()[1:])
+        roots.extend(
+            (original, f"/inputs/{index}/{filename}" if filename else f"/inputs/{index}")
+            for index, (original, _mounted, filename) in enumerate(self._input_roots)
+        )
         for root, target in sorted(roots, key=lambda x: len(str(x[0])), reverse=True):
             parts = str(root).replace("\\", "/").split("/")
             pattern = r"[\\/]".join(re.escape(part) for part in parts if part)

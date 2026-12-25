@@ -13,10 +13,12 @@ import io
 import json
 import math
 import os
+import sqlite3
 import tempfile
 import time
 import tomllib
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,35 @@ EXPERIMENT_DIR = Path(__file__).resolve().parent
 ENV_CONFIG = dotenv_values(EXPERIMENT_DIR / ".env")
 PROVIDER = "modal"
 GPU_USD_PER_SECOND = 0.000206
+# Admission estimates for an optional supervised budget. Billing also includes
+# CPU, RAM, startup and idle time. These estimates are not a provider-side cap.
+MODAL_JOB_RESERVATION_USD = 0.40
+MODAL_ESTIMATED_TOTAL_USD_PER_SECOND = 0.001
+
+
+def _reserve_experiment_job(path: Path, attempt_id: str, asset_id: str) -> None:
+    limit = float(os.environ.get("LR_MODAL_BUDGET_USD", "2.0"))
+    if not math.isfinite(limit) or limit < 0:
+        raise ModalTrellisError("LR_MODAL_BUDGET_USD must be a finite nonnegative amount.")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS modal_attempts (
+            attempt_id TEXT PRIMARY KEY, run_id TEXT, asset_id TEXT,
+            reserved_usd REAL NOT NULL, estimate_usd REAL, function_call_id TEXT)""")
+        committed = db.execute(
+            "SELECT COALESCE(SUM(COALESCE(estimate_usd, reserved_usd)), 0) FROM modal_attempts"
+        ).fetchone()[0]
+        if committed + MODAL_JOB_RESERVATION_USD > limit:
+            raise ModalTrellisError(f"Modal experiment budget cannot cover the next job for {asset_id}.")
+        db.execute("INSERT INTO modal_attempts VALUES (?, ?, ?, ?, NULL, NULL)",
+                   (attempt_id, os.environ.get("LR_RUN_ID"), asset_id, MODAL_JOB_RESERVATION_USD))
+
+
+def _update_experiment_job(path: Path, attempt_id: str, call_id: str, elapsed: float | None = None) -> None:
+    estimate = (elapsed + 15) * MODAL_ESTIMATED_TOTAL_USD_PER_SECOND if elapsed is not None else None
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE modal_attempts SET function_call_id = ?, estimate_usd = ? WHERE attempt_id = ?",
+                   (call_id, estimate, attempt_id))
 
 
 def _config(key: str, default: str = "") -> str:
@@ -191,6 +222,8 @@ class ModalTrellisService:
         self.last_report = {"provider": self.name, "mode": self.mode, "pipeline_type": self.pipeline_type,
             "seed": seed, "configured_backend": _backend(), "assets": []}
         results: dict[str, str] = {}
+        ledger_env = os.environ.get("LR_MODAL_BUDGET_LEDGER")
+        ledger = Path(ledger_env) if ledger_env else None
         for asset_id, image, _filename, _content_type in prepared:
             start = time.monotonic(); started_at = _stamp()
             image_hash = _sha256(image)
@@ -242,6 +275,8 @@ class ModalTrellisService:
                     request = {"image_b64": base64.b64encode(image).decode("ascii"), "seed": seed,
                         "pipeline_type": self.pipeline_type, "texture_size": texture_size, "simplify": simplify}
                     function = self._function()  # validate auth/SDK before writing an uncertain dispatch marker
+                    if ledger:
+                        _reserve_experiment_job(ledger, report["attempt_id"], asset_id)
                     meta = {"provider": PROVIDER, "asset_id": asset_id, "image_sha256": image_hash,
                         "seed": seed, "mode": self.mode, "pipeline_type": self.pipeline_type,
                         "simplify": simplify, "decimation": decimation, "texture_size": texture_size,
@@ -266,6 +301,8 @@ class ModalTrellisService:
                     meta.update(status="queued", function_call_id=call_id)
                     _atomic_json(meta_path, meta)
                     report["function_call_id"] = call_id
+                    if ledger:
+                        _update_experiment_job(ledger, report["attempt_id"], call_id)
                 raw = call.get(timeout=1200)
                 if not isinstance(raw, dict) or not isinstance(raw.get("glb_b64"), str):
                     raise ModalTrellisError("Modal returned a malformed TRELLIS response.")
@@ -291,6 +328,11 @@ class ModalTrellisService:
                 intervals = [*meta.get("observed_wait_intervals_s", []), elapsed]
                 observed_wait = round(sum(float(value) for value in intervals), 3)
                 estimate = round(observed_wait * self.rate, 8)
+                if ledger:
+                    wall_since_submission = (datetime.now(timezone.utc) -
+                        datetime.fromisoformat(meta["started_at"])).total_seconds()
+                    _update_experiment_job(ledger, report["attempt_id"], call_id,
+                                           max(observed_wait, wall_since_submission))
                 meta.update(status="done", glb_sha256=digest, glb_bytes=size, completed_at=completed_at,
                     client_elapsed_s=observed_wait, observed_wait_intervals_s=intervals,
                     remote_execution_s=raw.get("execution_seconds"),
@@ -389,7 +431,7 @@ def _quality() -> tuple[str, str]:
 
 
 def _backend() -> str:
-    value = _config("TRELLIS_BACKEND", "university").lower()
+    value = (os.environ.get("TRELLIS_BACKEND") or _config("TRELLIS_BACKEND", "university")).strip().lower()
     if value not in {"university", "modal", "auto"}:
         raise TrellisError("Invalid TRELLIS_BACKEND; expected university, modal, or auto.")
     return value

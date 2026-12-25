@@ -1,6 +1,6 @@
 # LiteReality-Agent processing and model architecture
 
-LiteReality-Agent is the sole supported backend direction. Room Twin pins the upstream reference at [`28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`](https://github.com/LiteReality/LiteReality-Agent/tree/28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1). This describes the upstream design and Room Twin's target adaptations; it does not claim that the full pipeline is integrated or running on Room Twin `main`.
+LiteReality-Agent is the sole supported backend direction. Room Twin pins the upstream reference at [`28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1`](https://github.com/LiteReality/LiteReality-Agent/tree/28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1). The [supervised pipeline](../../experiments/litereality-agent-poc/README.md) integrates Deep Agents, LiteLLM, CPU DINO, university and Modal TRELLIS.2, spatial validation and native Blender previews. Office Room reached an accepted seed with six assets. Materials authoring, final acceptance and publication remain open under #30.
 
 ## Processing stages
 
@@ -9,10 +9,10 @@ The upstream runner records prerequisites, stage completion and resumable state 
 | Stage | Responsibility | Main input / intermediate | Output | Room Twin status |
 | --- | --- | --- | --- | --- |
 | `ingest` | Copy and normalize scan files into the run workspace; prepare capture and room inputs for downstream stages | LiteReality-Agent scan layout: per-frame RGB and metadata, depth/confidence images, and RoomPlan `room.usdz` | Ingested capture and scene-init workspace | Room Twin input converter exists and has been checked with the upstream frame loader; full upstream ingest is not wired into an app/backend service |
-| `reconstruct` | Build scene/object geometry from capture evidence; use detection/visual features and 3D asset generation or configured procedural routes; run generated-asset checks | Ingested RGB-D frames, RoomPlan model, object detections/regions | Reconstructed objects, references/crops and route metadata | TRELLIS.2 university adapter, pinned-upstream installer and reconstruction-cache changes are implemented on `main`; full Room Twin runner is not. A successful live GLB remains unverified. |
-| `seed` | Deterministically assemble the reconstructed objects and room structure into a seed room representation | Reconstructed objects and room geometry | Seed `Room.py` / scene manifest and evidence used for authoring | Upstream stage; not integrated on `main` |
-| `author` | Run coding agents against the seed room and scan evidence to refine the room; optional polish includes object refinement, materials and quality review | Seed room, captured evidence, scoped tools and instructions | Authored room code/assets and optional realism-pass artifacts | Deep Agents replacement and LiteLLM model integration remain in progress under #28/#29 |
-| `publish` | Compile the room representation and make final outputs available in the upstream run workspace/viewer | Authored `Room.py` and referenced assets | Compiled room outputs including GLB/Blender deliverables and viewer-ready output | Upstream stage; not integrated or delivered to Swift on `main` |
+| `reconstruct` | Build scene/object geometry from capture evidence; use detection/visual features and 3D asset generation or configured procedural routes; run generated-asset checks | Ingested RGB-D frames, RoomPlan model, object detections/regions | Reconstructed objects, references/crops and route metadata | Six Office Room assets reconstructed |
+| `seed` | Deterministically assemble the reconstructed objects and room structure into a seed room representation | Reconstructed objects and room geometry | Seed `Room.py` / scene manifest and evidence used for authoring | Accepted seed with immutable source and reconciled baselines |
+| `author` | Run coding agents against the seed room and scan evidence to refine the room; optional polish includes object refinement, materials and quality review | Seed room, captured evidence, scoped tools and instructions | Authored room code/assets and optional realism-pass artifacts | Deep Agents and LiteLLM integrated. Materials in progress |
+| `publish` | Compile the room representation and make final outputs available in the upstream run workspace/viewer | Authored `Room.py` and referenced assets | Compiled room outputs including GLB/Blender deliverables and viewer-ready output | Integrated strict gate. Publication and Swift delivery pending |
 
 ### Model responsibilities and dependencies
 
@@ -59,9 +59,13 @@ flowchart LR
     AUTH -. "model requests through gateway" .-> GW["LiteLLM Gateway"]
 ```
 
-The reconstruction model connections show inference used by reconstruction. Exact routing is selected by the configured model/runtime registry, not by the agent harness. The dashed gateway edge is a Room Twin target adaptation and is not yet integrated.
+Reconstruction uses the configured model registry. The supervised launcher uses the local LiteLLM gateway.
 
-## Agent harness and model gateway
+## Historical design and initial proposals
+
+The following sections record the original integration proposals and their status before supervised development. For current setup see the [experiment guide](../../experiments/litereality-agent-poc/README.md).
+
+### Agent harness and model gateway
 
 Upstream's harness interface accepts a session specification and yields normalized agent events/results. At the pinned upstream revision, provider implementations include **Codex** and **Claude Code**. Their capabilities differ; the upstream architecture documents limits in tool allowlists, shell isolation, hooks, event traces and cost reporting. These are upstream capabilities, not Room Twin's target harness.
 
@@ -83,7 +87,7 @@ flowchart LR
 
 The OpenRouter route/model is the requested initial table below, but it conflicts with the latest #18/#28/#29 issue text, which calls for owner-provided DeepSeek V4.1 API access and an endpoint/model identifier verified against that access. No checked-in `main` configuration settles this discrepancy. Draft [PR #32](https://github.com/Jonas-Maihoefer/room-twin/pull/32) explores gateway routes and other model benchmarks; it does not verify the requested `deepseek-v4.1-flash-1017` identifier. Do not silently substitute an identifier or provider.
 
-## Cost and security objectives
+### Cost and security objectives
 
 The PoC's primary operating objective is the lowest practical cost while keeping reconstruction quality acceptable. Prefer inexpensive interchangeable models and university-hosted inference where it is practical; avoid unnecessary commercial API charges and rented GPUs. Keep model selection/provider selection independent from agent implementation, and record actual usage/cost rather than treating unknown cost as zero. Issue #29 and draft [PR #32](https://github.com/Jonas-Maihoefer/room-twin/pull/32) include gateway/request-accounting experiments; complete accounting and the joint end-to-end run are not operational on `main`.
 
@@ -91,7 +95,7 @@ Every coding role in the requested initial setup—author, materials, critic/qua
 
 Deep Agents tools should receive only the paths and operations required for the current session. Isolate input scans and generated files to a run-scoped workspace; enforce read/write roots and per-session tool allowlists; scope subprocess, shell and Blender access; redact credentials and avoid passing provider secrets into agent prompts or tool environments. These are #28 requirements, not confirmed safeguards in Room Twin `main`.
 
-## Room Twin adaptations
+### Room Twin adaptations
 
 - Normalize Room Twin's aggregate `frames.json`, raw little-endian depth and confidence data into the pinned upstream's one-file-per-frame JSON/JPEG/PNG layout. This converter is implemented and its compatibility was checked with the upstream loader/projection logic.
 - Keep upstream LiteReality-Agent unvendored. The TRELLIS adapter installer checks the pinned commit before patching it, connects reconstruction to the university service, enforces route-aware cache completion, and disables the automatic chair repair path until its resume/backup issues are resolved.
@@ -99,7 +103,7 @@ Deep Agents tools should receive only the paths and operations required for the 
 - Keep inference runtime/provider configuration separate from agent orchestration to support cost-conscious swaps without provider-specific logic in agent tools.
 - The local CPU DINO mode is an opt-in PoC execution mode for independent detector/embedding checks; it does not replace the Modal DINO baseline used by the Modal-specific acceptance criteria.
 
-## Initial PoC model and deployment target
+### Initial PoC model and deployment target
 
 This is the requested **initial PoC configuration**, not a permanent model restriction. The gateway and independent model/runtime configuration are intended to permit later swaps. Issue text and current implementation do not yet establish a single consistent coding-model provider/identifier; see the discrepancy below.
 
@@ -118,11 +122,7 @@ For TRELLIS.2, the adapter records the currently used request contract above. Fo
 
 - **Frontend:** implemented scanner/export. Its directory and file formats are described in [the RoomScanner guide](../../RoomScanner/RoomScanner/README.md).
 - **Scan conversion:** implemented PoC in [`experiments/litereality-agent-poc/cli.py`](../../experiments/litereality-agent-poc/cli.py); checked against upstream frame loading/projection.
-- **LiteReality-Agent:** upstream is pinned; the complete upstream stages are not vendored, installed, or run by Room Twin `main`.
-- **Deep Agents (#28):** requirements agreed; implementation remains open/in progress.
-- **LiteLLM (#29):** [draft PR #32](https://github.com/Jonas-Maihoefer/room-twin/pull/32) provides a local gateway and direct-VLM experiments, but the issue says the injected model factory and joint Deep Agents integration remain open. It is not the complete active backend on `main`.
-- **TRELLIS.2:** the university service remains the backward-compatible default; the issue #45 branch adds explicit Modal and per-asset auto routing, durable call recovery, cache provenance and usage estimates. [PR #31](https://github.com/Jonas-Maihoefer/room-twin/pull/31) established the university adapter. No integrated live Modal smoke is claimed unless its result is recorded in the issue #45 PR.
-- **GroundingDINO/DINOv2:** hosted Modal is part of the upstream baseline; the requested university target remains tentative and is not wired into the main branch.
+- The [supervised pipeline](../../experiments/litereality-agent-poc/README.md) integrates Deep Agents, LiteLLM, CPU DINO, university and Modal TRELLIS.2, spatial validation and native Blender previews. Office Room reached an accepted seed with six assets. Materials authoring, final acceptance and publication remain open under #30.
 - **Frontend/backend connection and final output delivery:** unspecified and not implemented.
 
 For setup that works today, see [development quick start](../how-to-dev.md). For historical Python/OpenUSD behavior and earlier architecture diagrams, see [legacy documentation](../legacy/architecture-history.md).

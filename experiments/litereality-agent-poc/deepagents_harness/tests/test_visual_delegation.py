@@ -46,4 +46,5 @@ async def test_visual_tool_enforces_path_policy(tmp_path):
     result = await tools["analyze_images"].ainvoke({
         "image_paths": [str(outside)], "question": "inspect"
     })
-    assert result.startswith("Error: visual analysis failed: PathDenied")
+    assert result.startswith("BLOCKED:")
+    assert "policy boundary, not a transient failure" in result

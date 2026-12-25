@@ -136,6 +136,7 @@ def reference_inputs(scan):
     return {'geometry': json.loads(json.dumps(_input_fingerprint(scan, False))),
             'evidence': {}}
 ''',
+        "pipeline/scene_init/flow.py": "def run():\n    reuse = args.skip_references and _references_on_disk(scan) and references_current\n",
         "pipeline/scene_init/ingest/references/opening_references.py": '''def refine_box_with_dino(opening, cand, prompt):
     try:
         dets = detector.detect(image, prompt, box_threshold=0.25, text_threshold=0.20)

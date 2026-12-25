@@ -64,6 +64,12 @@ if str(GATEWAY_DIR) not in sys.path:
     sys.path.insert(0, str(GATEWAY_DIR))
 
 import vlm_client as vlm  # noqa: E402,F401
+
+
+def select_for_pipeline_run(state, state_path):
+    from resilience import select_for_pipeline_run as select
+
+    return select(state, state_path)
 '''
 
 GATEWAY_VISION = '''"""Explicit visual-analysis delegation to Qwen through the Room Twin gateway."""
@@ -197,7 +203,17 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
                     gateway_classifier, vision_path, complexity_path, chairs_path]
     paths = [*source_paths, shim_path]
     existing = [path.is_file() and MARKER in path.read_text(encoding="utf-8") for path in paths]
+    shim = SHIM.replace("__GATEWAY_DIR__", repr(str(gateway_dir.resolve())))
     if all(existing):
+        if shim_path.read_text(encoding="utf-8") != shim:
+            shim_path.write_text(shim, encoding="utf-8", newline="\n")
+        # A previous installer revision could have emitted a syntactically invalid
+        # _vlm.py while still leaving the marker in place. Keep reinstalling safe:
+        # repair this generated leaf without touching any run artifacts or other patches.
+        expected_vision = GATEWAY_VISION + "\n# " + MARKER + "\n"
+        if vision_path.read_text(encoding="utf-8") != expected_vision:
+            vision_path.write_text(expected_vision, encoding="utf-8", newline="\n")
+        compile(expected_vision, str(vision_path), "exec")
         classifier_source = gateway_classifier.read_text(encoding="utf-8")
         if "retries: int = 1," not in classifier_source:
             old_retries = next((value for value in ("retries: int = 3,", "retries: int = 0,")
@@ -226,7 +242,7 @@ def install(checkout: Path, gateway_dir: Path = HERE) -> list[Path]:
 
     # Build everything first, write only when all replacements matched (no partial installs).
     out: dict[Path, str] = {}
-    out[pkg / "models" / "gateway_vlm.py"] = SHIM.replace("__GATEWAY_DIR__", repr(gw))
+    out[shim_path] = shim
 
     claude = files["claude"].read_text(encoding="utf-8")
     gateway = claude

@@ -41,12 +41,12 @@ MODEL_BY_ROLE = {
     "materials": "gwdg/deepseek-v4-flash-0731",
     "refine": "gwdg/deepseek-v4-flash-0731",
     "procedural": "gwdg/deepseek-v4-flash-0731",
-    "critic": "gwdg/qwen3.5-397b-a17b",
-    "classify": "gwdg/qwen3.5-397b-a17b",
-    "chair-judge": "gwdg/qwen3.5-397b-a17b",
-    "completeness": "gwdg/qwen3.5-397b-a17b",
-    "vision": "gwdg/qwen3.5-397b-a17b",
-    "vision-multi": "gwdg/qwen3.5-397b-a17b",
+    "critic": "hessian.ai/Qwen3.8-27B",
+    "classify": "hessian.ai/Qwen3.8-27B",
+    "chair-judge": "hessian.ai/Qwen3.8-27B",
+    "completeness": "hessian.ai/Qwen3.8-27B",
+    "vision": "hessian.ai/Qwen3.8-27B",
+    "vision-multi": "hessian.ai/Qwen3.8-27B",
 }
 _TEXT_ROLES = {"critic", "classify", "chair-judge", "completeness", "vision"}
 _REQUEST_SLOTS = threading.BoundedSemaphore(3)
@@ -147,6 +147,19 @@ def _retry_delay(headers: dict, retry_index: int, message: object = None) -> flo
     return delay if delay <= 120 else -1.0
 
 
+def _explicit_quota_exhaustion(status: int, message: object) -> bool:
+    """Do not retry provider responses that explicitly identify a depleted quota window."""
+    if status != 429:
+        return False
+    value = str(message).lower()
+    return any(marker in value for marker in (
+        "hourly request limit reached",
+        "daily request limit reached",
+        "quota exhausted",
+        "quota exceeded",
+    ))
+
+
 def _send_paced(transport: Transport, url: str, body: dict, key: str, timeout: float,
                 interval_s: float, sleep: Callable[[float], None]) -> tuple[int, dict, object]:
     global _LAST_REQUEST_STARTED
@@ -199,9 +212,9 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
         body["temperature"] = temperature
     if json_object:
         body["response_format"] = {"type": "json_object"}
-    thinking_disabled = alias in {"vision", "vision-multi"}
-    if thinking_disabled:
-        body["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+    # Qwen3.5 enables its reasoning mode by default. Keep that default for
+    # visual inspection instead of forcing the provider into non-thinking mode.
+    thinking_disabled = False
     image_metadata = _image_metadata(parts)
 
     request_id = new_id("req")
@@ -231,7 +244,8 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
             msg = err.get("message", err) if isinstance(err, dict) else err
             _log(log, ctx, request_id, role, alias, None, started, t0, "error", status, {}, None,
                  f"HTTP {status}: {msg}", headers, attempt=attempt)
-            if status in retryable_statuses and attempt <= max_retries:
+            if (status in retryable_statuses and attempt <= max_retries
+                    and not _explicit_quota_exhaustion(status, msg)):
                 delay = _retry_delay(headers, attempt - 1, msg)
                 if delay >= 0:
                     sleep(delay)

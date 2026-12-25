@@ -58,7 +58,7 @@ def test_message_order_alias_and_key(env):
     assert call["url"] == "http://127.0.0.1:4999/v1/chat/completions" and call["key"] == KEY
     body = call["body"]
     assert body["model"] == "vision" and body["metadata"]["run_id"] == "run_x"
-    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in body
     content = body["messages"][-1]["content"]
     assert [c["type"] for c in content] == ["text", "image_url", "text"]
     assert content[1]["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(img.read_bytes()).decode()
@@ -106,14 +106,14 @@ def test_multi_image_request_routes_alias_and_preserves_role(env, tmp_path):
            ctx=ctx, log=log, transport=fake)
     body = fake.calls[0]["body"]
     assert body["model"] == "vision-multi"
-    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in body
     content = body["messages"][-1]["content"]
     assert [p["text"] for p in content if p["type"] == "text"] == ["IMAGE 1 — reference", "IMAGE 2 — preview"]
     assert [p["image_url"]["url"].split(",", 1)[0] for p in content if p["type"] == "image_url"] == [
         "data:image/jpeg;base64", "data:image/webp;base64"]
     record = log.read()[0]
     assert record["role"] == "completeness" and record["alias"] == "vision-multi"
-    assert record["model"] == "gwdg/qwen3.5-397b-a17b"
+    assert record["model"] == "hessian.ai/Qwen3.8-27B"
 
 
 def test_single_image_record_keeps_effective_alias(env):
@@ -130,7 +130,7 @@ def test_record_written_with_known_zero_cost(env):
     assert r["status"] == "ok" and r["endpoint"] == "gateway:/v1/chat/completions"
     assert r["cost_status"] == "known" and r["cost_usd"] == 0 and r["input_tokens"] == 2754
     assert r["cost_kind"] == "none"
-    assert r["model"] == "gwdg/qwen3.5-397b-a17b"
+    assert r["model"] == "hessian.ai/Qwen3.8-27B"
 
 
 def test_missing_cost_uses_configured_free_tuda_policy(env):
@@ -245,6 +245,19 @@ def test_retry_delay_from_provider_error_message(env):
     assert sleeps == [1.0] and len(fake.calls) == 2
 
 
+def test_explicit_hourly_quota_limit_is_not_retried(env):
+    img, log, ctx = env
+    sleeps = []
+    fake = Fake((429, {"retry-after": "1"}, {
+        "error": {"message": "Rate limit exceeded: user hourly request limit reached (3000 of 3000). Retry after 1 seconds."}
+    }))
+    with pytest.raises(vc.VLMError, match="hourly request limit reached"):
+        vc.ask("classify", ["q", img], ctx=ctx, log=log, transport=fake,
+               sleep=sleeps.append, min_request_interval_s=0)
+    assert len(fake.calls) == 1 and sleeps == []
+    assert len(log.read()) == 1 and log.read()[0]["attempt"] == 1
+
+
 def test_transient_retry_exhaustion_is_bounded_and_recorded(env):
     img, log, ctx = env
     retry = (429, {}, {"error": {"message": "rate limit"}})
@@ -273,18 +286,18 @@ def test_malformed_success_response_fails_explicitly(env):
     assert log.read()[0]["status"] == "error"
 
 
-def test_json_visual_request_preserves_json_mode_and_disables_thinking(env):
+def test_json_visual_request_preserves_json_mode_and_default_thinking(env):
     img, log, ctx = env
     fake = Fake(reply())
     vc.ask("classify", ["return JSON", img], json_object=True, ctx=ctx, log=log, transport=fake)
     body = fake.calls[0]["body"]
     assert body["response_format"] == {"type": "json_object"}
-    assert body["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in body
 
 
 def test_empty_reasoning_only_response_has_durable_diagnostics(env):
     img, log, ctx = env
-    response = (200, {}, {"id": "resp_reasoning", "model": "gwdg/qwen3.5-397b-a17b",
+    response = (200, {}, {"id": "resp_reasoning", "model": "hessian.ai/Qwen3.8-27B",
         "choices": [{"message": {"content": None, "reasoning": "private reasoning text"},
                      "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 30, "completion_tokens": 300, "completion_tokens_details": {
@@ -298,7 +311,7 @@ def test_empty_reasoning_only_response_has_durable_diagnostics(env):
     assert record["diagnostics"]["reasoning_length"] == len("private reasoning text")
     assert "private reasoning text" not in log.path.read_text(encoding="utf-8")
     assert record["diagnostics"]["images"] == [{"format": "JPEG", "width": 40, "height": 30}]
-    assert record["diagnostics"]["thinking_disabled"] is True
+    assert record["diagnostics"]["thinking_disabled"] is False
 
 
 def test_truncated_response_reports_usage_and_persists_response_shape(env):
@@ -313,7 +326,7 @@ def test_truncated_response_reports_usage_and_persists_response_shape(env):
     assert "input_tokens=1234" in str(exc.value) and "completion_tokens=8192" in str(exc.value)
     record = log.read()[0]
     assert record["diagnostics"]["response_id"] == "resp_truncated"
-    assert record["diagnostics"]["provider_model"] == "gwdg/qwen3.5-397b-a17b"
+    assert record["diagnostics"]["provider_model"] == "hessian.ai/Qwen3.8-27B"
     assert record["diagnostics"]["alias"] == "vision"
     assert record["diagnostics"]["reasoning_tokens"] == 8192
     assert record["input_tokens"] == 1234 and record["output_tokens"] == 8192

@@ -5,8 +5,8 @@ Room Twin captures semantic room scans on iOS and is pursuing **LiteReality-Agen
 ## Current status
 
 - **Implemented on `main`:** a native Swift/SwiftUI RoomPlan scanner with conditional ARKit frame/depth/confidence and classified mesh export; local USDZ preview and ZIP sharing.
-- **Implemented PoC utilities:** scan conversion, the university TRELLIS.2 adapter, and the Modal L4 adapter with per-asset university-first auto routing. PR #46 is under independent review; its integrated single-object live verification is separate from the complete room-pipeline acceptance in issue #30. This is not yet a complete Room Twin end-to-end run.
-- **Target backend:** upstream LiteReality-Agent, adapted to a LangChain Deep Agents harness and LiteLLM model gateway. The full pipeline run, Deep Agents harness and integrated model gateway are not yet operational on `main`.
+- The [supervised pipeline](experiments/litereality-agent-poc/README.md) integrates Deep Agents, LiteLLM, CPU DINO, university and Modal TRELLIS.2, spatial validation and native Blender previews. Office Room reached an accepted seed with six assets. Materials authoring, final acceptance and publication remain open under #30.
+
 - **Legacy code:** the Python/OpenUSD furniture replacement backend remains in the repository for historical/reference purposes. The standalone, non-agent LiteReality approach is not a supported development direction.
 
 ## Start here
