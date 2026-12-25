@@ -79,6 +79,9 @@ def test_combined_installation_contains_gateway_patches(monkeypatch, tmp_path):
         assert marker in text.lower()
     assert 'LR_AGENT_PROVIDER:-deepagents' in (checkout / "models.env").read_text(encoding="utf-8")
     assert 'LR_IMAGE_PROVIDER:-openrouter' in (checkout / "models.env").read_text(encoding="utf-8")
+    provider_registration = (package / "agent" / "providers" / "__init__.py").read_text(encoding="utf-8")
+    assert "room-twin: activate the explicitly configured Deep Agents provider" in provider_registration
+    assert "_room_twin_install(_room_twin_model_factory)" in provider_registration
     image_source = image_generation.read_text(encoding="utf-8")
     assert "_IMAGE_CLIENT_LOCK = threading.Lock()" in image_source
     assert "with _IMAGE_CLIENT_LOCK:" in image_source

@@ -1418,6 +1418,19 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
 
     install_vlm_patches.install(checkout, gateway)
     install_image_provider.install(checkout)
+    providers_init = package / "agent" / "providers" / "__init__.py"
+    providers_text = providers_init.read_text(encoding="utf-8")
+    registration_marker = "# room-twin: activate the explicitly configured Deep Agents provider"
+    if registration_marker not in providers_text:
+        providers_init.write_text(
+            providers_text.rstrip() + "\n\n" + registration_marker + "\n"
+            "from lr_deepagents.model_factory import make_model as _room_twin_model_factory\n"
+            "from lr_deepagents.register import install as _room_twin_install\n"
+            "_room_twin_install(_room_twin_model_factory)\n",
+            encoding="utf-8",
+        )
+    elif "_room_twin_install(_room_twin_model_factory)" not in providers_text:
+        raise RuntimeError("Deep Agents provider marker exists without its registration call")
     _install_cli_provider_choices(package)
     _install_procedural_workspace(package)
     _install_procedural_preview_framing(package)

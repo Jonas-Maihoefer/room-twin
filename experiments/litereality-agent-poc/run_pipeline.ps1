@@ -26,7 +26,11 @@ $python = (Resolve-Path (Join-Path $PSScriptRoot '.venv\Scripts\python.exe')).Pa
 $blenderProxy = (Resolve-Path (Join-Path $PSScriptRoot 'docker-blender.cmd')).Path
 $outputPath = (Resolve-Path $OutputRoot).Path
 $runRoot = Split-Path -Parent $outputPath
-$upstreamRoot = Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
+$upstreamRoot = if ($env:LR_UPSTREAM_ROOT) {
+    (Resolve-Path -LiteralPath $env:LR_UPSTREAM_ROOT).Path
+} else {
+    Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
+}
 $expectedRevision = '28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1'
 
 if (-not (Test-Path -LiteralPath $Scan)) { throw "Scan path does not exist: $Scan" }
@@ -61,13 +65,21 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $spatialRoot = (Resolve-Path $PSScriptRoot).Path
 $env:LR_SPATIAL_FIDELITY_ROOT = $spatialRoot
-$env:LR_SPATIAL_SOURCE_DIR = (Resolve-Path $RoomPlanSource).Path
-$env:LR_SPATIAL_EVIDENCE_DIR = (Resolve-Path $Scan).Path
+$env:LR_SPATIAL_SOURCE_DIR = if ($env:LR_SPATIAL_SOURCE_DIR) {
+    (Resolve-Path -LiteralPath $env:LR_SPATIAL_SOURCE_DIR).Path
+} else {
+    (Resolve-Path $RoomPlanSource).Path
+}
+$env:LR_SPATIAL_EVIDENCE_DIR = if ($env:LR_SPATIAL_EVIDENCE_DIR) {
+    (Resolve-Path -LiteralPath $env:LR_SPATIAL_EVIDENCE_DIR).Path
+} else {
+    (Resolve-Path $Scan).Path
+}
 $env:PYTHONPATH = if ($env:PYTHONPATH) { "$spatialRoot;$env:PYTHONPATH" } else { $spatialRoot }
 $env:BLENDER_PATH = $blenderProxy
 $env:LR_BLENDER_RUN_ROOT = $runRoot
 $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
-$env:LR_BLENDER_SCAN_ROOT = $env:LR_SPATIAL_EVIDENCE_DIR
+$env:LR_BLENDER_SCAN_ROOT = (Resolve-Path -LiteralPath $Scan).Path
 $env:LR_REQUEST_RECORDS = Join-Path $runRoot 'request_records.jsonl'
 $env:LR_DINO_USAGE_LOG = Join-Path $runRoot 'dino_usage.jsonl'
 $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv

@@ -205,3 +205,36 @@ No new image or Modal jobs were submitted. Attempt inference remains at $0 recor
 The active author launcher and Blender container remain healthy, but the four-view Wall5 render is incomplete: captures 8, 11 and 16 are archived; capture 20 is still rendering, at sample 1 of 4 in the latest log. I did not terminate the job. The pipeline checkpoint still says needs_repair because object refinement did not finish, and no author acceptance, final State A/State B spatial validation, compiled geometry/physics/support acceptance, final visual validation, quality pass or publication is recorded. The current Room.glb is an author artifact only. My inspected previews remain tight wall crops with table overexposure.
 
 The corrected wall exporter is committed in 609a282 and its focused tests passed (8 tests), but installing it and rerunning strict checkpointed validation remains pending until Blender is idle. The active launcher is session 36023; do not start a duplicate. More active work requires authorization beyond the four-hour limit. Cumulative recorded costs remain $0.072 image billed, $0.260183471 Modal estimated with no outstanding commitments, and $0 for TUDA student access. No new image or Modal jobs were submitted.
+
+
+## Continuation outcome — 25 December 2026, 11:46 CET
+
+This addendum supersedes the earlier “Latest active status” and “Current disposition” sections above. The user directed termination of the continuation while a materials preview render was still active. The run did not complete through acceptance or publication.
+
+### Progress and stopping point
+
+The approved seed was reused without changing State A, State B, fingerprints, or thresholds. Ingest (7.891 seconds), reconstruction (532.328 seconds, six cached assets), and seed validation (101.766 seconds) completed. The author agent continued for 22,695.8 seconds and saved 23 edits across 99 calls. Targeted object refinement then completed for both previously pending objects: `Wall5_Window_0` took 1,200.7 seconds (15 calls, 2 rounds, +24 lines) and `Wall1_Door_0` took 2,634.9 seconds (28 calls, 5 rounds, +37 lines). The materials pass repaired an undefined `alpha` variable via the supported Room.py editing tool, tolerated a missing `book_pattern` map warning, and successfully rebuilt the room from six cached object assets.
+
+The materials pass requested exact capture frame 20 at one-eighth preview scale. At the user-directed stop, the final Blender log line was `Fra:0 Mem:435.12M (Peak 456.42M) | Time:07:17:53.73 | Rendering 1 / 4 samples`. No preview PNG was written. The render used Mesa llvmpipe CPU software rasterization because the Docker container had no exposed GPU device; the host had an AMD Radeon RX Vega, and Docker exposed 12 CPUs without a CPU quota. The current material preview therefore never completed. The previously observed 40–42 minute previews are a historical comparison; this run's preview was an extreme overrun.
+
+Before the render, the materials build produced intermediate `output/office_room/realism_authoring/room_preview/Room.glb` (45.2 MB) and `Room.blend` (50.65 MB) in about 10.5 seconds. The GLB contains approximately 264,348 vertices and 264,824 triangles across 347 meshes, 48 materials and 58 embedded images. This artifact was not accepted or published.
+
+### Validation, publication, and quality status
+
+No author acceptance record, strict State B/cumulative State A final report, compiled final geometry validation, architecture/identity/completeness/collision/physics/articulation/material-quality pass, final multi-view visual acceptance, or publication artifact exists. The last valid high-level checkpoint is still the accepted seed. The 45.2 MB room preview is the most advanced usable assembled-room artifact, but it is an intermediate output. No final visual resemblance assessment can be made from this interrupted materials preview.
+
+### Failures and interventions
+
+The earlier author prompt defect and wall-orientation measurement defect were addressed in the pinned-upstream installer. The author stage required repair because it could not invoke validation and had not opened the stitch references; downstream acceptance remained pending. The TUDA route returned a 429 reset and a streamed APIConnectionError during refinement; both recovered after backoff/resumption with the established models and no credential changes. The materials build first failed with `NameError: alpha is not defined`; the author repaired it using the supported recipe-edit tool and the next build succeeded. The frame-20 software render was still at sample 1 of 4 when the user requested stop. No seed or validation baselines were modified.
+
+The launcher was stopped with Ctrl+C, the Blender container was stopped gracefully, and the idle experiment LiteLLM, TUDA router, and Postgres containers were stopped to free resources. A final process check found no running Docker containers and no host Blender process. No pipeline retry was launched after the user requested termination.
+
+### Runtime, costs, and tests
+
+From the continuation launch on 24 December around 17:40 CET to the requested stop on 25 December at 11:46 CET, calendar elapsed time was about 18 hours. Stage-specific durations are recorded above; the Blender log reported 7:17:53.73 inside its active frame render at termination. Image generation remained at $0.072 billed (8 attempts); Modal remained at $0.260183471 estimated (2 admissions), user-confirmed actual EUR 0.06 and zero outstanding commitments. No new image or Modal jobs were submitted and no further paid inference was recorded. TUDA student-access inference remains at $0.00.
+
+Focused regression checks passed: installer test 1/1, harness tests 5/5, and the earlier wall-orientation regression set 8/8. After the user-directed stop, the harness tests were rerun (5/5) and the installer test was rerun with the required pinned-checkout environment variable set (1/1). The first installer test invocation after stop failed only because that required environment variable was unset. Pytest emitted an asyncio fixture-scope deprecation warning and a cache-directory permission warning; the tests passed.
+
+### Continuation conditions
+
+This is a supervised partial reconstruction, not a successful supervised end-to-end reconstruction and not evidence of unattended completion. If resumed, restart the existing model-gateway compose stack, run the repository's pinned-upstream installer, and continue the same run using `-ContinueAfterSeedApproval -Polish`. Do not set `LR_REFINE_OBJECTS`; both targeted refinements have completed. Preserve the seed, State A/State B baselines, ledgers and current saved authoring recipe. The exact continuation launcher template remains in `supervision.md`.

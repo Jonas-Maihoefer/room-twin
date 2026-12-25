@@ -48,6 +48,26 @@ def _local_request_retry_delay(error: Exception) -> float | None:
     return count * multiplier + 0.5
 
 
+def _transient_stream_retry_delay(error: Exception) -> float | None:
+    """Retry a failed OpenAI-compatible response stream a bounded number of times.
+
+    This exact LiteLLM failure can occur after the provider connection drops while a
+    streamed model turn is being read. The failed stream has not yielded a complete
+    assistant tool call to the agent, so retrying the same turn preserves the saved
+    agent/tool state and cannot replay a completed tool operation.
+    """
+    detail = str(error)
+    if "APIConnectionError" not in type(error).__name__ and "APIConnectionError" not in detail:
+        return None
+    if "Chat completion stream failed" not in detail:
+        return None
+    return 2.0
+
+
+def _model_retry_delay(error: Exception) -> float | None:
+    return _local_request_retry_delay(error) or _transient_stream_retry_delay(error)
+
+
 def redact_gateway_key_identifier(detail: str) -> str:
     return re.sub(r"(?i)(api_key:\s*)[a-z0-9_-]{24,}", r"\1[redacted]", detail)
 
@@ -60,7 +80,7 @@ class LocalRequestLimitRetry(AgentMiddleware):
             try:
                 return handler(request)
             except Exception as error:
-                delay = _local_request_retry_delay(error)
+                delay = _model_retry_delay(error)
                 if delay is None:
                     raise
                 time.sleep(delay)
@@ -71,7 +91,7 @@ class LocalRequestLimitRetry(AgentMiddleware):
             try:
                 return await handler(request)
             except Exception as error:
-                delay = _local_request_retry_delay(error)
+                delay = _model_retry_delay(error)
                 if delay is None:
                     raise
                 await asyncio.sleep(delay)

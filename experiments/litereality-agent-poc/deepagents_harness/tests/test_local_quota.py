@@ -66,3 +66,42 @@ def test_provider_minute_rate_limit_honors_explicit_retry_guidance(monkeypatch):
     assert asyncio.run(LocalRequestLimitRetry().awrap_model_call(request, handler)) == "accepted after reset"
     assert calls == [request, request]
     assert waits == [60.5]
+
+
+def test_stream_connection_failure_retries_same_turn_once(monkeypatch):
+    error = RuntimeError("litellm.APIConnectionError: OpenAIException - Chat completion stream failed")
+    calls = []
+    waits = []
+    request = object()
+
+    async def handler(current):
+        calls.append(current)
+        if len(calls) == 1:
+            raise error
+        return "accepted after reconnect"
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    assert asyncio.run(LocalRequestLimitRetry().awrap_model_call(request, handler)) == "accepted after reconnect"
+    assert calls == [request, request]
+    assert waits == [2.0]
+
+
+def test_unrelated_connection_failure_is_not_retried(monkeypatch):
+    calls = []
+    waits = []
+
+    async def handler(request):
+        calls.append(request)
+        raise RuntimeError("invalid gateway configuration")
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(RuntimeError, match="invalid gateway configuration"):
+        asyncio.run(LocalRequestLimitRetry().awrap_model_call(object(), handler))
+    assert len(calls) == 1
+    assert waits == []
