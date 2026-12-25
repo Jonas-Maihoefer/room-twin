@@ -1,0 +1,9 @@
+{
+  "name": "threejs-room-rendering-poc",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": { "dev": "vite --host 127.0.0.1", "build": "tsc -b && vite build", "benchmark": "tsx src/benchmark.ts", "compose": "tsx src/compose-comparisons.ts", "test": "vitest run" },
+  "dependencies": { "three": "0.170.0" },
+  "devDependencies": { "playwright": "1.66.1", "@types/node": "22.10.2", "@types/three": "0.170.0", "typescript": "5.7.2", "tsx": "4.23.16", "vite": "6.4.6", "vitest": "5.1.2" }
+}

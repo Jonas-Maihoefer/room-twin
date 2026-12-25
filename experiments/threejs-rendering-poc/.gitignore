@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.tsbuildinfo
+audit.json
+smoke.png
+threejs-results/
