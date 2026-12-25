@@ -16,6 +16,8 @@ param(
 
     [switch]$Polish,
 
+    [switch]$ResumeMaterials,
+
     [string]$ImageBudgetLedger
 )
 
@@ -30,6 +32,9 @@ $upstreamRoot = if ($env:LR_UPSTREAM_ROOT) {
     (Resolve-Path -LiteralPath $env:LR_UPSTREAM_ROOT).Path
 } else {
     Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
+}
+if ($ResumeMaterials -and ($Polish -or -not $ContinueAfterSeedApproval)) {
+    throw 'Use -ResumeMaterials with -ContinueAfterSeedApproval and without -Polish.'
 }
 $expectedRevision = '28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1'
 
@@ -83,6 +88,12 @@ $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
 $env:LR_BLENDER_SCAN_ROOT = (Resolve-Path -LiteralPath $Scan).Path
 $env:LR_REQUEST_RECORDS = Join-Path $runRoot 'request_records.jsonl'
 $env:LR_DINO_USAGE_LOG = Join-Path $runRoot 'dino_usage.jsonl'
+if ($PSBoundParameters.ContainsKey('AuthorRenderResolutionDiv')) {
+    $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv
+}
+$resolvedDivisor = & $python (Join-Path $PSScriptRoot "native_render.py") --author-divisor
+if ($LASTEXITCODE -ne 0) { throw 'Invalid renderer configuration' }
+$AuthorRenderResolutionDiv = [int]$resolvedDivisor
 $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv
 if (-not $env:LR_DEEPSEEK_REASONING_EFFORT) { $env:LR_DEEPSEEK_REASONING_EFFORT = 'high' }
 if (-not $env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT) { $env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT = 'high' }
@@ -191,7 +202,7 @@ try {
         & $python -m litereality_agent.cli run $Scan --use-dino --strict --through ingest --output-root $outputPath
     }
     elseif ($ContinueAfterSeedApproval) {
-        $polishArgs = if ($Polish) { @('--polish', '--quality-pass') } else { @() }
+        $polishArgs = if ($ResumeMaterials) { @('--materials', '--quality-pass') } elseif ($Polish) { @('--polish', '--quality-pass') } else { @() }
         & $python (Join-Path $PSScriptRoot "native_render.py") $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
     }
     else {

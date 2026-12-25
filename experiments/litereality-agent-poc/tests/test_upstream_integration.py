@@ -2548,7 +2548,7 @@ def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):
     assert result[0].name == "pair_00001.png"
 
 
-def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp_path):
+def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp_path, monkeypatch):
     from PIL import Image
 
     context_module = importlib.import_module("litereality_agent.pipeline.context")
@@ -2570,6 +2570,15 @@ def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp
         pairs.append(pair)
     fingerprint_value = {"room": "same checked Room.py and GLB"}
 
+    monkeypatch.setenv("LR_RENDER_BACKEND", "docker")
+    for name in ("Room.glb", "room_layout.json", "manifest.json"):
+        (source_pairs / name).touch()
+    docker = acceptance.fingerprint(source_pairs, source_pairs)
+    monkeypatch.setenv("LR_RENDER_BACKEND", "native")
+    assert docker != acceptance.fingerprint(source_pairs, source_pairs)
+    old = tmp_path / "assessment/compare/pairs"
+    old.mkdir(parents=True)
+    (old / "pair_99999.png").write_bytes(b"stale")
     acceptance._save_review_pair_checkpoint(context, fingerprint_value, pairs)
     reused = acceptance._reuse_review_pair_checkpoint(
         context, fingerprint_value, tmp_path / "assessment"

@@ -39,4 +39,10 @@ def render(frames, width, height, output):
             png = base64.b64decode(sys.stdin.buffer.readline().strip(), validate=True)
             if not png.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise RuntimeError("Missing native frame")
-            (Path(output) / f"frame_{frame:05d}.png").write_bytes(png)
+            target = Path(output) / f"frame_{frame:05d}.png"
+            with tempfile.NamedTemporaryFile(dir=output, delete=False) as file:
+                file.write(png)
+            try:
+                Path(file.name).replace(target)
+            finally:
+                Path(file.name).unlink(missing_ok=True)

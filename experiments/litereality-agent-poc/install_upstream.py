@@ -2518,6 +2518,30 @@ def _reuse_review_pair_checkpoint(context, fingerprint_value: dict, evidence: Pa
             raise RuntimeError(f"Expected a known visual acceptance checkpoint block in {acceptance.name}.")
         acceptance.write_text(source, encoding="utf-8")
 
+    # Upgrade existing pair checkpoints too. Only acceptance depends on this fingerprint.
+    if '"capture_backend":' not in source:
+        source = _replace_once(source, acceptance.name, "def fingerprint(room: Path, preview: Path) -> dict:",
+                               "def fingerprint(room: Path, preview: Path) -> dict:\n    import os")
+        source = _replace_once(source, acceptance.name, '        "source": {str(p.relative_to(room))',
+                               '        "capture_backend": os.environ.get("LR_RENDER_BACKEND", "native"),\n'
+                               '        "source": {str(p.relative_to(room))')
+        source = _replace_once(source, acceptance.name, '    return sorted(target.glob("pair_*.png"))',
+                               '    if sorted(p.name for p in cached) != sorted(f"pair_{i:05d}.png" for i in numbers):\n'
+                               '        return None\n'
+                               '    return sorted(target / p.name for p in cached)')
+        source = _replace_once(source, acceptance.name, '        if pairs is None:\n            rc, log = run_module(',
+                               '        if not pairs or len(pairs) != 6:\n'
+                               '            import tempfile\n'
+                               '            comparison = Path(tempfile.mkdtemp(prefix="compare-", dir=evidence))\n'
+                               '            rc, log = run_module(')
+        source = _replace_once(source, acceptance.name, '                    evidence / "compare",',
+                               '                    comparison,')
+        source = _replace_once(source, acceptance.name, 'sorted((evidence / "compare" / "pairs").glob',
+                               'sorted((comparison / "pairs").glob')
+        source = source.replace("if rc or len(pairs) < 3:", "if rc or len(pairs) != 6:").replace(
+            "at least three successful capture pairs", "six successful capture pairs")
+        acceptance.write_text(source, encoding="utf-8")
+
 
 def _install_procedural_workspace(package: Path) -> None:
     """Give each procedural job its own writable directory and keep the skill read-only."""

@@ -33,7 +33,8 @@ def render(job):
     reload = revision != digest
     if reload:
         revision = None
-        bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False, use_scripts=False)
+        if "FINISHED" not in bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False, use_scripts=False):
+            raise RuntimeError("Scene load cancelled")
         check_dependencies()
         revision = digest
     scene = bpy.context.scene
@@ -58,7 +59,9 @@ def render(job):
         scene.camera = camera
         r.filepath = str(job / f"{frame}.png")
         start = time.monotonic()
-        bpy.ops.render.render(write_still=True)
+        Path(r.filepath).unlink(missing_ok=True)
+        if "FINISHED" not in bpy.ops.render.render(write_still=True):
+            raise RuntimeError("Frame render cancelled")
         timings.append(round(time.monotonic() - start, 3))
     return dict(info, revision=digest, loaded=reload, seconds=timings, **spec)
 
@@ -76,7 +79,11 @@ def poll():
             except Exception as exc:
                 result = {"error": repr(exc)}
             if job.exists():
-                publish(job / "result", result)
+                try:
+                    publish(job / "result", result)
+                except FileNotFoundError:
+                    # The submitting helper abandoned this job during publication.
+                    continue
     return 0.05
 
 

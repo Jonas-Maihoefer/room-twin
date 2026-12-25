@@ -134,3 +134,11 @@ frames 8, 11, 16, 20 including construction, GLB, packing 36 files, native rende
 (9.86, 0.312, 0.297, 0.281 s), rotation and manifests. Timings exclude initial
 desktop worker launch, agent calls and validation. The acceptance driver separately
 produced six pairs and a contact sheet. No supervised reconstruction was run.
+
+For a supervised continuation after completing object refinement, inspect the saved
+obj_refine summary and recipe first. Use -ContinueAfterSeedApproval -ResumeMaterials
+instead of -Polish to request materials and quality review without scheduling object
+refinement again. The author stage still runs and all acceptance gates still apply.
+The refinement summary alone does not suppress a new --polish pass.
+LR_AUTHOR_RENDER_RES_DIV follows the same process and file precedence as the backend.
+An explicit launcher divisor takes priority over all of them.

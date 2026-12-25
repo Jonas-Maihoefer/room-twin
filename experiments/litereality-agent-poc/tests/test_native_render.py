@@ -123,3 +123,42 @@ R.render_room_from_cameras(scene, "/run", frames=frames, res_div=2, describe=Fal
                         from PIL import ImageStat
                         assert 150 < ImageStat.Stat(im.convert("L")).mean[0] < 180
     assert not root.exists()
+
+def test_divisor_precedence(tmp_path, monkeypatch):
+    monkeypatch.setattr(native, "HERE", tmp_path)
+    monkeypatch.setenv("LR_BLENDER_UPSTREAM_ROOT", str(tmp_path))
+    monkeypatch.delenv("LR_AUTHOR_RENDER_RES_DIV", raising=False)
+    (tmp_path / "models.env").write_text("LR_AUTHOR_RENDER_RES_DIV=8")
+    native.configure()
+    assert os.environ["LR_AUTHOR_RENDER_RES_DIV"] == "8"
+    monkeypatch.setenv("LR_AUTHOR_RENDER_RES_DIV", "3")
+    native.configure()
+    assert os.environ["LR_AUTHOR_RENDER_RES_DIV"] == "3"
+    monkeypatch.setenv("LR_AUTHOR_RENDER_RES_DIV", "0")
+    with pytest.raises(ValueError, match="DIV"):
+        native.configure()
+
+
+@pytest.mark.parametrize("valid_metadata", [False, True])
+def test_bad_publication(tmp_path, monkeypatch, valid_metadata):
+    import hashlib
+    import struct
+
+    def fake_worker(path, spec):
+        result = dict(spec, backend="native", revision=hashlib.sha256(b"abc").hexdigest())
+        (path.parent / "result").write_text(json.dumps(result if valid_metadata else {}))
+        (path.parent / "8.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(8) + struct.pack(">II", 960, 720))
+
+    monkeypatch.setattr(native, "publish", fake_worker)
+    compiler = SimpleNamespace(stdout=io.BytesIO(b"YWJj\n"), stdin=io.BytesIO())
+    with pytest.raises((RuntimeError, OSError)):
+        native.submit(tmp_path, compiler, dict(width=960, height=720, frames=[8], size=3))
+    assert not compiler.stdin.getvalue()
+    assert not list(tmp_path.iterdir())
+
+
+def test_materials_resume_keeps_quality_without_refinement():
+    script = (native.HERE / "run_pipeline.ps1").read_text(encoding="utf-8")
+    branch = script.split("$polishArgs = if ($ResumeMaterials)")[1].split("elseif")[0]
+    assert "'--materials', '--quality-pass'" in branch
+    assert "--polish" not in branch and "--refine-objects" not in branch

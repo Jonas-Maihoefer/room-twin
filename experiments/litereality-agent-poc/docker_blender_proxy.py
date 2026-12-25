@@ -99,9 +99,10 @@ def build_command(
 def main() -> int:
     run_root = Path(os.environ["LR_BLENDER_RUN_ROOT"])
     upstream_root = Path(os.environ["LR_BLENDER_UPSTREAM_ROOT"])
-    command = build_command(sys.argv[1:], Path.cwd(), run_root, upstream_root, dict(os.environ))
     from native_render import check_installation, configure, relay, session
-    if configure() == "native" and any(
+    backend = configure()
+    command = build_command(sys.argv[1:], Path.cwd(), run_root, upstream_root, dict(os.environ))
+    if backend == "native" and any(
         Path(arg).name in {"_blender_frames.py", "_rvc_driver.py"} for arg in sys.argv[1:]
     ):
         check_installation(upstream_root)

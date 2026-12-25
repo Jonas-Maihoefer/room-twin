@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import json
+import hashlib
+import io
 import os
 import shutil
 import struct
@@ -22,11 +24,13 @@ def configure():
     upstream = Path(os.environ["LR_BLENDER_UPSTREAM_ROOT"])
     for file in (upstream / ".env", HERE / ".env", upstream / "models.env"):
         for key, value in dotenv_values(file).items():
-            if key in {"LR_RENDER_BACKEND", "LR_NATIVE_BLENDER_PATH"} and value:
+            if key in {"LR_RENDER_BACKEND", "LR_NATIVE_BLENDER_PATH", "LR_AUTHOR_RENDER_RES_DIV"} and value:
                 os.environ.setdefault(key, value)
     backend = os.environ.setdefault("LR_RENDER_BACKEND", "native")
     if backend not in ("native", "docker"):
         raise ValueError(f"Invalid LR_RENDER_BACKEND={backend!r}, choose native or docker")
+    if os.environ.setdefault("LR_AUTHOR_RENDER_RES_DIV", "2") not in "1 2 3 4 5 6 7 8".split():
+        raise ValueError("LR_AUTHOR_RENDER_RES_DIV must be 1 through 8")
     return backend
 
 
@@ -164,12 +168,14 @@ def submit(root, compiler, spec):
     validate(spec)
     with tempfile.TemporaryDirectory(dir=root, prefix="job-") as directory:
         job = Path(directory)
+        digest = hashlib.sha256()
         with (job / "scene.blend").open("wb") as file:
             remaining = spec["size"]
             while remaining:
                 chunk = base64.b64decode(compiler.stdout.readline(65540).strip(), validate=True)
                 if not chunk or len(chunk) > remaining:
                     raise RuntimeError("Corrupt Docker snapshot stream")
+                digest.update(chunk)
                 file.write(chunk)
                 remaining -= len(chunk)
         publish(job / "request", spec)
@@ -185,11 +191,18 @@ def submit(root, compiler, spec):
         print("Native render", json.dumps(result), flush=True)
         if "error" in result:
             raise RuntimeError(result["error"])
+        if any(result.get(k) != v for k, v in dict(spec, revision=digest.hexdigest(), backend="native").items()):
+            raise RuntimeError("Mismatched native response")
+        from PIL import Image
         for frame in spec["frames"]:
             png = (job / f"{frame}.png").read_bytes()
             if (not png.startswith(b"\x89PNG\r\n\x1a\n") or
                     png[16:24] != struct.pack(">II", spec["width"], spec["height"])):
                 raise RuntimeError(f"Invalid native PNG for camera {frame}")
+            with Image.open(io.BytesIO(png)) as image:
+                image.verify()
+            with Image.open(io.BytesIO(png)) as image:
+                image.load()
             compiler.stdin.write(base64.b64encode(png) + b"\n")
         compiler.stdin.flush()
 
@@ -232,4 +245,8 @@ def launch(args):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--author-divisor"]:
+        configure()
+        print(os.environ["LR_AUTHOR_RENDER_RES_DIV"])
+        sys.exit(0)
     sys.exit(launch(sys.argv[1:]))
