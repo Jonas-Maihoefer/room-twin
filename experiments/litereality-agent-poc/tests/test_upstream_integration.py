@@ -2248,11 +2248,15 @@ def test_author_and_acceptance_render_resolution_is_configured(upstream):
     source = worker.read_text(encoding="utf-8")
 
     assert "ROOM TWIN RECOVERY: author preview resolution" in source
-    assert 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")' in source
+    assert 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")' in source
     assert 'os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"' in source
     assert "res_div=res_div" in source
     camera_renderer = Path(upstream.checkout) / "src/litereality_agent/room_ops/rendering/room_render/render_room_cameras.py"
     camera_source = camera_renderer.read_text(encoding="utf-8")
+    render = camera_source.split("def render_room_from_cameras(", 1)[1]
+    assert render.index("eng = setup_render(") < render.index("render_bridge.render(")
+    assert render.index("render_bridge.render(") < render.index("rotate_png_cw(out_path)")
+    assert "scene.render_from(fi, out_path, res_div=res_div)" in render
     assert "ROOM TWIN RECOVERY: skip EEVEE ray tracing in author previews" in camera_source
     assert 'os.environ.get("LR_ACCEPTANCE_RENDER_FAST") == "1"' in camera_source
     assert "sc.eevee.use_raytracing = not fast_visual_render" in camera_source
@@ -2544,7 +2548,7 @@ def test_visual_renderer_pairs_frames_across_padding_widths(upstream, tmp_path):
     assert result[0].name == "pair_00001.png"
 
 
-def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp_path):
+def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp_path, monkeypatch):
     from PIL import Image
 
     context_module = importlib.import_module("litereality_agent.pipeline.context")
@@ -2566,6 +2570,15 @@ def test_visual_review_pair_checkpoint_reuses_only_matching_inputs(upstream, tmp
         pairs.append(pair)
     fingerprint_value = {"room": "same checked Room.py and GLB"}
 
+    monkeypatch.setenv("LR_RENDER_BACKEND", "docker")
+    for name in ("Room.glb", "room_layout.json", "manifest.json"):
+        (source_pairs / name).touch()
+    docker = acceptance.fingerprint(source_pairs, source_pairs)
+    monkeypatch.setenv("LR_RENDER_BACKEND", "native")
+    assert docker != acceptance.fingerprint(source_pairs, source_pairs)
+    old = tmp_path / "assessment/compare/pairs"
+    old.mkdir(parents=True)
+    (old / "pair_99999.png").write_bytes(b"stale")
     acceptance._save_review_pair_checkpoint(context, fingerprint_value, pairs)
     reused = acceptance._reuse_review_pair_checkpoint(
         context, fingerprint_value, tmp_path / "assessment"

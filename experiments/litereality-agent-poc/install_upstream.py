@@ -1774,7 +1774,7 @@ def _install_author_preview_render_quality(package: Path) -> None:
         new = '''    # ROOM TWIN RECOVERY: author preview resolution
     # Keep interactive author previews cheap; the independent acceptance renderer
     # uses its own explicit resolution and is not affected by this setting.
-    res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))
+    res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))
     os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"
     R.render_room_from_cameras(
         scene, out_dir, frames=frames, res_div=res_div, engine="EEVEE", light=True,
@@ -1784,24 +1784,26 @@ def _install_author_preview_render_quality(package: Path) -> None:
         text = _replace_once(text, worker.name, old, new)
         worker.write_text(text, encoding="utf-8")
     else:
+        text = text.replace('os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")',
+                            'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")')
         text = text.replace(
             'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "4")',
-            'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")',
+            'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")',
         )
         text = text.replace(
             'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "12"))))',
-            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))',
+            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))',
         )
         text = text.replace(
             'max(1, min(16, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "12"))))',
-            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))',
+            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))',
         )
-        if 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")' not in text or "res_div=res_div" not in text:
+        if 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")' not in text or "res_div=res_div" not in text:
             raise RuntimeError("Author preview resolution marker found with incompatible implementation")
         if 'os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"' not in text:
             text = text.replace(
-                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))\n',
-                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))\n'
+                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))\n',
+                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))\n'
                 '    os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"\n',
                 1,
             )
@@ -1841,6 +1843,29 @@ def _install_author_preview_render_quality(package: Path) -> None:
         "sc.eevee.use_shadows = True",
         "sc.eevee.use_shadows = not fast_visual_render",
     )
+    if "LR_NATIVE_BATCH" not in camera_text:
+        anchor = "    for n, fi in enumerate(chosen, 1):"
+        batch = """    native = os.environ.get("LR_NATIVE_BATCH") == "1"
+    if native:
+        sys.path.insert(0, "/lr")
+        import render_bridge
+        batch_start = time.perf_counter()
+        render_bridge.render(chosen, *eff, out_dir)
+        batch_mean = (time.perf_counter() - batch_start) / len(chosen)
+        print("Native frame times below amortize packing and transfer across the batch")
+"""
+        camera_text = _replace_once(camera_text, cameras.name, anchor, batch + anchor)
+        elapsed = "        dt = time.perf_counter() - t0"
+        camera_text = _replace_once(camera_text, cameras.name, elapsed,
+                                    "        dt = batch_mean if native else time.perf_counter() - t0")
+        call = "            scene.render_from(fi, out_path, res_div=res_div)"
+        camera_text = _replace_once(camera_text, cameras.name, call, """            if native:
+                sc = bpy.context.scene
+                sc.camera = bpy.data.objects[f"cam_{fi:05d}"]
+                sc.render.resolution_x, sc.render.resolution_y = res
+                sc.render.resolution_percentage = 100
+            else:
+    """ + call)
     cameras.write_text(camera_text, encoding="utf-8")
 
     render_tool = package / "agent" / "tools" / "render" / "tool.py"
@@ -2491,6 +2516,30 @@ def _reuse_review_pair_checkpoint(context, fingerprint_value: dict, evidence: Pa
         elif ('pairs = _reuse_review_pair_checkpoint(context, report["fingerprint"], evidence)' not in source
               or '_save_review_pair_checkpoint(context, report["fingerprint"], pairs)' not in source):
             raise RuntimeError(f"Expected a known visual acceptance checkpoint block in {acceptance.name}.")
+        acceptance.write_text(source, encoding="utf-8")
+
+    # Upgrade existing pair checkpoints too. Only acceptance depends on this fingerprint.
+    if '"capture_backend":' not in source:
+        source = _replace_once(source, acceptance.name, "def fingerprint(room: Path, preview: Path) -> dict:",
+                               "def fingerprint(room: Path, preview: Path) -> dict:\n    import os")
+        source = _replace_once(source, acceptance.name, '        "source": {str(p.relative_to(room))',
+                               '        "capture_backend": os.environ.get("LR_RENDER_BACKEND", "native"),\n'
+                               '        "source": {str(p.relative_to(room))')
+        source = _replace_once(source, acceptance.name, '    return sorted(target.glob("pair_*.png"))',
+                               '    if sorted(p.name for p in cached) != sorted(f"pair_{i:05d}.png" for i in numbers):\n'
+                               '        return None\n'
+                               '    return sorted(target / p.name for p in cached)')
+        source = _replace_once(source, acceptance.name, '        if pairs is None:\n            rc, log = run_module(',
+                               '        if not pairs or len(pairs) != 6:\n'
+                               '            import tempfile\n'
+                               '            comparison = Path(tempfile.mkdtemp(prefix="compare-", dir=evidence))\n'
+                               '            rc, log = run_module(')
+        source = _replace_once(source, acceptance.name, '                    evidence / "compare",',
+                               '                    comparison,')
+        source = _replace_once(source, acceptance.name, 'sorted((evidence / "compare" / "pairs").glob',
+                               'sorted((comparison / "pairs").glob')
+        source = source.replace("if rc or len(pairs) < 3:", "if rc or len(pairs) != 6:").replace(
+            "at least three successful capture pairs", "six successful capture pairs")
         acceptance.write_text(source, encoding="utf-8")
 
 

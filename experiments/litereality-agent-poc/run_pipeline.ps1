@@ -6,7 +6,7 @@ param(
     [string]$OutputRoot,
 
     [ValidateRange(1, 8)]
-    [int]$AuthorRenderResolutionDiv = 8,
+    [int]$AuthorRenderResolutionDiv = 2,
 
     [switch]$ContinueAfterSeedApproval,
 
@@ -15,6 +15,8 @@ param(
     [switch]$IngestOnly,
 
     [switch]$Polish,
+
+    [switch]$ResumeMaterials,
 
     [string]$ImageBudgetLedger
 )
@@ -30,6 +32,9 @@ $upstreamRoot = if ($env:LR_UPSTREAM_ROOT) {
     (Resolve-Path -LiteralPath $env:LR_UPSTREAM_ROOT).Path
 } else {
     Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
+}
+if ($ResumeMaterials -and ($Polish -or -not $ContinueAfterSeedApproval)) {
+    throw 'Use -ResumeMaterials with -ContinueAfterSeedApproval and without -Polish.'
 }
 $expectedRevision = '28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1'
 
@@ -77,11 +82,18 @@ $env:LR_SPATIAL_EVIDENCE_DIR = if ($env:LR_SPATIAL_EVIDENCE_DIR) {
 }
 $env:PYTHONPATH = if ($env:PYTHONPATH) { "$spatialRoot;$env:PYTHONPATH" } else { $spatialRoot }
 $env:BLENDER_PATH = $blenderProxy
+$env:LITEREALITY_BLENDER = $blenderProxy
 $env:LR_BLENDER_RUN_ROOT = $runRoot
 $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
 $env:LR_BLENDER_SCAN_ROOT = (Resolve-Path -LiteralPath $Scan).Path
 $env:LR_REQUEST_RECORDS = Join-Path $runRoot 'request_records.jsonl'
 $env:LR_DINO_USAGE_LOG = Join-Path $runRoot 'dino_usage.jsonl'
+if ($PSBoundParameters.ContainsKey('AuthorRenderResolutionDiv')) {
+    $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv
+}
+$resolvedDivisor = & $python (Join-Path $PSScriptRoot "native_render.py") --author-divisor
+if ($LASTEXITCODE -ne 0) { throw 'Invalid renderer configuration' }
+$AuthorRenderResolutionDiv = [int]$resolvedDivisor
 $env:LR_AUTHOR_RENDER_RES_DIV = [string]$AuthorRenderResolutionDiv
 if (-not $env:LR_DEEPSEEK_REASONING_EFFORT) { $env:LR_DEEPSEEK_REASONING_EFFORT = 'high' }
 if (-not $env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT) { $env:LR_LAYOUT_DEEPSEEK_REASONING_EFFORT = 'high' }
@@ -171,7 +183,7 @@ if ($ContinueAfterSeedApproval -and (Test-Path -LiteralPath $acceptancePath)) {
         else {
             $summary.Add('Resolve only evidence-supported findings above. Keep strict geometry, support and physics checks. Compile each edit, save before a preview, and use existing captures only for unresolved details.')
         }
-        $summary.Add("Author previews and strict acceptance use a $($AuthorRenderResolutionDiv)x resolution divisor. Acceptance retains all six views, fast EEVEE comparisons use 4 samples with ray tracing and shadows disabled, and validation thresholds are unchanged.")
+        $summary.Add("Author previews use a $($AuthorRenderResolutionDiv)x resolution divisor. Acceptance uses its own 8x divisor and retains all six views, fast EEVEE comparisons use 4 samples with ray tracing and shadows disabled, and validation thresholds are unchanged.")
         $temporarySummaryPath = "$resumeSummaryPath.tmp"
         Set-Content -LiteralPath $temporarySummaryPath -Value $summary -Encoding utf8
         Move-Item -LiteralPath $temporarySummaryPath -Destination $resumeSummaryPath -Force
@@ -190,8 +202,8 @@ try {
         & $python -m litereality_agent.cli run $Scan --use-dino --strict --through ingest --output-root $outputPath
     }
     elseif ($ContinueAfterSeedApproval) {
-        $polishArgs = if ($Polish) { @('--polish', '--quality-pass') } else { @() }
-        & $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
+        $polishArgs = if ($ResumeMaterials) { @('--materials', '--quality-pass') } elseif ($Polish) { @('--polish', '--quality-pass') } else { @() }
+        & $python (Join-Path $PSScriptRoot "native_render.py") $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
     }
     else {
         & $python -m litereality_agent.cli run $Scan --use-dino --strict --through seed --output-root $outputPath

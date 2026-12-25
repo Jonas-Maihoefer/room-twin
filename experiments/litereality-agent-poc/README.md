@@ -4,6 +4,12 @@
 
 See the [active architecture](../../docs/architecture/architecture.md) and [stage/model status](../../docs/architecture/litereality-agent.md).
 
+## Room rendering
+
+[Native Blender setup, Docker selection, isolation and verification](NATIVE_RENDERING.md)
+covers the default GPU camera backend and the 960 × 720 Office Room preview.
+Reapply the upstream installer before using the new launcher.
+
 ## Local CPU GroundingDINO and DINOv2
 
 The PoC supports four DINO execution choices through `LR_DINO_BACKEND`: `cpu` explicitly runs

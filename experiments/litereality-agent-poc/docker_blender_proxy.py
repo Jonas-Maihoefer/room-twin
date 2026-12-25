@@ -82,7 +82,7 @@ def build_command(
                 try:
                     value = str(max(1, min(8, int(value))))
                 except ValueError:
-                    value = "4"
+                    value = "2"
             else:
                 value = container_path(value, run_root, upstream_root, scan_root)
             command.extend(("--env", f"{key}={value}"))
@@ -99,7 +99,19 @@ def build_command(
 def main() -> int:
     run_root = Path(os.environ["LR_BLENDER_RUN_ROOT"])
     upstream_root = Path(os.environ["LR_BLENDER_UPSTREAM_ROOT"])
+    from native_render import check_installation, configure, relay, session
+    backend = configure()
     command = build_command(sys.argv[1:], Path.cwd(), run_root, upstream_root, dict(os.environ))
+    if backend == "native" and any(
+        Path(arg).name in {"_blender_frames.py", "_rvc_driver.py"} for arg in sys.argv[1:]
+    ):
+        check_installation(upstream_root)
+        position = command.index("blender") + 1
+        command[position:position] = ["--python-exit-code", "17"]
+        if directory := os.environ.get("LR_RENDER_SESSION"):
+            return relay(command, Path(directory))
+        with session() as root:
+            return relay(command, root)
     return subprocess.call(command)
 
 
