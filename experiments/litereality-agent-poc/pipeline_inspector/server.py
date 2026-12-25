@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import mimetypes
 import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from .artifacts import Inspector, MAX_TEXT_BYTES
 from .runs import RunCatalog
 
+LOGGER = logging.getLogger("pipeline_inspector")
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 
@@ -19,15 +21,21 @@ def handler_for(catalog: RunCatalog):
     class Handler(BaseHTTPRequestHandler):
         server_version = "RoomTwinInspector/0.2"
 
+        def log_request(self, code="-", size="-"):
+            # BaseHTTPRequestHandler passes an actual response status here.
+            # Do not log request targets, which may contain local run details.
+            LOGGER.info("HTTP response %s", code)
+
         def log_message(self, fmt, *args):
-            # Keep request URLs and artifact contents out of console logs.
-            print("inspector: request")
+            # Suppress the default request-target and error text logging. The
+            # status-only log_request above is the privacy-safe access log.
+            return
 
         def send_bytes(self, status: int, body: bytes, content_type: str):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'sha256-PJuPofc3VlYWTUNXN9BXKt1IhI2wg5qUvxVGhJE5x5k='; connect-src 'self'; object-src 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'sha256-PJuPofc3VlYWTUNXN9BXKt1IhI2wg5qUvxVGhJE5x5k='; connect-src 'self' blob:; object-src 'none'; base-uri 'none'")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -42,8 +50,9 @@ def handler_for(catalog: RunCatalog):
                     runs = catalog.refresh()
                     body = json.dumps({"runs": runs, "default": runs[0]["id"] if runs else None}, separators=(",", ":")).encode()
                     self.send_bytes(200, body, "application/json; charset=utf-8")
-                except (OSError, ValueError, RuntimeError):
-                    self.send_bytes(503, b'{"error":"runs root is temporarily unavailable"}', "application/json")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    LOGGER.error("GET /api/runs failed (%s)", type(exc).__name__)
+                    self.send_bytes(503, b'{"error":"Run discovery failed; see inspector console for details."}', "application/json")
                 return
             if path == "/api/state":
                 try:
@@ -57,17 +66,20 @@ def handler_for(catalog: RunCatalog):
                     data["run"] = entry
                     body = json.dumps(data, separators=(",", ":")).encode()
                     self.send_bytes(200, body, "application/json; charset=utf-8")
-                except (OSError, ValueError, RuntimeError):
-                    self.send_bytes(503, b'{"error":"run directory is temporarily unavailable"}', "application/json")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    LOGGER.error("GET /api/state failed (%s)", type(exc).__name__)
+                    self.send_bytes(503, b'{"error":"Run state could not be read; see inspector console for details."}', "application/json")
                 return
             if path.startswith("/artifact/"):
                 selected = query.get("run", [None])[0]
                 found = catalog.inspector(selected)
                 if found is None:
+                    LOGGER.warning("Artifact request rejected: selected run is unavailable")
                     self.send_error(404); return
                 inspector, _entry = found
                 file = inspector.artifact(path.removeprefix("/artifact/"))
                 if file is None:
+                    LOGGER.info("Artifact request rejected: artifact is unknown, changed, or missing")
                     self.send_error(404); return
                 artifact_path, item = file
                 etag = '"' + item["revision"] + '"'
@@ -80,7 +92,8 @@ def handler_for(catalog: RunCatalog):
                         if len(data) > MAX_TEXT_BYTES: self.send_error(413); return
                         data.decode("utf-8")
                         if ext == ".json": json.loads(data)
-                    except (OSError, UnicodeError, ValueError):
+                    except (OSError, UnicodeError, ValueError) as exc:
+                        LOGGER.error("Artifact response failed (%s)", type(exc).__name__)
                         self.send_error(409); return
                     mime = "application/json; charset=utf-8" if ext == ".json" else "text/plain; charset=utf-8"
                     self.send_bytes(200, data, mime)
@@ -90,7 +103,8 @@ def handler_for(catalog: RunCatalog):
                     if inspector.artifact(item["id"]) is None: self.send_error(409); return
                     handle = artifact_path.open("rb")
                     current = handle.fstat() if hasattr(handle, "fstat") else None
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
+                    LOGGER.error("Artifact stream could not be opened (%s)", type(exc).__name__)
                     try: handle.close()
                     except Exception: pass
                     self.send_error(409); return
@@ -107,7 +121,7 @@ def handler_for(catalog: RunCatalog):
                     self.end_headers()
                     shutil.copyfileobj(handle, self.wfile, length=1024 * 1024)
                 except (OSError, ConnectionError):
-                    pass
+                    LOGGER.error("Artifact stream was interrupted")
                 finally:
                     handle.close()
                 return
@@ -131,6 +145,7 @@ def handler_for(catalog: RunCatalog):
 
 
 def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Read-only LiteReality-Agent run inspector")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--run-dir", help="Inspect one existing scan/run output directory")
