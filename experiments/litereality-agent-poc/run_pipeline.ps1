@@ -6,7 +6,7 @@ param(
     [string]$OutputRoot,
 
     [ValidateRange(1, 8)]
-    [int]$AuthorRenderResolutionDiv = 8,
+    [int]$AuthorRenderResolutionDiv = 2,
 
     [switch]$ContinueAfterSeedApproval,
 
@@ -77,6 +77,7 @@ $env:LR_SPATIAL_EVIDENCE_DIR = if ($env:LR_SPATIAL_EVIDENCE_DIR) {
 }
 $env:PYTHONPATH = if ($env:PYTHONPATH) { "$spatialRoot;$env:PYTHONPATH" } else { $spatialRoot }
 $env:BLENDER_PATH = $blenderProxy
+$env:LITEREALITY_BLENDER = $blenderProxy
 $env:LR_BLENDER_RUN_ROOT = $runRoot
 $env:LR_BLENDER_UPSTREAM_ROOT = $upstreamRoot
 $env:LR_BLENDER_SCAN_ROOT = (Resolve-Path -LiteralPath $Scan).Path
@@ -171,7 +172,7 @@ if ($ContinueAfterSeedApproval -and (Test-Path -LiteralPath $acceptancePath)) {
         else {
             $summary.Add('Resolve only evidence-supported findings above. Keep strict geometry, support and physics checks. Compile each edit, save before a preview, and use existing captures only for unresolved details.')
         }
-        $summary.Add("Author previews and strict acceptance use a $($AuthorRenderResolutionDiv)x resolution divisor. Acceptance retains all six views, fast EEVEE comparisons use 4 samples with ray tracing and shadows disabled, and validation thresholds are unchanged.")
+        $summary.Add("Author previews use a $($AuthorRenderResolutionDiv)x resolution divisor. Acceptance uses its own 8x divisor and retains all six views, fast EEVEE comparisons use 4 samples with ray tracing and shadows disabled, and validation thresholds are unchanged.")
         $temporarySummaryPath = "$resumeSummaryPath.tmp"
         Set-Content -LiteralPath $temporarySummaryPath -Value $summary -Encoding utf8
         Move-Item -LiteralPath $temporarySummaryPath -Destination $resumeSummaryPath -Force
@@ -191,7 +192,7 @@ try {
     }
     elseif ($ContinueAfterSeedApproval) {
         $polishArgs = if ($Polish) { @('--polish', '--quality-pass') } else { @() }
-        & $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
+        & $python (Join-Path $PSScriptRoot "native_render.py") $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
     }
     else {
         & $python -m litereality_agent.cli run $Scan --use-dino --strict --through seed --output-root $outputPath

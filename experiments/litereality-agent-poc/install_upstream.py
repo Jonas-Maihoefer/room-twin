@@ -1774,7 +1774,7 @@ def _install_author_preview_render_quality(package: Path) -> None:
         new = '''    # ROOM TWIN RECOVERY: author preview resolution
     # Keep interactive author previews cheap; the independent acceptance renderer
     # uses its own explicit resolution and is not affected by this setting.
-    res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))
+    res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))
     os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"
     R.render_room_from_cameras(
         scene, out_dir, frames=frames, res_div=res_div, engine="EEVEE", light=True,
@@ -1784,24 +1784,26 @@ def _install_author_preview_render_quality(package: Path) -> None:
         text = _replace_once(text, worker.name, old, new)
         worker.write_text(text, encoding="utf-8")
     else:
+        text = text.replace('os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")',
+                            'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")')
         text = text.replace(
             'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "4")',
-            'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")',
+            'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")',
         )
         text = text.replace(
             'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "12"))))',
-            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))',
+            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))',
         )
         text = text.replace(
             'max(1, min(16, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "12"))))',
-            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))',
+            'max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))',
         )
-        if 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8")' not in text or "res_div=res_div" not in text:
+        if 'os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2")' not in text or "res_div=res_div" not in text:
             raise RuntimeError("Author preview resolution marker found with incompatible implementation")
         if 'os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"' not in text:
             text = text.replace(
-                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))\n',
-                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "8"))))\n'
+                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))\n',
+                'res_div = max(1, min(8, int(os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "2"))))\n'
                 '    os.environ["LR_AUTHOR_PREVIEW_FAST"] = "1"\n',
                 1,
             )
@@ -1841,6 +1843,29 @@ def _install_author_preview_render_quality(package: Path) -> None:
         "sc.eevee.use_shadows = True",
         "sc.eevee.use_shadows = not fast_visual_render",
     )
+    if "LR_NATIVE_BATCH" not in camera_text:
+        anchor = "    for n, fi in enumerate(chosen, 1):"
+        batch = """    native = os.environ.get("LR_NATIVE_BATCH") == "1"
+    if native:
+        sys.path.insert(0, "/lr")
+        import render_bridge
+        batch_start = time.perf_counter()
+        render_bridge.render(chosen, *eff, out_dir)
+        batch_mean = (time.perf_counter() - batch_start) / len(chosen)
+        print("Native frame times below amortize packing and transfer across the batch")
+"""
+        camera_text = _replace_once(camera_text, cameras.name, anchor, batch + anchor)
+        elapsed = "        dt = time.perf_counter() - t0"
+        camera_text = _replace_once(camera_text, cameras.name, elapsed,
+                                    "        dt = batch_mean if native else time.perf_counter() - t0")
+        call = "            scene.render_from(fi, out_path, res_div=res_div)"
+        camera_text = _replace_once(camera_text, cameras.name, call, """            if native:
+                sc = bpy.context.scene
+                sc.camera = bpy.data.objects[f"cam_{fi:05d}"]
+                sc.render.resolution_x, sc.render.resolution_y = res
+                sc.render.resolution_percentage = 100
+            else:
+    """ + call)
     cameras.write_text(camera_text, encoding="utf-8")
 
     render_tool = package / "agent" / "tools" / "render" / "tool.py"
