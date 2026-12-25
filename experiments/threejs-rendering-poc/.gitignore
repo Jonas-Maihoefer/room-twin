@@ -3,3 +3,4 @@ dist/
 *.tsbuildinfo
 audit.json
 smoke.png
+threejs-results/

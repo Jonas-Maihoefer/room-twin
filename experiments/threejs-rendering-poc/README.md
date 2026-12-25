@@ -44,3 +44,7 @@ npm run build
 ```
 
 No pipeline source, production renderer, validation or acceptance path is changed by this experiment.
+
+Start the viewer before running the CLI. The lock defaults to the system temporary directory.
+Pass --lock with a shared file path when coordinating with other benchmarking tools.
+Use --contention to record other active workloads. New reports identify inputs by SHA-256.
