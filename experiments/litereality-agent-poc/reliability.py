@@ -169,6 +169,8 @@ def capture_candidate(
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Publish the manifest last; an interrupted blob copy cannot look like a candidate.
     _atomic_json(destination, manifest)
+    _atomic_json(root / ".reliability" / "latest_completed.json",
+                 {"candidate_id": candidate_id, "updated_at": _utc_now()})
     return manifest
 
 
@@ -240,7 +242,20 @@ def promote(run_root: Path, candidate_id: str, *, kind: str) -> None:
         raise RecoveryError(f"Cannot promote unreviewed or rejected candidate as {kind}")
     if kind == "accepted" and manifest["validation"].get("status") != "passed":
         raise RecoveryError("Cannot accept candidate before spatial validation passes")
-    pointer = run_root.resolve() / ".reliability" / f"{kind}.json"
+    root = run_root.resolve()
+    pointer = root / ".reliability" / f"{kind}.json"
+    if kind == "best_reviewed" and pointer.is_file():
+        try:
+            previous_id = json.loads(pointer.read_text(encoding="utf-8"))["candidate_id"]
+            previous = verify_candidate(root, previous_id)
+        except (KeyError, json.JSONDecodeError, OSError) as exc:
+            raise RecoveryError(f"Existing best-reviewed pointer is unreadable: {exc}") from exc
+        current_score = manifest["review"].get("result", {}).get("score")
+        previous_score = previous["review"].get("result", {}).get("score")
+        if not isinstance(current_score, (int, float)) or not isinstance(previous_score, (int, float)):
+            raise RecoveryError("Cannot replace best-reviewed candidate without comparable numeric review scores")
+        if current_score <= previous_score:
+            raise RecoveryError("Candidate does not measurably improve on the best-reviewed score")
     _atomic_json(pointer, {"candidate_id": candidate_id, "updated_at": _utc_now()})
 
 

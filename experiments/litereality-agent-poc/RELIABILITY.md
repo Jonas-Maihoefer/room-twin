@@ -59,10 +59,12 @@ texture references and render ownership manually.
 ## Promotion and rollback
 
 `latest_completed` may point to a complete candidate. `best_reviewed` requires a passed
-review. `accepted` requires both a passed review and passed spatial validation. The module
-does not calculate visual scores or spatial evidence; it only enforces that a supplied
-successful result exists. A newer candidate never replaces a best-reviewed pointer just by
-being newer. Rollback uses `restore` and leaves rejected/interrupted evidence in the registry.
+review. If a best-reviewed candidate already exists, replacing it requires numeric review
+scores and a strictly higher score. `accepted` requires both a passed review and passed
+spatial validation. The module does not calculate visual scores or spatial evidence; it
+enforces gates using recorded results. A newer candidate never replaces a best-reviewed
+pointer just by being newer. Rollback uses `restore` and leaves rejected/interrupted evidence
+in the registry.
 
 The current native launcher resumes the upstream `author` stage as a unit. It does not yet
 provide an independently executable quality-control-only or validation-only pipeline

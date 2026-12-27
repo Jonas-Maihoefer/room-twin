@@ -87,6 +87,25 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         pointer = json.loads((self.root / ".reliability/best_reviewed.json").read_text())
         self.assertEqual(first["candidate_id"], pointer["candidate_id"])
 
+    def test_lower_scoring_passed_review_cannot_replace_best(self):
+        first = self.capture(candidate_id="best-score")
+        record_review(self.root, first["candidate_id"], status="passed", result={"score": 8})
+        promote(self.root, first["candidate_id"], kind="best_reviewed")
+        later = self.capture(candidate_id="lower-score", parent=first["candidate_id"], iteration=2)
+        record_review(self.root, later["candidate_id"], status="passed", result={"score": 7})
+        with self.assertRaisesRegex(RecoveryError, "does not measurably improve"):
+            promote(self.root, later["candidate_id"], kind="best_reviewed")
+
+    def test_candidate_metadata_is_not_published_for_an_unsafe_path(self):
+        outside = self.root.parent / f"outside-{self.root.name}.txt"
+        outside.write_text("do not checkpoint outside the run", encoding="utf-8")
+        try:
+            with self.assertRaisesRegex(RecoveryError, "outside run root"):
+                capture_candidate(self.root, [outside], stage="materials", candidate_id="unsafe")
+            self.assertFalse((self.root / ".reliability/candidates/unsafe/manifest.json").exists())
+        finally:
+            outside.unlink(missing_ok=True)
+
     def test_restore_keeps_candidate_evidence_and_recovers_files(self):
         candidate = self.capture(candidate_id="rollback-target")
         (self.room / "Room.py").write_text("partial interrupted write", encoding="utf-8")
