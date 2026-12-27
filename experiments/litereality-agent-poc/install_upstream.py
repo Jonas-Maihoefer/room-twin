@@ -1432,6 +1432,7 @@ def _install_model_integrations(package: Path, checkout: Path) -> None:
     elif "_room_twin_install(_room_twin_model_factory)" not in providers_text:
         raise RuntimeError("Deep Agents provider marker exists without its registration call")
     _install_cli_provider_choices(package)
+    _install_material_render_recovery(package)
     _install_procedural_workspace(package)
     _install_procedural_preview_framing(package)
     _install_procedural_validation_fail_closed(package)
@@ -3629,6 +3630,39 @@ def _install_cli_provider_choices(package: Path) -> None:
             if count != 1:
                 raise RuntimeError(f"Expected one provider choice in {path.name}, found {count}")
             path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _install_material_render_recovery(package: Path) -> None:
+    """Keep the materials agent from repeating camera-selector failures.
+
+    Some fixture handles are not visible in any of the 59 capture cameras. The capability
+    renderer returns a deterministic "not visible" error for those targets; retrying the same
+    selector cannot change the result and the harness correctly stops repeated failed calls.
+    The pass should use a room/wall view and existing object reference instead.
+    """
+    path = package / "pipeline" / "realism_authoring" / "author" / "materials.py"
+    if not path.is_file():
+        raise RuntimeError(f"Pinned upstream materials pass is missing: {path}")
+    text = path.read_text(encoding="utf-8")
+    marker = "ROOM TWIN RECOVERY: selector-safe material review v1"
+    guidance = (
+        f"{marker}\n"
+        "If `render(target)` returns a not-visible / view-selection error, do not repeat that "
+        "`render(target)` call with the same target. Use an existing room or wall view and the object's reference image "
+        "instead; keep working on the other palette keys. If no capture camera frames that "
+        "object, report that its material could not be visually confirmed. Do not alter geometry "
+        "just to make the selector succeed, and do not claim a render was inspected when it was not."
+    )
+    if marker not in text:
+        anchor = "Finish with a table: key | textured with what | or left flat + the physical reason."
+        if text.count(anchor) != 1:
+            raise RuntimeError(
+                f"Expected one materials summary anchor in {path.name}, found {text.count(anchor)}"
+            )
+        text = text.replace(anchor, guidance + "\n\n" + anchor, 1)
+        path.write_text(text, encoding="utf-8")
+    elif "do not repeat that `render(target)` call" not in text:
+        raise RuntimeError(f"Materials recovery marker found without its guidance in {path.name}")
 
 
 def _install_cpu_backend(package: Path) -> None:

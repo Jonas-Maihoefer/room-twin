@@ -11,7 +11,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from reliability import (capture_candidate, promote, record_review, record_validation)
+from reliability import (capture_candidate, promote, record_review, record_validation,
+                         verify_candidate)
 from runtime import classify_provider_error
 
 
@@ -90,6 +91,29 @@ def _mark_author_recovered(context, result: dict, candidate_id: str) -> None:
     _atomic_json(state_path, state)
 
 
+def _assert_selected_candidate_is_working(scene: Path, candidate_id: str | None) -> str:
+    """Bind downstream work to the exact candidate restored by the supervisor."""
+    if not candidate_id:
+        raise RuntimeError("Recovery requires an explicit candidate identity")
+    pointer = scene / ".reliability" / "working_candidate.json"
+    try:
+        selected = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Candidate {candidate_id} was not restored under supervision: {exc}") from exc
+    if selected.get("candidate_id") != candidate_id:
+        raise RuntimeError(
+            f"Working candidate is {selected.get('candidate_id')!r}, requested {candidate_id!r}; refusing review"
+        )
+    manifest = verify_candidate(scene, candidate_id)
+    for artifact in manifest["artifacts"]:
+        path = scene.joinpath(*Path(artifact["path"]).parts)
+        if not path.is_file() or _fingerprint(path) != artifact["sha256"]:
+            raise RuntimeError(
+                f"Restored candidate {candidate_id} does not match artifact {artifact['path']}; refusing review"
+            )
+    return candidate_id
+
+
 def _atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -107,6 +131,8 @@ def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
         raise RuntimeError(f"Pinned LiteReality-Agent environment is unavailable: {exc}") from exc
 
     scene = scene.resolve(strict=True)
+    if parent_candidate is not None:
+        parent_candidate = _assert_selected_candidate_is_working(scene, parent_candidate)
     if not (scene / "scene.json").is_file():
         raise RuntimeError(f"Scene package metadata is missing: {scene / 'scene.json'}")
     context = RunContext.resolve(str(scene))

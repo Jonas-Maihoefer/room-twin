@@ -99,6 +99,23 @@ class RuntimeReliabilityTests(unittest.TestCase):
         self.assertEqual("original", recipe.read_text(encoding="utf-8"))
         self.assertTrue((self.root / ".reliability/last_process.json").is_file())
 
+    def test_recovery_progress_keeps_selected_candidate_not_latest_completed(self):
+        room = self.root / "realism_authoring/room"
+        room.mkdir(parents=True)
+        recipe = room / "Room.py"
+        recipe.write_text("selected", encoding="utf-8")
+        selected = capture_candidate(self.root, [room], stage="materials", candidate_id="selected")
+        recipe.write_text("unrelated", encoding="utf-8")
+        capture_candidate(self.root, [room], stage="preview", candidate_id="unrelated-latest")
+        code = runtime_main([
+            str(self.root), "recover", "--action", "author-review", "--candidate",
+            selected["candidate_id"], "--stage", "recovery-quality-control", "--heartbeat-seconds", "0.1",
+            "--", sys.executable, "-c", "pass",
+        ])
+        self.assertEqual(0, code)
+        progress = json.loads((self.root / ".reliability/progress.json").read_text(encoding="utf-8"))
+        self.assertEqual("selected", progress["candidate_id"])
+
     def test_equivalent_operations_ignore_volatile_identifiers(self):
         detector = LoopDetector(self.root / "loops.json", repeated_limit=2)
         detector.observe({"selector": "sofa", "request_id": "a", "timestamp": "1"}, improvement=1)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import review_candidate  # noqa: E402
+from reliability import capture_candidate, restore_candidate  # noqa: E402
 
 
 class ReviewOnlyRecoveryTests(unittest.TestCase):
@@ -32,6 +33,12 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def restored_candidate(self, candidate_id="materials-parent"):
+        candidate = capture_candidate(self.scene, [self.scene / "realism_authoring/room"],
+                                      stage="materials", candidate_id=candidate_id)
+        restore_candidate(self.scene, candidate_id, dry_run=False)
+        return candidate
 
     def modules(self, finish=None, validation=None, gate=None, run_module=None):
         packages = {}
@@ -85,6 +92,7 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
         self.assertTrue((self.scene / "realism_authoring/acceptance/recovery_validation.json").is_file())
 
     def test_completed_review_marks_author_reusable_only_after_strict_spatial_gate(self):
+        self.restored_candidate()
         review_path = self.scene / "realism_authoring/acceptance/mock-review.json"
         review_path.parent.mkdir(parents=True, exist_ok=True)
         review_path.write_text('{"pass": true, "score": 9, "issues": [], "all_objects_reviewed": true}', encoding="utf-8")
@@ -107,6 +115,7 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
         self.assertEqual("materials-parent", before["parent_candidate"])
 
     def test_gateway_502_is_checkpointed_as_provider_error_not_negative_review(self):
+        self.restored_candidate()
         def finish(_context, _options):
             return {"accepted": False, "status": "needs_repair", "support_pass": True,
                     "error": "HTTP 502 Bad Gateway"}
@@ -118,6 +127,13 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
             (self.scene / ".reliability/candidates" / candidate_id / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual("provider_error", manifest["review"]["status"])
         self.assertEqual("gateway_502", manifest["review"]["result"]["classification"])
+
+    def test_selected_candidate_mismatch_blocks_downstream_review(self):
+        self.restored_candidate("selected")
+        other = capture_candidate(self.scene, [self.scene / "realism_authoring/room"],
+                                  stage="materials", candidate_id="other")
+        with self.assertRaisesRegex(RuntimeError, "Working candidate is 'selected'"):
+            review_candidate._assert_selected_candidate_is_working(self.scene, other["candidate_id"])
 
 
 if __name__ == "__main__":

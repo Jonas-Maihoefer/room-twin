@@ -337,7 +337,8 @@ class ProgressState:
 def supervise_process(run_root: Path, command: Iterable[str], *, stage: str,
                       timeout_seconds: float | None = None, provider: str | None = None,
                       renderer: str | None = None, heartbeat_seconds: float = 5.0,
-                      cancel_file: Path | None = None, run_id: str | None = None) -> dict[str, Any]:
+                      cancel_file: Path | None = None, run_id: str | None = None,
+                      candidate_id: str | None = None) -> dict[str, Any]:
     """Run one owned child, emit durable heartbeat/status, and cancel only that child."""
     root = Path(run_root).resolve(strict=True)
     budget = UsageBudget.from_environment(root / ".reliability" / "usage.json")
@@ -354,7 +355,7 @@ def supervise_process(run_root: Path, command: Iterable[str], *, stage: str,
     started = time.monotonic()
     command = list(command)
     progress.update(status="starting", stage=stage, provider=provider, renderer=renderer,
-                    operation_started_at=started_wall, meaningful=True)
+                    operation_started_at=started_wall, candidate_id=candidate_id, meaningful=True)
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     try:
         process = subprocess.Popen(command, cwd=root, creationflags=flags)
@@ -422,11 +423,8 @@ def supervise_process(run_root: Path, command: Iterable[str], *, stage: str,
     _atomic_json(root / ".reliability" / "last_process.json", result)
     budget.record(enforce_limits=False, runtime_seconds=duration)
     classification = "timeout" if timed_out else "cancelled" if cancelled else "worker_exit"
-    candidate_id = None
     if stage == "recovery-quality-control":
-        latest = root / ".reliability" / "latest_completed.json"
         try:
-            candidate_id = json.loads(latest.read_text(encoding="utf-8"))["candidate_id"]
             candidate = verify_candidate(root, candidate_id)
             review_status = candidate.get("review", {}).get("status")
             if review_status == "provider_error":
@@ -435,8 +433,8 @@ def supervise_process(run_root: Path, command: Iterable[str], *, stage: str,
                 classification = "quality_review_failed"
             elif candidate.get("validation", {}).get("status") == "failed":
                 classification = "validation_failed"
-        except (OSError, KeyError, ValueError, RecoveryError):
-            candidate_id = None
+        except (OSError, KeyError, TypeError, ValueError, RecoveryError):
+            classification = "recovery_candidate_unavailable"
     progress.update(status=status, stage=stage, worker_pid=process.pid, provider=provider,
                     renderer=renderer, operation_started_at=started_wall,
                     candidate_id=candidate_id,
@@ -509,7 +507,8 @@ def main(argv: list[str] | None = None) -> int:
                                            timeout_seconds=args.timeout_seconds,
                                            provider=args.provider, renderer=args.renderer,
                                            heartbeat_seconds=args.heartbeat_seconds,
-                                           cancel_file=args.cancel_file, run_id=args.run_id)
+                                           cancel_file=args.cancel_file, run_id=args.run_id,
+                                           candidate_id=args.candidate)
             elif args.command_kind == "restore":
                 restored = restore_candidate(args.run_root, args.candidate, dry_run=not args.apply)
                 result = {"candidate_id": args.candidate, "applied": args.apply, "artifacts": restored}

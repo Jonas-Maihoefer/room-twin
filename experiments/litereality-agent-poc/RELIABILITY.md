@@ -75,12 +75,22 @@ pointer just by being newer. Rollback uses `restore` and leaves rejected/interru
 in the registry.
 
 The upstream `author` stage combines authoring, optional refinement/materials, and final
-acceptance. The launcher now has explicit recovery commands that bypass that stage and call
-only the pinned acceptance reviewer or deterministic validator after verifying and restoring
-the selected candidate. Quality review makes a fresh strict build and capture comparison so
-the review evidence belongs to the selected scene. It does not rerun authoring, refinement or
-materials. Validation recovery also rebuilds before checking and records the canonical Room
-Twin spatial attestation. Neither recovery path changes the accepted seed or publishes a room.
+acceptance. The launcher has explicit recovery commands that bypass authoring and restore the
+selected candidate before running downstream checks. Recovery passes that same CandidateId to
+the supervisor and review process. Before a review or validation starts, the review process
+checks the working-candidate marker and hashes every restored artifact against that candidate's
+manifest. It stops if the worktree does not match, even if another candidate is newer.
+
+`-ResumeAuthorReview` and `-ResumeQualityControl` intentionally invoke the same pinned upstream
+`acceptance.finish()` boundary: this upstream revision has no separate author-review and
+quality-control stages. The recovery command performs a fresh strict build and capture
+comparison. It does not rerun object refinement, materials generation or authoring. Provider
+failure remains a provider error, never a negative visual verdict. `-ResumeValidation` invokes
+the deterministic scene validator and canonical Room Twin spatial gate without a model review.
+Neither operation by itself publishes a room. After review and spatial acceptance, continue
+through the existing `publish` stage with the original accepted author options. The pipeline
+runner reuses the completed author stage when its saved options and evidence still match; the
+separate publish stage performs its final compile and acceptance checks.
 
 When using the established PowerShell launcher with its configured pipeline environment:
 
