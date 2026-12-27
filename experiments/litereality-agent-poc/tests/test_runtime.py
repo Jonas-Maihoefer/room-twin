@@ -116,6 +116,18 @@ class RuntimeReliabilityTests(unittest.TestCase):
         progress = json.loads((self.root / ".reliability/progress.json").read_text(encoding="utf-8"))
         self.assertEqual("selected", progress["candidate_id"])
 
+    def test_capture_cli_uses_same_exclusive_run_lock(self):
+        room = self.root / "realism_authoring/room"
+        room.mkdir(parents=True)
+        (room / "Room.py").write_text("scene", encoding="utf-8")
+        args = [str(self.root), "capture", "--stage", "materials", "--artifact",
+                "realism_authoring/room", "--candidate", "locked-capture"]
+        with RunLock(self.root, run_id="active-writer"):
+            self.assertEqual(2, runtime_main(args))
+            self.assertFalse((self.root / ".reliability/candidates/locked-capture/manifest.json").exists())
+        self.assertEqual(0, runtime_main(args))
+        self.assertTrue((self.root / ".reliability/candidates/locked-capture/manifest.json").is_file())
+
     def test_equivalent_operations_ignore_volatile_identifiers(self):
         detector = LoopDetector(self.root / "loops.json", repeated_limit=2)
         detector.observe({"selector": "sofa", "request_id": "a", "timestamp": "1"}, improvement=1)

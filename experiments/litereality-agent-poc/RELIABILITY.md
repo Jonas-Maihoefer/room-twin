@@ -163,6 +163,11 @@ graceful cancellation of the owned child. Defaults are 14,400 seconds per launch
 and 10 seconds per heartbeat. Heartbeats show liveness; `last_meaningful_progress_at` is
 updated only at recorded operation boundaries.
 
+Automatic launcher candidate captures use `runtime.py capture`, which takes the same run lock
+before it reads and snapshots artifacts. The standalone `reliability.py capture` command remains
+available for deliberate legacy migration; use it only after confirming that no pipeline writer
+is active.
+
 The supervisor does not detach itself from PowerShell, and timeout termination currently
 targets the owned direct child process. Do not rely on it to survive termination of its own
 launcher process or to reap arbitrary descendants. Blender/Docker renderer lifecycle

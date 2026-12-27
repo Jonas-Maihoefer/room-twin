@@ -193,8 +193,8 @@ function Capture-AuthorCandidate {
     if (Test-Path -LiteralPath $authorAttestation -PathType Leaf) {
         $captureArgs += @('--artifact', '.litereality/spatial_fidelity/author.json')
     }
-    $captureOutput = & $python $reliabilityTool @captureArgs
-    if ($LASTEXITCODE -ne 0) { throw "Could not persist the $Stage author candidate; pipeline stage was not started or was not checkpointed." }
+    $captureOutput = & $python $runtimeSupervisor @captureArgs
+    if ($LASTEXITCODE -ne 0) { throw "Could not persist the $Stage author candidate under the run lock; pipeline stage was not started or was not checkpointed." }
     return (($captureOutput -join "`n") | ConvertFrom-Json).candidate_id
 }
 

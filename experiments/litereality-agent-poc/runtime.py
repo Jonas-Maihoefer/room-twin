@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from reliability import RecoveryError, _atomic_json, recovery_plan, restore_candidate, verify_candidate
+from reliability import (RecoveryError, _atomic_json, capture_candidate, recovery_plan,
+                         restore_candidate, verify_candidate)
 
 
 class RuntimeStop(RuntimeError):
@@ -489,6 +490,14 @@ def main(argv: list[str] | None = None) -> int:
     recover.add_argument("--cancel-file", type=Path)
     recover.add_argument("--run-id", default=os.environ.get("LR_RUN_ID"))
     recover.add_argument("command", nargs=argparse.REMAINDER)
+    capture = sub.add_parser("capture", help="capture immutable artifacts under the run lock")
+    capture.add_argument("--stage", required=True)
+    capture.add_argument("--artifact", action="append", required=True)
+    capture.add_argument("--iteration", type=int, default=0)
+    capture.add_argument("--parent")
+    capture.add_argument("--candidate")
+    capture.add_argument("--stage-status", choices=["checkpoint", "completed", "failed", "interrupted"], default="completed")
+    capture.add_argument("--run-id", default=os.environ.get("LR_RUN_ID"))
     restore = sub.add_parser("restore", help="inspect or atomically restore a candidate under the run lock")
     restore.add_argument("--candidate", required=True)
     restore.add_argument("--apply", action="store_true")
@@ -509,6 +518,11 @@ def main(argv: list[str] | None = None) -> int:
                                            heartbeat_seconds=args.heartbeat_seconds,
                                            cancel_file=args.cancel_file, run_id=args.run_id,
                                            candidate_id=args.candidate)
+            elif args.command_kind == "capture":
+                result = capture_candidate(
+                    args.run_root, [Path(item) for item in args.artifact], stage=args.stage,
+                    iteration=args.iteration, parent=args.parent, candidate_id=args.candidate,
+                    stage_status=args.stage_status)
             elif args.command_kind == "restore":
                 restored = restore_candidate(args.run_root, args.candidate, dry_run=not args.apply)
                 result = {"candidate_id": args.candidate, "applied": args.apply, "artifacts": restored}
@@ -522,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
                                            heartbeat_seconds=args.heartbeat_seconds,
                                            cancel_file=args.cancel_file, run_id=args.run_id)
         print(json.dumps(result, indent=2, sort_keys=True))
-        if args.command_kind == "restore":
+        if args.command_kind in {"restore", "capture"}:
             return 0
         return int(result["exit_code"] or 0) if result["status"] == "succeeded" else 124 if result["status"] == "timed_out" else 130 if result["status"] == "cancelled" else int(result["exit_code"] or 1)
     except RuntimeStop as exc:
