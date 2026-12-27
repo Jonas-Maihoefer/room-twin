@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from reliability import (
+    RecoveryError,
+    capture_candidate,
+    promote,
+    record_review,
+    record_validation,
+    recovery_plan,
+    restore_candidate,
+    verify_candidate,
+)
+
+
+class ReliabilityCheckpointTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="room-twin-reliability-")
+        self.root = Path(self.temporary.name)
+        self.room = self.root / "realism_authoring" / "room"
+        self.room.mkdir(parents=True)
+        (self.room / "Room.py").write_text("scene = 'first'\n", encoding="utf-8")
+        textures = self.room / "textures"
+        textures.mkdir()
+        (textures / "albedo.png").write_bytes(b"sanitized texture fixture")
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def capture(self, stage: str = "materials", **kwargs):
+        return capture_candidate(self.root, [self.room], stage=stage, **kwargs)
+
+    def test_candidate_is_content_addressed_and_immutable(self):
+        candidate = self.capture(candidate_id="materials-1")
+        self.assertTrue(verify_candidate(self.root, candidate["candidate_id"])["complete"])
+        with self.assertRaises(RecoveryError):
+            self.capture(candidate_id="materials-1")
+        self.assertTrue((self.root / ".reliability/objects").is_dir())
+
+    def test_provider_502_is_recorded_separately_from_failed_review(self):
+        candidate = self.capture(candidate_id="materials-502")
+        record_review(self.root, candidate["candidate_id"], status="provider_error",
+                      result={"classification": "http_502"})
+        plan = recovery_plan(self.root, "author-review", candidate["candidate_id"])
+        self.assertEqual("provider_error", plan["review_status"])
+        self.assertNotEqual("failed", plan["review_status"])
+
+    def test_missing_texture_blob_blocks_recovery_with_diagnostic(self):
+        candidate = self.capture(candidate_id="materials-texture")
+        texture = next(item for item in candidate["artifacts"] if item["path"].endswith("albedo.png"))
+        (self.root / ".reliability/objects" / texture["sha256"][:2] / texture["sha256"]).unlink()
+        with self.assertRaisesRegex(RecoveryError, "Missing or corrupt checkpoint dependency"):
+            recovery_plan(self.root, "author-review", candidate["candidate_id"])
+
+    def test_scene_change_after_render_does_not_change_checkpoint(self):
+        candidate = self.capture(candidate_id="rendered")
+        original = next(item for item in candidate["artifacts"] if item["path"].endswith("Room.py"))
+        (self.room / "Room.py").write_text("scene = 'changed after render'\n", encoding="utf-8")
+        verified = verify_candidate(self.root, "rendered")
+        self.assertEqual(original["sha256"], next(item for item in verified["artifacts"] if item["path"].endswith("Room.py"))["sha256"])
+
+    def test_preview_from_another_candidate_is_not_part_of_inventory(self):
+        preview = self.root / "realism_authoring" / "room_preview"
+        preview.mkdir()
+        (preview / "preview.png").write_bytes(b"candidate one preview")
+        first = self.capture(candidate_id="candidate-one")
+        (preview / "preview.png").write_bytes(b"candidate two preview")
+        second = self.capture(candidate_id="candidate-two")
+        first_paths = {item["path"] for item in first["artifacts"]}
+        self.assertNotIn("realism_authoring/room_preview/preview.png", first_paths)
+        self.assertNotEqual(first["candidate_id"], second["candidate_id"])
+
+    def test_worse_later_candidate_cannot_be_promoted_as_best(self):
+        first = self.capture(candidate_id="best-so-far")
+        record_review(self.root, first["candidate_id"], status="passed", result={"score": 8})
+        promote(self.root, first["candidate_id"], kind="best_reviewed")
+        second = self.capture(candidate_id="later-worse", parent=first["candidate_id"], iteration=2)
+        record_review(self.root, second["candidate_id"], status="failed", result={"score": 4})
+        with self.assertRaisesRegex(RecoveryError, "Cannot promote unreviewed or rejected"):
+            promote(self.root, second["candidate_id"], kind="best_reviewed")
+        pointer = json.loads((self.root / ".reliability/best_reviewed.json").read_text())
+        self.assertEqual(first["candidate_id"], pointer["candidate_id"])
+
+    def test_restore_keeps_candidate_evidence_and_recovers_files(self):
+        candidate = self.capture(candidate_id="rollback-target")
+        (self.room / "Room.py").write_text("partial interrupted write", encoding="utf-8")
+        paths = restore_candidate(self.root, candidate["candidate_id"], dry_run=True)
+        self.assertIn("realism_authoring/room/Room.py", paths)
+        self.assertEqual("partial interrupted write", (self.room / "Room.py").read_text(encoding="utf-8"))
+        restore_candidate(self.root, candidate["candidate_id"], dry_run=False)
+        self.assertEqual("scene = 'first'\n", (self.room / "Room.py").read_text(encoding="utf-8"))
+        self.assertTrue(verify_candidate(self.root, candidate["candidate_id"]))
+
+    def test_accepted_requires_review_and_spatial_validation(self):
+        candidate = self.capture(candidate_id="accept-gates")
+        with self.assertRaisesRegex(RecoveryError, "unreviewed or rejected"):
+            promote(self.root, candidate["candidate_id"], kind="accepted")
+        record_review(self.root, candidate["candidate_id"], status="passed")
+        with self.assertRaisesRegex(RecoveryError, "before spatial validation"):
+            promote(self.root, candidate["candidate_id"], kind="accepted")
+        record_validation(self.root, candidate["candidate_id"], status="passed")
+        promote(self.root, candidate["candidate_id"], kind="accepted")
+
+    def test_interrupted_candidate_without_manifest_is_not_listed(self):
+        incomplete = self.root / ".reliability/candidates/interrupted"
+        incomplete.mkdir(parents=True)
+        (incomplete / "partial.tmp").write_text("partial", encoding="utf-8")
+        candidate = self.capture(candidate_id="completed")
+        self.assertTrue(verify_candidate(self.root, candidate["candidate_id"]))
+        with self.assertRaises(RecoveryError):
+            verify_candidate(self.root, "interrupted")
+
+    def test_legacy_run_is_reported_without_mutation(self):
+        (self.root / "realism_authoring/legacy-note.txt").write_text("legacy", encoding="utf-8")
+        isolated = Path(self.temporary.name) / "legacy-run"
+        (isolated / "realism_authoring").mkdir(parents=True)
+        (isolated / "realism_authoring/Room.py").write_text("legacy", encoding="utf-8")
+        before = (isolated / "realism_authoring/Room.py").read_bytes()
+        plan = recovery_plan(isolated, "author-review")
+        self.assertFalse(plan["safe_to_run"])
+        self.assertEqual(before, (isolated / "realism_authoring/Room.py").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()
