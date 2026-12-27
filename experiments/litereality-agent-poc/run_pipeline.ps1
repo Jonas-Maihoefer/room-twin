@@ -29,6 +29,12 @@ param(
 
     [switch]$ApplyCandidateRestore,
 
+    [switch]$ResumeAuthorReview,
+
+    [switch]$ResumeQualityControl,
+
+    [switch]$ResumeValidation,
+
     [string]$ImageBudgetLedger
 )
 
@@ -36,6 +42,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $RoomPlanSource) { $RoomPlanSource = Join-Path $repoRoot 'backend\testdata' }
 $python = (Resolve-Path (Join-Path $PSScriptRoot '.venv\Scripts\python.exe')).Path
+$runtimeSupervisor = Join-Path $PSScriptRoot 'runtime.py'
 $blenderProxy = (Resolve-Path (Join-Path $PSScriptRoot 'docker-blender.cmd')).Path
 $outputPath = (Resolve-Path $OutputRoot).Path
 $scanName = Split-Path -Leaf $Scan
@@ -46,13 +53,18 @@ $upstreamRoot = if ($env:LR_UPSTREAM_ROOT) {
 } else {
     Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
 }
-if (($InspectRecovery -or $RestoreCandidate) -and -not $CandidateId) {
-    throw '-InspectRecovery and -RestoreCandidate require -CandidateId.'
+if (($RestoreCandidate -or $ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) -and -not $CandidateId) {
+    throw 'Candidate restore, author review, quality control and validation require -CandidateId.'
 }
+$recoveryCount = 0
+foreach ($enabled in @($InspectRecovery, $RestoreCandidate, $ResumeAuthorReview, $ResumeQualityControl, $ResumeValidation)) {
+    if ($enabled) { $recoveryCount++ }
+}
+if ($recoveryCount -gt 1) { throw 'Select exactly one recovery operation.' }
 if ($ApplyCandidateRestore -and -not $RestoreCandidate) {
     throw '-ApplyCandidateRestore requires -RestoreCandidate.'
 }
-if (($InspectRecovery -or $RestoreCandidate) -and ($IngestOnly -or $ContinueAfterSeedApproval -or $Polish -or $ResumeMaterials)) {
+if (($InspectRecovery -or $RestoreCandidate -or $ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) -and ($IngestOnly -or $ContinueAfterSeedApproval -or $Polish -or $ResumeMaterials)) {
     throw 'Recovery inspection and restore are standalone read-only or rollback operations; do not combine them with pipeline execution.'
 }
 if ($ResumeMaterials -and ($Polish -or -not $ContinueAfterSeedApproval)) {
@@ -64,14 +76,18 @@ if (-not (Test-Path -LiteralPath $Scan)) { throw "Scan path does not exist: $Sca
 if (-not (Test-Path -LiteralPath $python)) { throw "Pipeline Python environment is missing: $python" }
 $reliabilityTool = Join-Path $PSScriptRoot 'reliability.py'
 if ($InspectRecovery) {
-    $recoveryArgs = @($scenePath, 'plan', $RecoveryAction, '--candidate', $CandidateId)
+    $recoveryArgs = @($scenePath, 'plan', $RecoveryAction)
+    if ($CandidateId) { $recoveryArgs += @('--candidate', $CandidateId) }
     & $python $reliabilityTool @recoveryArgs
     exit $LASTEXITCODE
 }
 if ($RestoreCandidate) {
-    $recoveryArgs = @($scenePath, 'restore', $CandidateId)
+    if (-not (Test-Path -LiteralPath $scenePath -PathType Container)) {
+        throw "Scene directory is missing: $scenePath"
+    }
+    $recoveryArgs = @($scenePath, 'restore', '--candidate', $CandidateId)
     if ($ApplyCandidateRestore) { $recoveryArgs += '--apply' }
-    & $python $reliabilityTool @recoveryArgs
+    & $python $runtimeSupervisor @recoveryArgs
     exit $LASTEXITCODE
 }
 if (-not (Test-Path -LiteralPath $blenderProxy)) { throw "Docker Blender proxy is missing: $blenderProxy" }
@@ -80,15 +96,7 @@ $actualRevision = (& git -C $upstreamRoot rev-parse HEAD).Trim()
 if ($actualRevision -ne $expectedRevision) {
     throw "Pinned upstream revision mismatch: expected $expectedRevision, found $actualRevision"
 }
-
-# Migrate legacy layout semantics before PipelineRunner can reuse checkpoints.
-# Source baselines and compatible standalone assets remain reusable; stale layout references,
-# stage attestations, and assembled room outputs are archived and invalidated.
-$migrationScript = Join-Path $PSScriptRoot 'migrate_layout_checkpoint.py'
-& $python $migrationScript (Join-Path $outputPath $scanName) --scan $scanName --upstream-root $upstreamRoot
-if ($LASTEXITCODE -ne 0) {
-    throw "Layout checkpoint migration failed; pipeline resume was blocked."
-}
+$env:LR_UPSTREAM_REVISION = $actualRevision
 
 # Fail before invoking agents or model APIs when the Blender engine is unavailable.
 # Use an empty CLI config path because this sandbox cannot read the user's Docker config;
@@ -135,6 +143,88 @@ if (-not $env:LR_LAYOUT_GATEWAY_MAX_TOKENS) { $env:LR_LAYOUT_GATEWAY_MAX_TOKENS 
 $env:LR_RUN_ID = Split-Path -Leaf $runRoot
 if ($ImageBudgetLedger) { $env:LR_IMAGE_BUDGET_LEDGER = $ImageBudgetLedger }
 if ($IngestOnly -and $ContinueAfterSeedApproval) { throw 'Select only one stage boundary.' }
+
+function Invoke-SupervisedPipelineCommand {
+    param([Parameter(Mandatory = $true)][string]$Stage,
+          [string]$Provider,
+          [string]$Renderer,
+          [Parameter(Mandatory = $true)][string[]]$Command)
+    if (-not (Test-Path -LiteralPath $scenePath)) {
+        $null = New-Item -ItemType Directory -Path $scenePath
+    }
+    $sceneItem = Get-Item -LiteralPath $scenePath -Force
+    if ($sceneItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to supervise a scene path that is a symlink or junction: $scenePath"
+    }
+    $timeoutSeconds = if ($env:LR_STAGE_TIMEOUT_SECONDS) { $env:LR_STAGE_TIMEOUT_SECONDS } else { '14400' }
+    $heartbeatSeconds = if ($env:LR_HEARTBEAT_SECONDS) { $env:LR_HEARTBEAT_SECONDS } else { '10' }
+    $supervisorArgs = @($scenePath, 'run', '--stage', $Stage,
+        '--timeout-seconds', $timeoutSeconds, '--heartbeat-seconds', $heartbeatSeconds)
+    if ($Provider) { $supervisorArgs += @('--provider', $Provider) }
+    if ($Renderer) { $supervisorArgs += @('--renderer', $Renderer) }
+    if ($env:LR_CANCEL_FILE) { $supervisorArgs += @('--cancel-file', $env:LR_CANCEL_FILE) }
+    $supervisorArgs += '--'
+    $supervisorArgs += $Command
+    $supervisorOutput = & $python $runtimeSupervisor @supervisorArgs
+    foreach ($line in $supervisorOutput) { Write-Host $line }
+    return [int]$LASTEXITCODE
+}
+
+function Capture-AuthorCandidate {
+    param([Parameter(Mandatory = $true)][string]$Stage,
+          [ValidateSet('checkpoint', 'completed', 'failed', 'interrupted')]
+          [string]$StageStatus = 'completed')
+    $room = Join-Path $scenePath 'realism_authoring\room'
+    if (-not (Test-Path -LiteralPath $room -PathType Container)) { return $null }
+    $captureArgs = @($scenePath, 'capture', '--stage', $Stage,
+        '--stage-status', $StageStatus, '--artifact', 'realism_authoring/room')
+    $latestCandidatePath = Join-Path $scenePath '.reliability\latest_completed.json'
+    if (Test-Path -LiteralPath $latestCandidatePath) {
+        try {
+            $latestCandidate = Get-Content -LiteralPath $latestCandidatePath -Raw | ConvertFrom-Json
+            if ($latestCandidate.candidate_id) { $captureArgs += @('--parent', $latestCandidate.candidate_id) }
+        }
+        catch { Write-Warning "Prior candidate lineage is unreadable; preserving candidate without a parent." }
+    }
+    if (Test-Path -LiteralPath (Join-Path $scenePath 'realism_authoring\room_preview') -PathType Container) {
+        $captureArgs += @('--artifact', 'realism_authoring/room_preview')
+    }
+    $authorAttestation = Join-Path $scenePath '.litereality\spatial_fidelity\author.json'
+    if (Test-Path -LiteralPath $authorAttestation -PathType Leaf) {
+        $captureArgs += @('--artifact', '.litereality/spatial_fidelity/author.json')
+    }
+    $captureOutput = & $python $reliabilityTool @captureArgs
+    if ($LASTEXITCODE -ne 0) { throw "Could not persist the $Stage author candidate; pipeline stage was not started or was not checkpointed." }
+    return (($captureOutput -join "`n") | ConvertFrom-Json).candidate_id
+}
+
+if ($ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) {
+    $action = if ($ResumeValidation) { 'validation' } else { 'quality-control' }
+    $planAction = if ($ResumeValidation) { 'validation' } elseif ($ResumeQualityControl) { 'quality-control' } else { 'author-review' }
+    $reviewScript = Join-Path $PSScriptRoot 'review_candidate.py'
+    $providerLabel = if ($action -eq 'quality-control') { 'configured-quality-provider' } else { $null }
+    $timeoutSeconds = if ($env:LR_STAGE_TIMEOUT_SECONDS) { $env:LR_STAGE_TIMEOUT_SECONDS } else { '14400' }
+    $heartbeatSeconds = if ($env:LR_HEARTBEAT_SECONDS) { $env:LR_HEARTBEAT_SECONDS } else { '10' }
+    $recoveryArgs = @($scenePath, 'recover', '--action', $planAction,
+        '--candidate', $CandidateId, '--stage', "recovery-$action",
+        '--timeout-seconds', $timeoutSeconds, '--heartbeat-seconds', $heartbeatSeconds,
+        '--renderer', 'native-blender')
+    if ($providerLabel) { $recoveryArgs += @('--provider', $providerLabel) }
+    if ($env:LR_CANCEL_FILE) { $recoveryArgs += @('--cancel-file', $env:LR_CANCEL_FILE) }
+    $recoveryArgs += @('--', $python, $reviewScript, $scenePath,
+        '--action', $action, '--parent-candidate', $CandidateId)
+    & $python $runtimeSupervisor @recoveryArgs
+    exit $LASTEXITCODE
+}
+
+# Migrate legacy layout semantics only for normal PipelineRunner entry. Independent candidate
+# review and validation recovery do not rewrite historical layout state.
+$migrationScript = Join-Path $PSScriptRoot 'migrate_layout_checkpoint.py'
+$migrationResult = Invoke-SupervisedPipelineCommand -Stage 'layout-migration' -Command @(
+    $python, $migrationScript, $scenePath, '--scan', $scanName, '--upstream-root', $upstreamRoot)
+if ($migrationResult -ne 0) {
+    throw "Layout checkpoint migration failed; pipeline resume was blocked."
+}
 
 $authoringRoot = Join-Path $scenePath 'realism_authoring'
 $acceptancePath = Join-Path $authoringRoot 'room_preview\author_acceptance.json'
@@ -231,16 +321,31 @@ if ($ContinueAfterSeedApproval -and (Test-Path -LiteralPath $acceptancePath)) {
 Push-Location $repoRoot
 try {
     if ($IngestOnly) {
-        & $python -m litereality_agent.cli run $Scan --use-dino --strict --through ingest --output-root $outputPath
+        $resultCode = Invoke-SupervisedPipelineCommand -Stage 'ingest' -Command @(
+            $python, '-m', 'litereality_agent.cli', 'run', $Scan, '--use-dino', '--strict',
+            '--through', 'ingest', '--output-root', $outputPath)
     }
     elseif ($ContinueAfterSeedApproval) {
+        $null = Capture-AuthorCandidate -Stage 'before-author' -StageStatus 'checkpoint'
         $polishArgs = if ($ResumeMaterials) { @('--materials', '--quality-pass') } elseif ($Polish) { @('--polish', '--quality-pass') } else { @() }
-        & $python (Join-Path $PSScriptRoot "native_render.py") $python -m litereality_agent.cli run $scenePath --from author --through publish --strict --author-provider deepagents --author-profile $authorProfile --output-root $outputPath @polishArgs
+        $authorCommand = @(
+            $python, (Join-Path $PSScriptRoot 'native_render.py'), $python, '-m',
+            'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through',
+            'publish', '--strict', '--author-provider', 'deepagents', '--author-profile',
+            $authorProfile, '--output-root', $outputPath)
+        $authorCommand += $polishArgs
+        $resultCode = Invoke-SupervisedPipelineCommand -Stage 'author-publish' -Provider 'deepagents' -Renderer 'native-blender' -Command $authorCommand
     }
     else {
-        & $python -m litereality_agent.cli run $Scan --use-dino --strict --through seed --output-root $outputPath
+        $resultCode = Invoke-SupervisedPipelineCommand -Stage 'seed' -Command @(
+            $python, '-m', 'litereality_agent.cli', 'run', $Scan, '--use-dino', '--strict',
+            '--through', 'seed', '--output-root', $outputPath)
     }
-    exit $LASTEXITCODE
+    if ($ContinueAfterSeedApproval) {
+        $candidateStatus = if ($resultCode -eq 0) { 'completed' } else { 'failed' }
+        $null = Capture-AuthorCandidate -Stage 'author-publish' -StageStatus $candidateStatus
+    }
+    exit $resultCode
 }
 finally {
     Pop-Location

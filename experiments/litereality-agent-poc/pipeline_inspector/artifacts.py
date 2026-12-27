@@ -202,6 +202,19 @@ class Inspector:
 
         pipeline_path = self.root / ".litereality" / "pipeline.json"
         pipeline = read_json(pipeline_path) if _safe_relative(pipeline_path, self.root) else None
+        reliability_path = self.root / ".reliability" / "progress.json"
+        reliability = read_json(reliability_path) if _safe_relative(reliability_path, self.root) else None
+        if isinstance(reliability, dict):
+            # Keep the inspector payload operational and credential-safe. It never includes
+            # provider messages, environment values, request bodies, or headers.
+            reliability = {key: reliability.get(key) for key in (
+                "run_id", "status", "stage", "substage", "candidate_id", "worker_pid",
+                "provider", "renderer", "operation_started_at", "heartbeat_at",
+                "last_meaningful_progress_at", "last_successful_operation", "usage", "last_error",
+                "stop_reason")}
+            error = reliability.get("last_error")
+            reliability["last_error"] = ({key: error.get(key) for key in ("classification", "exit_code")
+                                          if key in error} if isinstance(error, dict) else None)
         manifest_path = self.root / "scene_init" / "obj_stage" / "manifest.json"
         manifest = read_json(manifest_path) if _safe_relative(manifest_path, self.root) else None
         if not isinstance(manifest, dict):
@@ -346,7 +359,7 @@ class Inspector:
             if generation > self._published_generation:
                 self._published_index = (generation, known)
                 self._published_generation = generation
-        return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "seedValidation": seed_validation, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
+        return {"scan": scan, "runDir": self.root.name, "pipeline": pipeline if isinstance(pipeline, dict) else None, "stages": stage_map, "seedValidation": seed_validation, "reliability": reliability, "objects": object_rows, "counts": {"objects": len(object_rows), "references": completed_refs, "assets3d": available_glb, "confirmed": confirmed}, "room": room, "rooms": rooms, "lastModified": last_mtime, "refreshedAt": datetime.now(timezone.utc).isoformat(), "fileCount": len(files)}
 
     @staticmethod
     def _category(oid: str) -> str:

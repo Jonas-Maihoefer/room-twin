@@ -195,11 +195,17 @@ def ask(role: str, parts: Iterable[str | Path], *, system: str | None = None, ti
         transport: Transport = urllib_transport, max_retries: int = 2,
         sleep: Callable[[float], None] = time.sleep, min_request_interval_s: float = 2.1) -> str:
     """Send one multimodal message to the gateway alias `role`; return the reply text."""
+    if not isinstance(role, str) or not role.strip():
+        raise VLMError("model role is empty; request was not sent")
+    role = role.strip()
+    parts = list(parts)
+    alias = route_alias(role, sum(isinstance(value, Path) for value in parts))
+    model_id = MODEL_BY_ROLE.get(alias)
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise VLMError(f"unsupported or empty model identifier for role {role!r}; request was not sent")
     base, key = settings()
     ctx = ctx or default_context()
     log = log or default_log()
-    parts = list(parts)
-    alias = route_alias(role, sum(isinstance(value, Path) for value in parts))
     messages = []
     if system:
         messages.append({"role": "system", "content": system})

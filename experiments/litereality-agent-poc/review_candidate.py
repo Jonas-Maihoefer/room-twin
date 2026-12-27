@@ -1,0 +1,219 @@
+"""Run only independent author quality review or deterministic spatial validation."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+from reliability import (capture_candidate, promote, record_review, record_validation)
+from runtime import classify_provider_error
+
+
+def _fingerprint(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _checkpoint(scene: Path, context, *, stage: str, parent: str | None) -> dict:
+    artifacts = [Path("realism_authoring/room")]
+    preview = Path("realism_authoring/room_preview")
+    acceptance = Path("realism_authoring/acceptance")
+    if (scene / preview).is_dir():
+        artifacts.append(preview)
+    if (scene / acceptance).is_dir():
+        artifacts.append(acceptance)
+    attestation = Path(".litereality/spatial_fidelity/author.json")
+    if (scene / attestation).is_file():
+        artifacts.append(attestation)
+    configuration = {key: os.environ.get(key) for key in (
+        "LR_QUALITY_PROVIDER", "LR_QUALITY_MODEL", "LR_AUTHOR_PROVIDER",
+        "LR_AUTHOR_RENDER_RES_DIV", "LITEREALITY_BLENDER") if os.environ.get(key)}
+    config_bytes = json.dumps(configuration, sort_keys=True).encode("utf-8")
+    blend = context.preview_dir / "Room.blend"
+    render = {"renderer": "native-blender"}
+    if blend.is_file():
+        render["blend_sha256"] = _fingerprint(blend)
+    return capture_candidate(
+        scene, artifacts, stage=stage, parent=parent,
+        source_fingerprint=_fingerprint(scene / "scene.json"),
+        configuration_fingerprint=hashlib.sha256(config_bytes).hexdigest(),
+        render_provenance=render,
+        model_ids={"quality_provider": configuration.get("LR_QUALITY_PROVIDER", "configured"),
+                   "quality_model": configuration.get("LR_QUALITY_MODEL", "provider-configured")},
+    )
+
+
+def _provider_failure(error: object) -> str | None:
+    text = str(error or "")
+    match = re.search(r"\bHTTP(?: status)?\s*(\d{3})\b", text, re.IGNORECASE)
+    status = int(match.group(1)) if match else None
+    failure = classify_provider_error(
+        status=status, message=text,
+        timed_out=any(term in text.casefold() for term in ("timeout", "timed out")),
+        connection_error=any(term in text.casefold() for term in ("connection refused", "connection reset", "network")),
+        empty_response="empty response" in text.casefold(),
+        malformed_response=any(term in text.casefold() for term in ("jsondecode", "malformed response", "invalid json")),
+    )
+    return failure.classification if failure.classification != "unknown_provider_error" else None
+
+
+def _mark_author_recovered(context, result: dict, candidate_id: str) -> None:
+    """Publish the author stage only after independent acceptance and strict spatial pass."""
+    state_path = context.state_path
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {
+            "version": 1, "scan": context.scan, "stages": {}}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Pipeline stage state is unreadable; author recovery was not published: {exc}") from exc
+    stages = state.setdefault("stages", {})
+    if not isinstance(stages, dict):
+        raise RuntimeError("Pipeline stage state is malformed; author recovery was not published")
+    stages["author"] = {
+        "stage": "author", "status": "completed", "duration_seconds": 0.0,
+        "artifacts": {"room": str(context.authored_room),
+                      "acceptance": str(context.preview_dir / "author_acceptance.json")},
+        "warnings": [], "error": None,
+        "details": {"recovered_review_only": True, "candidate_id": candidate_id,
+                    "acceptance": result},
+        "input_options": {"profile": "resume", "provider": "deepagents",
+                          "materials": True, "quality_pass": True},
+    }
+    _atomic_json(state_path, state)
+
+
+def _atomic_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
+    try:
+        from litereality_agent.pipeline.context import RunContext
+        from litereality_agent.pipeline.realism_authoring.acceptance import finish
+        from litereality_agent.pipeline.room_qc.validate import validate
+        from litereality_agent.pipeline.support import run_module
+    except ImportError as exc:
+        raise RuntimeError(f"Pinned LiteReality-Agent environment is unavailable: {exc}") from exc
+
+    scene = scene.resolve(strict=True)
+    if not (scene / "scene.json").is_file():
+        raise RuntimeError(f"Scene package metadata is missing: {scene / 'scene.json'}")
+    context = RunContext.resolve(str(scene))
+    recipe = context.authored_room / "Room.py"
+    if not recipe.is_file():
+        raise RuntimeError(
+            f"Authored Room.py is missing at {recipe}; review recovery cannot reuse this candidate. "
+            "Repeat the author stage. Accepted seed/reconstruction outputs remain available for reuse."
+        )
+    preview = context.preview_dir
+
+    before = _checkpoint(scene, context, stage=f"before-{action}", parent=parent_candidate)
+
+    with patch.dict(os.environ, context.environment, clear=True):
+        if action == "validation":
+            rc, log = run_module(
+                context, "litereality_agent.room_ops.compile.build_from_room",
+                ["--room", context.authored_room, "--out", preview, "--regenerate"],
+                log_name="recovery_validation_build",
+            )
+            if rc:
+                result = {"status": "failed", "passed": False, "error": f"scene build failed; see {log}"}
+            else:
+                result = validate(context.authored_room, preview)
+                result = {"status": "passed" if result.get("pass") is True else "failed",
+                          "passed": result.get("pass") is True, "validation": result}
+            report_path = context.authoring_root / "acceptance" / "recovery_validation.json"
+            _atomic_json(report_path, result)
+            if result.get("passed"):
+                try:
+                    from spatial_fidelity.pipeline import gate_stage
+                    result["spatial_fidelity"] = gate_stage(context, "author")
+                except Exception as exc:
+                    result["passed"] = False
+                    result["status"] = "failed"
+                    result["spatial_fidelity_error"] = f"{type(exc).__name__}: {exc}"
+                    _atomic_json(report_path, result)
+            after = _checkpoint(scene, context, stage="validation", parent=before["candidate_id"])
+            record_validation(scene, after["candidate_id"],
+                              status="passed" if result.get("passed") else "failed", result=result)
+            return result
+
+        result = finish(context, {"repair_rounds": 0, "repair_steps": 1,
+                                  "repair_seconds": 1, "provider": None})
+        try:
+            if result.get("accepted") is True:
+                from spatial_fidelity.pipeline import gate_stage
+                result["spatial_fidelity"] = gate_stage(context, "author")
+        except Exception as exc:
+            result["accepted"] = False
+            result["status"] = "needs_repair"
+            result["error"] = f"spatial validation failed: {type(exc).__name__}: {exc}"
+        if result.get("accepted") is not True:
+            result["accepted"] = False
+        _atomic_json(preview / "author_acceptance.json", result)
+        after = _checkpoint(scene, context, stage="quality-control", parent=before["candidate_id"])
+        review_result = {}
+        review_path = result.get("review")
+        if review_path:
+            try:
+                review_result = json.loads(Path(review_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                review_result = {}
+        provider_error = _provider_failure(result.get("error"))
+        if provider_error:
+            review_status = "provider_error"
+            review_result = {"classification": provider_error}
+        elif isinstance(review_result, dict) and review_result:
+            review_status = "passed" if review_result.get("pass") is True else "failed"
+        else:
+            review_status = "pending"
+        record_review(scene, after["candidate_id"], status=review_status, result=review_result)
+        spatial = result.get("spatial_fidelity")
+        validation_status = "passed" if isinstance(spatial, dict) and spatial.get("passed") is True else "failed" if result.get("support_pass") is False else "pending"
+        record_validation(scene, after["candidate_id"], status=validation_status,
+                          result=spatial if isinstance(spatial, dict) else None)
+        if result.get("accepted") is True and (review_status != "passed" or validation_status != "passed"):
+            result["accepted"] = False
+            result["status"] = "needs_repair"
+            result["error"] = "acceptance evidence is incomplete; candidate was not promoted"
+            _atomic_json(preview / "author_acceptance.json", result)
+        if review_status == "passed":
+            try:
+                promote(scene, after["candidate_id"], kind="best_reviewed")
+            except Exception as exc:
+                result["best_reviewed_promotion"] = f"not promoted: {exc}"
+        if result.get("accepted") is True and review_status == "passed" and validation_status == "passed":
+            promote(scene, after["candidate_id"], kind="accepted")
+            _mark_author_recovered(context, result, after["candidate_id"])
+        result["checkpoint_candidate"] = after["candidate_id"]
+        return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scene", type=Path)
+    parser.add_argument("--action", choices=["quality-control", "validation"], required=True)
+    parser.add_argument("--parent-candidate")
+    args = parser.parse_args(argv)
+    try:
+        result = run(args.scene, args.action, args.parent_candidate)
+    except Exception as exc:
+        print(json.dumps({"status": "failed", "error": f"{type(exc).__name__}: {exc}"}, indent=2))
+        return 2
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if (result.get("accepted") is True if args.action == "quality-control" else result.get("passed") is True) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

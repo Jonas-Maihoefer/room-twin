@@ -54,6 +54,24 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(d["objects"], [])
         self.assertIsNone(d["room"])
         self.assertIsNone(d["pipeline"])
+        self.assertIsNone(d["reliability"])
+
+    def test_reliability_progress_is_reported_without_raw_error_text(self):
+        path = self.root / ".reliability/progress.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({
+            "run_id": "run-1", "status": "running", "stage": "author",
+            "substage": "review", "candidate_id": "candidate-1", "worker_pid": 12,
+            "provider": "gateway", "renderer": "native-blender", "heartbeat_at": "now",
+            "last_meaningful_progress_at": "then", "usage": {"requests": 2},
+            "last_error": {"classification": "gateway_502", "detail": "SECRET TOKEN"},
+            "stop_reason": None,
+        }), encoding="utf-8")
+        report = self.snapshot()["reliability"]
+        self.assertEqual("author", report["stage"])
+        self.assertEqual("gateway_502", report["last_error"]["classification"])
+        self.assertNotIn("detail", report["last_error"])
+        self.assertNotIn("SECRET TOKEN", json.dumps(report))
 
     def test_partial_run_and_new_object_appears(self):
         crop = self.root / "scene_init/obj_stage/object_init/input/parsed_images/Scan/Chair0/crop.jpg"

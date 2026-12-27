@@ -51,6 +51,28 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         self.assertEqual("provider_error", plan["review_status"])
         self.assertNotEqual("failed", plan["review_status"])
 
+    def test_completed_pipeline_checkpoint_records_review_and_strict_validation(self):
+        preview = self.root / "realism_authoring/room_preview"
+        preview.mkdir(parents=True)
+        review = self.root / "realism_authoring/acceptance/visual_review.json"
+        review.parent.mkdir(parents=True)
+        review.write_text(json.dumps({"pass": True, "score": 9,
+                                      "all_objects_reviewed": True, "issues": []}), encoding="utf-8")
+        (preview / "author_acceptance.json").write_text(json.dumps({
+            "accepted": True, "visual_pass": True, "review": str(review),
+        }), encoding="utf-8")
+        attestation = self.root / ".litereality/spatial_fidelity/author.json"
+        attestation.parent.mkdir(parents=True)
+        attestation.write_text(json.dumps({"stage": "author", "passed": True,
+                                           "validator": "room-twin-spatial-fidelity/4"}), encoding="utf-8")
+        candidate = capture_candidate(self.root, [self.room, preview, attestation],
+                                      stage="author-publish", candidate_id="accepted-run")
+        verified = verify_candidate(self.root, candidate["candidate_id"])
+        self.assertEqual("passed", verified["review"]["status"])
+        self.assertEqual("passed", verified["validation"]["status"])
+        accepted = json.loads((self.root / ".reliability/accepted.json").read_text())
+        self.assertEqual("accepted-run", accepted["candidate_id"])
+
     def test_missing_texture_blob_blocks_recovery_with_diagnostic(self):
         candidate = self.capture(candidate_id="materials-texture")
         texture = next(item for item in candidate["artifacts"] if item["path"].endswith("albedo.png"))
@@ -115,6 +137,19 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         restore_candidate(self.root, candidate["candidate_id"], dry_run=False)
         self.assertEqual("scene = 'first'\n", (self.room / "Room.py").read_text(encoding="utf-8"))
         self.assertTrue(verify_candidate(self.root, candidate["candidate_id"]))
+        self.assertTrue(list((self.root / ".reliability/candidates").glob("pre-restore-*/manifest.json")))
+
+    def test_restore_archives_and_removes_untracked_later_files(self):
+        candidate = self.capture(candidate_id="exact-tree")
+        extra = self.room / "textures" / "untracked-later.png"
+        extra.write_bytes(b"later output")
+        paths = restore_candidate(self.root, candidate["candidate_id"], dry_run=True)
+        self.assertTrue(any("remove extra:" in item for item in paths))
+        restore_candidate(self.root, candidate["candidate_id"], dry_run=False)
+        self.assertFalse(extra.exists())
+        archived = [path for path in (self.root / ".reliability/objects").glob("*/*")
+                    if path.is_file()]
+        self.assertTrue(any(path.read_bytes() == b"later output" for path in archived))
 
     def test_accepted_requires_review_and_spatial_validation(self):
         candidate = self.capture(candidate_id="accept-gates")
@@ -134,6 +169,14 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         self.assertTrue(verify_candidate(self.root, candidate["candidate_id"]))
         with self.assertRaises(RecoveryError):
             verify_candidate(self.root, "interrupted")
+
+    def test_failed_attempt_cannot_replace_latest_completed_candidate(self):
+        completed = self.capture(candidate_id="completed-stage")
+        failed = capture_candidate(self.root, [self.room], stage="author", stage_status="failed",
+                                   candidate_id="failed-stage")
+        self.assertEqual("failed", failed["stage_status"])
+        pointer = json.loads((self.root / ".reliability/latest_completed.json").read_text())
+        self.assertEqual(completed["candidate_id"], pointer["candidate_id"])
 
     def test_legacy_run_is_reported_without_mutation(self):
         (self.root / "realism_authoring/legacy-note.txt").write_text("legacy", encoding="utf-8")

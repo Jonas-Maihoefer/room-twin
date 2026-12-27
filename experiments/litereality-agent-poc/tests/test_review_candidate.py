@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import review_candidate  # noqa: E402
+
+
+class ReviewOnlyRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="room-twin-review-")
+        self.scene = Path(self.temp.name) / "scan"
+        self.scene.mkdir()
+        (self.scene / "scene.json").write_text("{}", encoding="utf-8")
+        room = self.scene / "realism_authoring/room"
+        room.mkdir(parents=True)
+        (room / "Room.py").write_text("SHELL = {}\n", encoding="utf-8")
+        self.context = types.SimpleNamespace(
+            scene_dir=self.scene,
+            authored_room=room,
+            preview_dir=self.scene / "realism_authoring/room_preview",
+            authoring_root=self.scene / "realism_authoring",
+            state_path=self.scene / ".litereality/pipeline.json",
+            scan="scan",
+            environment={},
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def modules(self, finish=None, validation=None, gate=None, run_module=None):
+        packages = {}
+        for name in (
+            "litereality_agent", "litereality_agent.pipeline",
+            "litereality_agent.pipeline.realism_authoring",
+            "litereality_agent.pipeline.room_qc", "litereality_agent.pipeline.support",
+            "spatial_fidelity", "spatial_fidelity.pipeline",
+        ):
+            packages[name] = types.ModuleType(name)
+            packages[name].__path__ = []
+        context_module = types.ModuleType("litereality_agent.pipeline.context")
+        context_module.RunContext = types.SimpleNamespace(resolve=lambda _scene: self.context)
+        acceptance = types.ModuleType("litereality_agent.pipeline.realism_authoring.acceptance")
+        acceptance.finish = finish or (lambda *_args: {})
+        validate_module = types.ModuleType("litereality_agent.pipeline.room_qc.validate")
+        validate_module.validate = validation or (lambda *_args: {"pass": True})
+        support = types.ModuleType("litereality_agent.pipeline.support")
+        support.run_module = run_module or (lambda *_args, **_kwargs: (0, "build.log"))
+        packages["spatial_fidelity.pipeline"].gate_stage = gate or (lambda *_args: {"passed": True})
+        packages.update({
+            "litereality_agent.pipeline.context": context_module,
+            "litereality_agent.pipeline.realism_authoring.acceptance": acceptance,
+            "litereality_agent.pipeline.room_qc.validate": validate_module,
+            "litereality_agent.pipeline.support": support,
+        })
+        return packages
+
+    def test_quality_recovery_calls_review_and_never_author_materials(self):
+        calls = []
+        def finish(context, options):
+            calls.append((context, options))
+            return {"accepted": False, "status": "needs_repair"}
+        with patch.dict(sys.modules, self.modules(finish=finish)):
+            result = review_candidate.run(self.scene, "quality-control")
+        self.assertFalse(result["accepted"])
+        self.assertEqual(1, len(calls))
+        self.assertEqual(0, calls[0][1]["repair_rounds"])
+        self.assertFalse(calls[0][1].get("materials", False))
+        self.assertFalse(calls[0][1].get("refine_objects", False))
+
+    def test_validation_recovery_uses_strict_spatial_gate_without_model_review(self):
+        calls = []
+        def validate(room, preview):
+            calls.append("validate")
+            return {"pass": True}
+        with patch.dict(sys.modules, self.modules(validation=validate)):
+            result = review_candidate.run(self.scene, "validation")
+        self.assertTrue(result["passed"])
+        self.assertEqual(["validate"], calls)
+        self.assertTrue((self.scene / "realism_authoring/acceptance/recovery_validation.json").is_file())
+
+    def test_completed_review_marks_author_reusable_only_after_strict_spatial_gate(self):
+        review_path = self.scene / "realism_authoring/acceptance/mock-review.json"
+        review_path.parent.mkdir(parents=True, exist_ok=True)
+        review_path.write_text('{"pass": true, "score": 9, "issues": [], "all_objects_reviewed": true}', encoding="utf-8")
+        def finish(_context, options):
+            self.assertEqual(0, options["repair_rounds"])
+            self.context.preview_dir.mkdir(exist_ok=True)
+            return {"accepted": True, "status": "accepted", "support_pass": True,
+                    "visual_pass": True, "review": str(review_path)}
+        with patch.dict(sys.modules, self.modules(finish=finish)):
+            result = review_candidate.run(self.scene, "quality-control", "materials-parent")
+        self.assertTrue(result["accepted"])
+        state = __import__("json").loads(self.context.state_path.read_text(encoding="utf-8"))
+        self.assertEqual("completed", state["stages"]["author"]["status"])
+        candidate_id = __import__("json").loads(
+            (self.scene / ".reliability/latest_completed.json").read_text(encoding="utf-8"))["candidate_id"]
+        manifest = __import__("json").loads(
+            (self.scene / ".reliability/candidates" / candidate_id / "manifest.json").read_text(encoding="utf-8"))
+        before = __import__("json").loads(
+            (self.scene / ".reliability/candidates" / manifest["parent_candidate"] / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual("materials-parent", before["parent_candidate"])
+
+    def test_gateway_502_is_checkpointed_as_provider_error_not_negative_review(self):
+        def finish(_context, _options):
+            return {"accepted": False, "status": "needs_repair", "support_pass": True,
+                    "error": "HTTP 502 Bad Gateway"}
+        with patch.dict(sys.modules, self.modules(finish=finish)):
+            result = review_candidate.run(self.scene, "quality-control", "materials-parent")
+        self.assertFalse(result["accepted"])
+        candidate_id = result["checkpoint_candidate"]
+        manifest = __import__("json").loads(
+            (self.scene / ".reliability/candidates" / candidate_id / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual("provider_error", manifest["review"]["status"])
+        self.assertEqual("gateway_502", manifest["review"]["result"]["classification"])
+
+
+if __name__ == "__main__":
+    unittest.main()

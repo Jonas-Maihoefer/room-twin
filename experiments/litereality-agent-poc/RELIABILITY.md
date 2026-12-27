@@ -15,13 +15,21 @@ completed candidate. `verify` checks every blob before recovery. Missing texture
 blobs, unsafe paths and unsupported metadata fail closed. Legacy runs are inspected without
 being migrated or rewritten; a recovery plan reports that metadata is absent.
 
+For ordinary author continuation, the PowerShell launcher captures a pre-author checkpoint
+before it starts the author/polish command. After the process exits it captures the current
+room and previews with `stage_status` set to `completed` or `failed`. A failed attempt remains
+selectable for review-only recovery but never advances `latest_completed`. Independent review
+and validation write a before checkpoint and a new after checkpoint with the review or
+validation result. Candidates retain their full artifact inventory and lineage.
+
 Use the isolated experiment Python environment and the run's authoring root:
 
 ```powershell
 $python = Resolve-Path experiments/litereality-agent-poc/.venv/Scripts/python.exe
 $run = 'D:\room-twin\runs\office-room'
 & $python experiments/litereality-agent-poc/reliability.py $run capture `
-  --stage materials --artifact realism_authoring/room --artifact realism_authoring/room_preview
+  --stage materials --stage-status completed `
+  --artifact realism_authoring/room --artifact realism_authoring/room_preview
 & $python experiments/litereality-agent-poc/reliability.py $run list
 & $python experiments/litereality-agent-poc/reliability.py $run verify materials-<candidate-id>
 ```
@@ -66,11 +74,13 @@ enforces gates using recorded results. A newer candidate never replaces a best-r
 pointer just by being newer. Rollback uses `restore` and leaves rejected/interrupted evidence
 in the registry.
 
-The current native launcher resumes the upstream `author` stage as a unit. It does not yet
-provide an independently executable quality-control-only or validation-only pipeline
-boundary. `run_pipeline.ps1 -InspectRecovery` is a read-only plan command; it does not resume
-review. Do not treat the inspection plan as evidence that those stages ran, and do not run a
-full author continuation when only review is intended.
+The upstream `author` stage combines authoring, optional refinement/materials, and final
+acceptance. The launcher now has explicit recovery commands that bypass that stage and call
+only the pinned acceptance reviewer or deterministic validator after verifying and restoring
+the selected candidate. Quality review makes a fresh strict build and capture comparison so
+the review evidence belongs to the selected scene. It does not rerun authoring, refinement or
+materials. Validation recovery also rebuilds before checking and records the canonical Room
+Twin spatial attestation. Neither recovery path changes the accepted seed or publishes a room.
 
 When using the established PowerShell launcher with its configured pipeline environment:
 
@@ -82,6 +92,92 @@ When using the established PowerShell launcher with its configured pipeline envi
 # Add -ApplyCandidateRestore only after inspecting the read-only list above.
 ```
 
-These are supported inspection and restore commands, not quality-review execution commands.
-The standalone Python command remains useful when the normal pipeline environment is
-unavailable because the reliability module has no third-party dependencies.
+These are supported inspection and restore commands. Review and validation continuation use:
+
+```powershell
+.\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
+  -ResumeAuthorReview -CandidateId $candidate
+.\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
+  -ResumeQualityControl -CandidateId $candidate
+.\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
+  -ResumeValidation -CandidateId $candidate
+```
+
+`-ResumeAuthorReview` and `-ResumeQualityControl` both run the independent acceptance review
+boundary; they are named for the recovery point the operator is resuming. `-ResumeValidation`
+does not call a model. Each requires explicit candidate selection, checks candidate blobs first,
+and restores the exact listed artifacts before running. A completed materials candidate can be
+recovered after an HTTP 502 by using `-ResumeAuthorReview`; the 502 is not recorded as a negative
+visual verdict. The command creates a new review/build attempt and keeps the selected candidate
+and prior failure evidence.
+
+Practical HTTP 502 recovery after a materials pass:
+
+```powershell
+$scan = 'D:\room-twin\scans\office-room'
+$output = 'D:\room-twin\runs\office-room\output'
+$scene = Join-Path $output (Split-Path -Leaf $scan)
+$python = Resolve-Path experiments/litereality-agent-poc/.venv/Scripts/python.exe
+& $python experiments/litereality-agent-poc/reliability.py $scene list
+$candidate = 'author-publish-<id-from-list>'
+.\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
+  -ResumeAuthorReview -CandidateId $candidate
+```
+
+If the independent review passes, continue to publication with the same successful materials
+options. The recovered author stage is recorded with those options so the normal runner reuses
+it after rechecking acceptance and the strict spatial attestation:
+
+```powershell
+.\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
+  -ContinueAfterSeedApproval -ResumeMaterials
+```
+
+For a historical Office Room-style materials pass without `.reliability/candidates`, first run
+`-InspectRecovery` and confirm it reports legacy artifacts. After the other writer has stopped,
+capture the existing `realism_authoring/room` and `room_preview` with the standalone `capture`
+command above, then inspect and select that candidate. The migration and inspection commands
+do not write candidate metadata into a historical run. This recovery is compatible only when
+the room recipe and every referenced texture are present; missing dependencies are reported
+and block review reuse.
+
+## Runtime supervision, provider failures and budgets
+
+The native launcher now runs each pipeline subprocess through `runtime.py`. The supervisor
+records a run ID, owner PID, stage, start/end times, heartbeat, terminal status, duration,
+exit code and timeout/cancellation reason under `<run>/.reliability/`. It holds an OS-backed
+exclusive run lock, so another launcher cannot write the same run concurrently. A stale lock
+file is reclaimable when its OS lock is no longer held. Set `LR_STAGE_TIMEOUT_SECONDS` and
+`LR_HEARTBEAT_SECONDS` to tune bounds; `LR_CANCEL_FILE` names a file whose creation requests
+graceful cancellation of the owned child. Defaults are 14,400 seconds per launcher operation
+and 10 seconds per heartbeat. Heartbeats show liveness; `last_meaningful_progress_at` is
+updated only at recorded operation boundaries.
+
+The supervisor does not detach itself from PowerShell, and timeout termination currently
+targets the owned direct child process. Do not rely on it to survive termination of its own
+launcher process or to reap arbitrary descendants. Blender/Docker renderer lifecycle
+integration still needs an owned process-tree boundary before claiming those guarantees.
+
+`runtime.py` provides reusable structured provider classifications (including HTTP 502,
+quota exhaustion, authentication, context length, policy rejection, malformed/empty output,
+timeouts and unsupported capabilities), bounded exponential backoff, persistent usage
+accounting, and normalized operation-loop detection. `UsageBudget` preserves measured,
+estimated or unavailable usage and can enforce request/token/iteration/runtime/cost limits;
+monetary cost remains null unless a provider reports trustworthy usage. `LoopDetector`
+ignores request IDs, timestamps and filenames and persists equivalent-operation/stall counts.
+These APIs are deterministic and offline. They are not yet wired into every upstream
+authoring/tool boundary, so they do not claim complete model-request or author-loop
+enforcement in the pinned pipeline.
+
+Set `LR_BUDGET_REQUESTS`, `LR_BUDGET_RETRY_REQUESTS`, `LR_BUDGET_INPUT_TOKENS`,
+`LR_BUDGET_OUTPUT_TOKENS`, `LR_BUDGET_ITERATIONS`, `LR_BUDGET_RUNTIME_SECONDS`, and
+`LR_BUDGET_COST_USD` to nonnegative limits. The launcher supervisor accounts measured wall
+runtime across restarts and stops before starting a new operation after the overall limit is
+exhausted. Request/token/iteration/cost counters are available through the persistent ledger
+API but still need request-boundary wiring before those environment limits can be claimed as
+enforced by every provider path.
+
+The existing model gateway remains the request-path authority: it already bounds retries,
+honors `Retry-After`, distinguishes explicit quota exhaustion, retains explicit role/model
+selection and logs request/usage records. Its existing image client persists its own budget
+reservations. The new runtime layer does not change model preference or reasoning settings.
