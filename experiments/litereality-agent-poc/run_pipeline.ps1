@@ -18,6 +18,17 @@ param(
 
     [switch]$ResumeMaterials,
 
+    [switch]$InspectRecovery,
+
+    [ValidateSet('author-review', 'quality-control', 'validation', 'rollback')]
+    [string]$RecoveryAction = 'author-review',
+
+    [string]$CandidateId,
+
+    [switch]$RestoreCandidate,
+
+    [switch]$ApplyCandidateRestore,
+
     [string]$ImageBudgetLedger
 )
 
@@ -27,11 +38,22 @@ if (-not $RoomPlanSource) { $RoomPlanSource = Join-Path $repoRoot 'backend\testd
 $python = (Resolve-Path (Join-Path $PSScriptRoot '.venv\Scripts\python.exe')).Path
 $blenderProxy = (Resolve-Path (Join-Path $PSScriptRoot 'docker-blender.cmd')).Path
 $outputPath = (Resolve-Path $OutputRoot).Path
+$scanName = Split-Path -Leaf $Scan
+$scenePath = Join-Path $outputPath $scanName
 $runRoot = Split-Path -Parent $outputPath
 $upstreamRoot = if ($env:LR_UPSTREAM_ROOT) {
     (Resolve-Path -LiteralPath $env:LR_UPSTREAM_ROOT).Path
 } else {
     Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
+}
+if (($InspectRecovery -or $RestoreCandidate) -and -not $CandidateId) {
+    throw '-InspectRecovery and -RestoreCandidate require -CandidateId.'
+}
+if ($ApplyCandidateRestore -and -not $RestoreCandidate) {
+    throw '-ApplyCandidateRestore requires -RestoreCandidate.'
+}
+if (($InspectRecovery -or $RestoreCandidate) -and ($IngestOnly -or $ContinueAfterSeedApproval -or $Polish -or $ResumeMaterials)) {
+    throw 'Recovery inspection and restore are standalone read-only or rollback operations; do not combine them with pipeline execution.'
 }
 if ($ResumeMaterials -and ($Polish -or -not $ContinueAfterSeedApproval)) {
     throw 'Use -ResumeMaterials with -ContinueAfterSeedApproval and without -Polish.'
@@ -40,6 +62,18 @@ $expectedRevision = '28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1'
 
 if (-not (Test-Path -LiteralPath $Scan)) { throw "Scan path does not exist: $Scan" }
 if (-not (Test-Path -LiteralPath $python)) { throw "Pipeline Python environment is missing: $python" }
+$reliabilityTool = Join-Path $PSScriptRoot 'reliability.py'
+if ($InspectRecovery) {
+    $recoveryArgs = @($scenePath, 'plan', $RecoveryAction, '--candidate', $CandidateId)
+    & $python $reliabilityTool @recoveryArgs
+    exit $LASTEXITCODE
+}
+if ($RestoreCandidate) {
+    $recoveryArgs = @($scenePath, 'restore', $CandidateId)
+    if ($ApplyCandidateRestore) { $recoveryArgs += '--apply' }
+    & $python $reliabilityTool @recoveryArgs
+    exit $LASTEXITCODE
+}
 if (-not (Test-Path -LiteralPath $blenderProxy)) { throw "Docker Blender proxy is missing: $blenderProxy" }
 if (-not (Test-Path -LiteralPath $upstreamRoot)) { throw "Pinned upstream checkout is missing: $upstreamRoot" }
 $actualRevision = (& git -C $upstreamRoot rev-parse HEAD).Trim()
@@ -50,7 +84,6 @@ if ($actualRevision -ne $expectedRevision) {
 # Migrate legacy layout semantics before PipelineRunner can reuse checkpoints.
 # Source baselines and compatible standalone assets remain reusable; stale layout references,
 # stage attestations, and assembled room outputs are archived and invalidated.
-$scanName = Split-Path -Leaf $Scan
 $migrationScript = Join-Path $PSScriptRoot 'migrate_layout_checkpoint.py'
 & $python $migrationScript (Join-Path $outputPath $scanName) --scan $scanName --upstream-root $upstreamRoot
 if ($LASTEXITCODE -ne 0) {
@@ -103,7 +136,6 @@ $env:LR_RUN_ID = Split-Path -Leaf $runRoot
 if ($ImageBudgetLedger) { $env:LR_IMAGE_BUDGET_LEDGER = $ImageBudgetLedger }
 if ($IngestOnly -and $ContinueAfterSeedApproval) { throw 'Select only one stage boundary.' }
 
-$scenePath = Join-Path $outputPath $scanName
 $authoringRoot = Join-Path $scenePath 'realism_authoring'
 $acceptancePath = Join-Path $authoringRoot 'room_preview\author_acceptance.json'
 $resumeSummaryPath = Join-Path $authoringRoot 'room\author_resume_summary.md'
