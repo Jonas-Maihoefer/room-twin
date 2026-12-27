@@ -86,6 +86,10 @@ class RuntimeReliabilityTests(unittest.TestCase):
     def test_recover_cli_verifies_restores_and_runs_review_under_one_lock(self):
         room = self.root / "realism_authoring/room"
         room.mkdir(parents=True)
+        (self.root / "scene.json").write_text('{"fixture":true}', encoding="utf-8")
+        textures = room / "textures"
+        textures.mkdir()
+        (textures / "albedo.png").write_bytes(b"fixture texture")
         recipe = room / "Room.py"
         recipe.write_text("original", encoding="utf-8")
         candidate = capture_candidate(self.root, [room], stage="materials", candidate_id="recovery-target")
@@ -102,6 +106,10 @@ class RuntimeReliabilityTests(unittest.TestCase):
     def test_recovery_progress_keeps_selected_candidate_not_latest_completed(self):
         room = self.root / "realism_authoring/room"
         room.mkdir(parents=True)
+        (self.root / "scene.json").write_text('{"fixture":true}', encoding="utf-8")
+        textures = room / "textures"
+        textures.mkdir()
+        (textures / "albedo.png").write_bytes(b"fixture texture")
         recipe = room / "Room.py"
         recipe.write_text("selected", encoding="utf-8")
         selected = capture_candidate(self.root, [room], stage="materials", candidate_id="selected")
@@ -115,6 +123,27 @@ class RuntimeReliabilityTests(unittest.TestCase):
         self.assertEqual(0, code)
         progress = json.loads((self.root / ".reliability/progress.json").read_text(encoding="utf-8"))
         self.assertEqual("selected", progress["candidate_id"])
+
+    def test_candidate_replacement_after_planning_blocks_worker_launch(self):
+        room = self.root / "realism_authoring/room"
+        room.mkdir(parents=True)
+        (self.root / "scene.json").write_text('{"fixture":true}', encoding="utf-8")
+        textures = room / "textures"
+        textures.mkdir()
+        (textures / "albedo.png").write_bytes(b"fixture texture")
+        (room / "Room.py").write_text("SCENE = {}\n", encoding="utf-8")
+        candidate = capture_candidate(self.root, [room], stage="materials", candidate_id="replace-race")
+        safe = {"safe_to_run": True, "candidate": candidate["candidate_id"], "missing_evidence": []}
+        replaced = {"safe_to_run": False, "candidate": candidate["candidate_id"],
+                    "missing_evidence": ["candidate manifest changed during planning"]}
+        with patch("runtime.recovery_plan", side_effect=[safe, replaced]), \
+             patch("runtime.supervise_process") as worker:
+            code = runtime_main([
+                str(self.root), "recover", "--action", "author-review", "--candidate", "replace-race",
+                "--stage", "review", "--", sys.executable, "-c", "raise SystemExit(99)",
+            ])
+        self.assertEqual(2, code)
+        worker.assert_not_called()
 
     def test_capture_cli_uses_same_exclusive_run_lock(self):
         room = self.root / "realism_authoring/room"

@@ -480,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("command", nargs=argparse.REMAINDER)
     recover = sub.add_parser("recover", help="verify, restore and resume a candidate under one run lock")
     recover.add_argument("--action", dest="recovery_action",
-                         choices=["author-review", "quality-control", "validation", "rollback"], required=True)
+                         choices=["author-review", "quality-control", "validation", "rollback", "publication"], required=True)
     recover.add_argument("--candidate", required=True)
     recover.add_argument("--stage", required=True)
     recover.add_argument("--timeout-seconds", type=float, default=None)
@@ -510,7 +510,16 @@ def main(argv: list[str] | None = None) -> int:
                 if not command:
                     parser.error("recover requires a command after --")
                 plan = recovery_plan(args.run_root, args.recovery_action, args.candidate)
+                if plan.get("safe_to_run") is not True:
+                    gaps = "; ".join(plan.get("missing_evidence", []))
+                    raise RecoveryError(f"Candidate {args.candidate} is not safe for {args.recovery_action}: {gaps}")
                 restored = restore_candidate(args.run_root, args.candidate, dry_run=False)
+                # The run lock prevents cooperative writers; repeat the full check after
+                # restoration so changed metadata or dependencies cannot race launch.
+                confirmed = recovery_plan(args.run_root, args.recovery_action, args.candidate)
+                if confirmed.get("safe_to_run") is not True or confirmed.get("candidate") != plan.get("candidate"):
+                    gaps = "; ".join(confirmed.get("missing_evidence", []))
+                    raise RecoveryError(f"Candidate changed before execution: {gaps or 'identity mismatch'}")
                 print(json.dumps({"recovery_plan": plan, "restored_artifacts": restored}, indent=2, sort_keys=True))
                 result = supervise_process(args.run_root, command, stage=args.stage,
                                            timeout_seconds=args.timeout_seconds,
@@ -539,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command_kind in {"restore", "capture"}:
             return 0
         return int(result["exit_code"] or 0) if result["status"] == "succeeded" else 124 if result["status"] == "timed_out" else 130 if result["status"] == "cancelled" else int(result["exit_code"] or 1)
-    except RuntimeStop as exc:
+    except (RuntimeStop, RecoveryError) as exc:
         print(json.dumps({"error": str(exc)}, indent=2))
         return 2
 

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+import os
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from reliability import (
     RecoveryError,
+    _candidate_integrity,
     capture_candidate,
     promote,
     record_review,
@@ -25,6 +29,7 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.room = self.root / "realism_authoring" / "room"
         self.room.mkdir(parents=True)
+        (self.root / "scene.json").write_text('{"fixture":true}', encoding="utf-8")
         (self.room / "Room.py").write_text("scene = 'first'\n", encoding="utf-8")
         textures = self.room / "textures"
         textures.mkdir()
@@ -68,10 +73,9 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         candidate = capture_candidate(self.root, [self.room, preview, attestation],
                                       stage="author-publish", candidate_id="accepted-run")
         verified = verify_candidate(self.root, candidate["candidate_id"])
-        self.assertEqual("passed", verified["review"]["status"])
-        self.assertEqual("passed", verified["validation"]["status"])
-        accepted = json.loads((self.root / ".reliability/accepted.json").read_text())
-        self.assertEqual("accepted-run", accepted["candidate_id"])
+        self.assertEqual("pending", verified["review"]["status"])
+        self.assertEqual("pending", verified["validation"]["status"])
+        self.assertFalse((self.root / ".reliability/accepted.json").exists())
 
     def test_missing_texture_blob_blocks_recovery_with_diagnostic(self):
         candidate = self.capture(candidate_id="materials-texture")
@@ -100,7 +104,7 @@ class ReliabilityCheckpointTests(unittest.TestCase):
 
     def test_worse_later_candidate_cannot_be_promoted_as_best(self):
         first = self.capture(candidate_id="best-so-far")
-        record_review(self.root, first["candidate_id"], status="passed", result={"score": 8})
+        record_review(self.root, first["candidate_id"], status="passed", result={"score": 8, "pass": True})
         promote(self.root, first["candidate_id"], kind="best_reviewed")
         second = self.capture(candidate_id="later-worse", parent=first["candidate_id"], iteration=2)
         record_review(self.root, second["candidate_id"], status="failed", result={"score": 4})
@@ -111,10 +115,10 @@ class ReliabilityCheckpointTests(unittest.TestCase):
 
     def test_lower_scoring_passed_review_cannot_replace_best(self):
         first = self.capture(candidate_id="best-score")
-        record_review(self.root, first["candidate_id"], status="passed", result={"score": 8})
+        record_review(self.root, first["candidate_id"], status="passed", result={"score": 8, "pass": True})
         promote(self.root, first["candidate_id"], kind="best_reviewed")
         later = self.capture(candidate_id="lower-score", parent=first["candidate_id"], iteration=2)
-        record_review(self.root, later["candidate_id"], status="passed", result={"score": 7})
+        record_review(self.root, later["candidate_id"], status="passed", result={"score": 7, "pass": True})
         with self.assertRaisesRegex(RecoveryError, "does not measurably improve"):
             promote(self.root, later["candidate_id"], kind="best_reviewed")
 
@@ -155,11 +159,100 @@ class ReliabilityCheckpointTests(unittest.TestCase):
         candidate = self.capture(candidate_id="accept-gates")
         with self.assertRaisesRegex(RecoveryError, "unreviewed or rejected"):
             promote(self.root, candidate["candidate_id"], kind="accepted")
-        record_review(self.root, candidate["candidate_id"], status="passed")
+        record_review(self.root, candidate["candidate_id"], status="passed", result={"pass": True})
         with self.assertRaisesRegex(RecoveryError, "before spatial validation"):
             promote(self.root, candidate["candidate_id"], kind="accepted")
-        record_validation(self.root, candidate["candidate_id"], status="passed")
+        record_review(self.root, candidate["candidate_id"], status="passed",
+                      result={"pass": True, "accepted": True, "reviewed_scene_fingerprint": "reviewed-scene"})
+        record_validation(self.root, candidate["candidate_id"], status="passed", result={"passed": True})
         promote(self.root, candidate["candidate_id"], kind="accepted")
+
+    def test_failed_retry_cannot_overwrite_prior_passed_review_or_validation(self):
+        candidate = self.capture(stage="quality-control", candidate_id="keep-accepted")
+        record_review(self.root, candidate["candidate_id"], status="passed",
+                      result={"pass": True, "accepted": True, "reviewed_scene_fingerprint": "reviewed-scene"})
+        record_validation(self.root, candidate["candidate_id"], status="passed", result={"passed": True})
+        promote(self.root, candidate["candidate_id"], kind="accepted")
+        with self.assertRaisesRegex(RecoveryError, "cannot replace.*passing review"):
+            record_review(self.root, candidate["candidate_id"], status="provider_error",
+                          result={"classification": "gateway_502"})
+        with self.assertRaisesRegex(RecoveryError, "cannot replace prior passing validation"):
+            record_validation(self.root, candidate["candidate_id"], status="failed", result={"passed": False})
+        verified = verify_candidate(self.root, candidate["candidate_id"])
+        self.assertEqual("passed", verified["review"]["status"])
+        self.assertEqual("passed", verified["validation"]["status"])
+        self.assertEqual("keep-accepted", json.loads((self.root / ".reliability/accepted.json").read_text())["candidate_id"])
+
+    def test_publication_requires_exact_candidate_acceptance_review_validation_and_fingerprint(self):
+        candidate = self.capture(stage="quality-control", candidate_id="publishable")
+        fingerprint = __import__("reliability")._scene_artifact_fingerprint(candidate)
+        acceptance_path = self.root / "realism_authoring/room_preview/author_acceptance.json"
+        acceptance_path.parent.mkdir(parents=True, exist_ok=True)
+        acceptance = {"candidate_id": "publishable", "scene_fingerprint": fingerprint,
+                      "reviewed_scene_fingerprint": "reviewed-scene",
+                      "accepted": True, "review_pass": True, "validation_pass": True}
+        payload = json.dumps(acceptance).encode()
+        acceptance_path.write_bytes(payload)
+        record_review(self.root, "publishable", status="passed",
+                      result={"pass": True, "accepted": True, "reviewed_scene_fingerprint": "reviewed-scene",
+                              "acceptance_sha256": hashlib.sha256(payload).hexdigest()})
+        record_validation(self.root, "publishable", status="passed", result={"passed": True})
+        promote(self.root, "publishable", kind="accepted")
+        self.assertTrue(recovery_plan(self.root, "publication", "publishable")["safe_to_run"])
+
+        acceptance["candidate_id"] = "different-candidate"
+        acceptance_path.write_text(json.dumps(acceptance), encoding="utf-8")
+        plan = recovery_plan(self.root, "publication", "publishable")
+        self.assertFalse(plan["safe_to_run"])
+        self.assertTrue(any("not a successful acceptance" in item for item in plan["missing_evidence"]))
+
+    def test_publication_rejects_missing_or_malformed_acceptance_and_unreviewed_candidate(self):
+        candidate = self.capture(stage="quality-control", candidate_id="no-acceptance")
+        plan = recovery_plan(self.root, "publication", "no-acceptance")
+        self.assertFalse(plan["safe_to_run"])
+        self.assertTrue(any("review evidence" in item for item in plan["missing_evidence"]))
+        acceptance = self.root / "realism_authoring/room_preview/author_acceptance.json"
+        acceptance.parent.mkdir(parents=True, exist_ok=True)
+        acceptance.write_text("{", encoding="utf-8")
+        plan = recovery_plan(self.root, "publication", "no-acceptance")
+        self.assertTrue(any("missing or malformed" in item for item in plan["missing_evidence"]))
+
+    def test_recovery_rejects_incomplete_stage_and_changed_source_or_configuration(self):
+        with patch.dict(os.environ, {"LR_QUALITY_MODEL": "baseline-model"}):
+            candidate = self.capture(candidate_id="materials-boundary")
+            self.assertTrue(recovery_plan(self.root, "author-review", "materials-boundary")["safe_to_run"])
+            (self.root / "scene.json").write_text('{"fixture":false}', encoding="utf-8")
+            plan = recovery_plan(self.root, "author-review", "materials-boundary")
+        self.assertFalse(plan["safe_to_run"])
+        self.assertTrue(any("source scene fingerprint changed" in item for item in plan["missing_evidence"]))
+        (self.root / "scene.json").write_text('{"fixture":true}', encoding="utf-8")
+        with patch.dict(os.environ, {"LR_QUALITY_MODEL": "different-model"}):
+            plan = recovery_plan(self.root, "author-review", "materials-boundary")
+        self.assertFalse(plan["safe_to_run"])
+        self.assertTrue(any("configuration changed" in item for item in plan["missing_evidence"]))
+        manifest_path = self.root / ".reliability/candidates/materials-boundary/manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["stage_status"] = "interrupted"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(RecoveryError, "manifest integrity"):
+            recovery_plan(self.root, "author-review", "materials-boundary")
+
+        manifest["stage_status"] = "completed"
+        manifest["stage"] = "seed"
+        manifest["candidate_integrity_sha256"] = _candidate_integrity(manifest)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        plan = recovery_plan(self.root, "author-review", "materials-boundary")
+        self.assertFalse(plan["safe_to_run"])
+        self.assertTrue(any("incompatible" in item for item in plan["missing_evidence"]))
+
+    def test_candidate_immutable_manifest_fields_are_integrity_checked(self):
+        candidate = self.capture(candidate_id="manifest-integrity")
+        path = self.root / ".reliability/candidates/manifest-integrity/manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["source_fingerprint"] = "0" * 64
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(RecoveryError, "manifest integrity"):
+            verify_candidate(self.root, candidate["candidate_id"])
 
     def test_interrupted_candidate_without_manifest_is_not_listed(self):
         incomplete = self.root / ".reliability/candidates/interrupted"

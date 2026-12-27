@@ -6,21 +6,32 @@
 `<run>/.reliability/objects/`. A JSON manifest is published atomically only after each
 listed artifact has been copied and verified. Manifests use run-relative paths and include
 candidate ID, parent, stage, iteration, timestamp, artifact hashes and sizes, model IDs,
-render provenance, review state and validation state. Identical artifacts share one stored
+render provenance, review state and validation state. An integrity digest protects the
+immutable manifest fields and artifact inventory while review and validation evidence can
+be added later. Identical artifacts share one stored
 blob. Source scene files and textures are never linked into the store, so later writes to a
 working scene cannot change an existing checkpoint.
 
 A candidate ID cannot be reused. A process stopped before manifest publication leaves no
-completed candidate. `verify` checks every blob before recovery. Missing textures, corrupt
-blobs, unsafe paths and unsupported metadata fail closed. Legacy runs are inspected without
-being migrated or rewritten; a recovery plan reports that metadata is absent.
+completed candidate. `verify` checks manifest shape, identity, lineage, every blob and size.
+Recovery planning also requires a completed compatible stage, a matching `scene.json` source
+fingerprint, the same relevant configuration fingerprint, a Room.py recipe and captured
+dependencies. These checks repeat under the run lock immediately before execution. Legacy
+runs are inspected without being migrated or rewritten; deliberate import requires an
+operator verified scene and an explicit capture with `--stage-status completed`.
+Candidates created before immutable manifest digests were introduced fail closed; inspect the
+legacy scene and explicitly capture a new candidate rather than copying old evidence into it.
 
 For ordinary author continuation, the PowerShell launcher captures a pre-author checkpoint
 before it starts the author/polish command. After the process exits it captures the current
 room and previews with `stage_status` set to `completed` or `failed`. A failed attempt remains
 selectable for review-only recovery but never advances `latest_completed`. Independent review
-and validation write a before checkpoint and a new after checkpoint with the review or
-validation result. Candidates retain their full artifact inventory and lineage.
+writes a before checkpoint and a new after checkpoint with the review result. Fresh review
+builds regenerate the candidate preview. Review and spatial evidence name the candidate and
+hash its authored room content; acceptance files are separate evidence and are never inferred
+just because a file exists. Provider errors remain distinct from negative reviews and do not
+replace a previous passing acceptance. Validation records against the reviewed candidate
+only when its authored scene fingerprint still matches.
 
 Use the isolated experiment Python environment and the run's authoring root:
 
@@ -49,8 +60,8 @@ recovery without making changes:
 & $python experiments/litereality-agent-poc/reliability.py $run plan author-review --candidate materials-<candidate-id>
 ```
 
-The plan verifies candidate blobs and tells whether review can reuse them. A `provider_error`
-state is not a failing quality verdict and cannot be promoted. `restore` also defaults to a
+The plan verifies candidate blobs, stage status, source/configuration identity and required
+dependencies. A `provider_error` state is not a failing quality verdict and cannot be promoted. `restore` also defaults to a
 read-only file list. Applying it restores only the listed files through per-file atomic
 replacements, while retaining every candidate and its failure evidence:
 
@@ -83,14 +94,18 @@ manifest. It stops if the worktree does not match, even if another candidate is 
 
 `-ResumeAuthorReview` and `-ResumeQualityControl` intentionally invoke the same pinned upstream
 `acceptance.finish()` boundary: this upstream revision has no separate author-review and
-quality-control stages. The recovery command performs a fresh strict build and capture
-comparison. It does not rerun object refinement, materials generation or authoring. Provider
-failure remains a provider error, never a negative visual verdict. `-ResumeValidation` invokes
-the deterministic scene validator and canonical Room Twin spatial gate without a model review.
-Neither operation by itself publishes a room. After review and spatial acceptance, continue
-through the existing `publish` stage with the original accepted author options. The pipeline
-runner reuses the completed author stage when its saved options and evidence still match; the
-separate publish stage performs its final compile and acceptance checks.
+quality-control stages. The recovery command rebuilds fresh review previews and invokes no
+object refinement, materials generation or authoring. Provider failure remains a provider
+error, never a negative visual verdict. `-ResumeValidation` invokes the deterministic scene
+validator and canonical Room Twin spatial gate without a model review. These options require
+an explicit `-CandidateId` and restore that candidate under the run lock.
+
+Publication uses a separate candidate-bound operation. It verifies the accepted pointer,
+passing review and validation, the candidate-bound `author_acceptance.json`, source and
+configuration fingerprints, and restored scene hashes. It invokes only the pinned upstream
+`publish` stage and records the input candidate and output descendant in
+`.reliability/publication.json`. Missing or mismatched evidence stops before publication;
+this path never falls back to authoring or materials.
 
 When using the established PowerShell launcher with its configured pipeline environment:
 
@@ -111,6 +126,8 @@ These are supported inspection and restore commands. Review and validation conti
   -ResumeQualityControl -CandidateId $candidate
 .\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
   -ResumeValidation -CandidateId $candidate
+.\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
+  -PublishAcceptedCandidate -CandidateId $candidate
 ```
 
 `-ResumeAuthorReview` and `-ResumeQualityControl` both run the independent acceptance review
@@ -134,14 +151,22 @@ $candidate = 'author-publish-<id-from-list>'
   -ResumeAuthorReview -CandidateId $candidate
 ```
 
-If the independent review passes, continue to publication with the same successful materials
-options. The recovered author stage is recorded with those options so the normal runner reuses
-it after rechecking acceptance and the strict spatial attestation:
+If the review and spatial validation pass, publish the exact reported candidate:
 
 ```powershell
 .\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
-  -ContinueAfterSeedApproval -ResumeMaterials
+  -PublishAcceptedCandidate -CandidateId $candidate
 ```
+
+For a provider 502, the first `-ResumeAuthorReview` process exits with the provider error and
+prints `checkpoint_candidate`. Start a fresh process with that exact ID. After successful
+review, use its returned candidate ID for `-ResumeValidation` if the quality boundary did not
+complete spatial validation, then use that same accepted ID with `-PublishAcceptedCandidate`.
+Do not use `-ContinueAfterSeedApproval -ResumeMaterials` as the recovery command: that option
+is retained for an operator who intentionally wants additional authoring.
+
+The focused implementation and offline orchestration tests are tracked in [issue #57](https://github.com/Jonas-Maihoefer/room-twin/issues/57).
+Historical Office Room verification is coordinated in [issue #58](https://github.com/Jonas-Maihoefer/room-twin/issues/58).
 
 For a historical Office Room-style materials pass without `.reliability/candidates`, first run
 `-InspectRecovery` and confirm it reports legacy artifacts. After the other writer has stopped,

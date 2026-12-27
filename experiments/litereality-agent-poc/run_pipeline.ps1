@@ -35,6 +35,8 @@ param(
 
     [switch]$ResumeValidation,
 
+    [switch]$PublishAcceptedCandidate,
+
     [string]$ImageBudgetLedger
 )
 
@@ -53,19 +55,19 @@ $upstreamRoot = if ($env:LR_UPSTREAM_ROOT) {
 } else {
     Join-Path $env:LOCALAPPDATA 'Temp\room-twin-litereality-agent-28ffe1fd'
 }
-if (($RestoreCandidate -or $ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) -and -not $CandidateId) {
-    throw 'Candidate restore, author review, quality control and validation require -CandidateId.'
+if (($RestoreCandidate -or $ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation -or $PublishAcceptedCandidate) -and -not $CandidateId) {
+    throw 'Candidate restore, review, validation and accepted-candidate publication require -CandidateId.'
 }
 $recoveryCount = 0
-foreach ($enabled in @($InspectRecovery, $RestoreCandidate, $ResumeAuthorReview, $ResumeQualityControl, $ResumeValidation)) {
+foreach ($enabled in @($InspectRecovery, $RestoreCandidate, $ResumeAuthorReview, $ResumeQualityControl, $ResumeValidation, $PublishAcceptedCandidate)) {
     if ($enabled) { $recoveryCount++ }
 }
 if ($recoveryCount -gt 1) { throw 'Select exactly one recovery operation.' }
 if ($ApplyCandidateRestore -and -not $RestoreCandidate) {
     throw '-ApplyCandidateRestore requires -RestoreCandidate.'
 }
-if (($InspectRecovery -or $RestoreCandidate -or $ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) -and ($IngestOnly -or $ContinueAfterSeedApproval -or $Polish -or $ResumeMaterials)) {
-    throw 'Recovery inspection and restore are standalone read-only or rollback operations; do not combine them with pipeline execution.'
+if (($InspectRecovery -or $RestoreCandidate -or $ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation -or $PublishAcceptedCandidate) -and ($IngestOnly -or $ContinueAfterSeedApproval -or $Polish -or $ResumeMaterials)) {
+    throw 'Candidate recovery and publication are standalone operations; do not combine them with authoring or pipeline continuation.'
 }
 if ($ResumeMaterials -and ($Polish -or -not $ContinueAfterSeedApproval)) {
     throw 'Use -ResumeMaterials with -ContinueAfterSeedApproval and without -Polish.'
@@ -198,10 +200,10 @@ function Capture-AuthorCandidate {
     return (($captureOutput -join "`n") | ConvertFrom-Json).candidate_id
 }
 
-if ($ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) {
-    $action = if ($ResumeValidation) { 'validation' } else { 'quality-control' }
-    $planAction = if ($ResumeValidation) { 'validation' } elseif ($ResumeQualityControl) { 'quality-control' } else { 'author-review' }
-    $reviewScript = Join-Path $PSScriptRoot 'review_candidate.py'
+if ($ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation -or $PublishAcceptedCandidate) {
+    $action = if ($PublishAcceptedCandidate) { 'publication' } elseif ($ResumeValidation) { 'validation' } else { 'quality-control' }
+    $planAction = if ($PublishAcceptedCandidate) { 'publication' } elseif ($ResumeValidation) { 'validation' } elseif ($ResumeQualityControl) { 'quality-control' } else { 'author-review' }
+    $recoveryScript = if ($PublishAcceptedCandidate) { Join-Path $PSScriptRoot 'publish_candidate.py' } else { Join-Path $PSScriptRoot 'review_candidate.py' }
     $providerLabel = if ($action -eq 'quality-control') { 'configured-quality-provider' } else { $null }
     $timeoutSeconds = if ($env:LR_STAGE_TIMEOUT_SECONDS) { $env:LR_STAGE_TIMEOUT_SECONDS } else { '14400' }
     $heartbeatSeconds = if ($env:LR_HEARTBEAT_SECONDS) { $env:LR_HEARTBEAT_SECONDS } else { '10' }
@@ -211,8 +213,13 @@ if ($ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation) {
         '--renderer', 'native-blender')
     if ($providerLabel) { $recoveryArgs += @('--provider', $providerLabel) }
     if ($env:LR_CANCEL_FILE) { $recoveryArgs += @('--cancel-file', $env:LR_CANCEL_FILE) }
-    $recoveryArgs += @('--', $python, $reviewScript, $scenePath,
-        '--action', $action, '--parent-candidate', $CandidateId)
+    if ($PublishAcceptedCandidate) {
+        $recoveryArgs += @('--', $python, $recoveryScript, $scenePath, '--candidate', $CandidateId)
+    }
+    else {
+        $recoveryArgs += @('--', $python, $recoveryScript, $scenePath,
+            '--action', $action, '--parent-candidate', $CandidateId)
+    }
     & $python $runtimeSupervisor @recoveryArgs
     exit $LASTEXITCODE
 }

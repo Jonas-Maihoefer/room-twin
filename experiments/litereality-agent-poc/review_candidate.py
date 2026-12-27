@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from reliability import (capture_candidate, promote, record_review, record_validation,
+from reliability import (_configuration_fingerprint, _scene_artifact_fingerprint, capture_candidate, promote, record_review, record_validation,
                          verify_candidate)
 from runtime import classify_provider_error
 
@@ -22,6 +22,15 @@ def _fingerprint(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _reviewed_scene_fingerprint(value: object) -> str | None:
+    """Normalize the pinned upstream build-bound fingerprint to a stable digest."""
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, dict) and value:
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return None
 
 
 def _checkpoint(scene: Path, context, *, stage: str, parent: str | None) -> dict:
@@ -37,20 +46,40 @@ def _checkpoint(scene: Path, context, *, stage: str, parent: str | None) -> dict
         artifacts.append(attestation)
     configuration = {key: os.environ.get(key) for key in (
         "LR_QUALITY_PROVIDER", "LR_QUALITY_MODEL", "LR_AUTHOR_PROVIDER",
-        "LR_AUTHOR_RENDER_RES_DIV", "LITEREALITY_BLENDER") if os.environ.get(key)}
-    config_bytes = json.dumps(configuration, sort_keys=True).encode("utf-8")
+        "LR_AUTHOR_RENDER_RES_DIV", "LR_BLENDER_RENDER_ENGINE") if os.environ.get(key)}
     blend = context.preview_dir / "Room.blend"
-    render = {"renderer": "native-blender"}
+    pair_files = sorted((scene / "realism_authoring/acceptance").glob("**/compare/pairs/pair_*.png"))
+    render = {"renderer": "native-blender", "candidate_id": parent,
+              "scene_fingerprint": hashlib.sha256(json.dumps(
+                  [{"path": item["path"], "sha256": item["sha256"]} for item in
+                   sorted(capture_files(scene / "realism_authoring/room"), key=lambda x: x["path"])],
+                  sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+              "camera_set": "six pinned acceptance capture/render pairs",
+              "frames": [path.name for path in pair_files],
+              "review_render_sha256": {path.name: _fingerprint(path) for path in pair_files},
+              "settings": {"resolution_divisor": 8,
+                           "engine": os.environ.get("LR_BLENDER_RENDER_ENGINE", "upstream default")}}
     if blend.is_file():
         render["blend_sha256"] = _fingerprint(blend)
     return capture_candidate(
         scene, artifacts, stage=stage, parent=parent,
         source_fingerprint=_fingerprint(scene / "scene.json"),
-        configuration_fingerprint=hashlib.sha256(config_bytes).hexdigest(),
+        configuration_fingerprint=_configuration_fingerprint(),
         render_provenance=render,
         model_ids={"quality_provider": configuration.get("LR_QUALITY_PROVIDER", "configured"),
                    "quality_model": configuration.get("LR_QUALITY_MODEL", "provider-configured")},
     )
+
+
+def capture_files(directory: Path) -> list[dict]:
+    values = []
+    if not directory.is_dir():
+        return values
+    for path in directory.rglob("*"):
+        if path.is_file():
+            values.append({"path": path.relative_to(directory.parent.parent).as_posix(),
+                           "sha256": _fingerprint(path)})
+    return values
 
 
 def _provider_failure(error: object) -> str | None:
@@ -170,13 +199,32 @@ def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
                     result["status"] = "failed"
                     result["spatial_fidelity_error"] = f"{type(exc).__name__}: {exc}"
                     _atomic_json(report_path, result)
-            after = _checkpoint(scene, context, stage="validation", parent=before["candidate_id"])
-            record_validation(scene, after["candidate_id"],
+            evidence_candidate = parent_candidate or before["candidate_id"]
+            after = _checkpoint(scene, context, stage="validation", parent=evidence_candidate)
+            record_validation(scene, evidence_candidate,
                               status="passed" if result.get("passed") else "failed", result=result)
+            if result.get("passed"):
+                try:
+                    reviewed = verify_candidate(scene, evidence_candidate)
+                    if (reviewed.get("review", {}).get("status") == "passed"
+                            and reviewed.get("review", {}).get("result", {}).get("accepted") is True):
+                        promote(scene, evidence_candidate, kind="accepted")
+                except Exception as exc:
+                    result["accepted_candidate_error"] = f"{type(exc).__name__}: {exc}"
             return result
 
+        acceptance_path = preview / "author_acceptance.json"
+        try:
+            prior_acceptance = acceptance_path.read_bytes()
+        except OSError:
+            prior_acceptance = None
         result = finish(context, {"repair_rounds": 0, "repair_steps": 1,
                                   "repair_seconds": 1, "provider": None})
+        reviewed_scene_fingerprint = _reviewed_scene_fingerprint(result.get("fingerprint"))
+        if result.get("accepted") is True and reviewed_scene_fingerprint is None:
+            result["accepted"] = False
+            result["status"] = "needs_repair"
+            result["error"] = "upstream acceptance omitted the reviewed scene fingerprint"
         try:
             if result.get("accepted") is True:
                 from spatial_fidelity.pipeline import gate_stage
@@ -187,7 +235,6 @@ def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
             result["error"] = f"spatial validation failed: {type(exc).__name__}: {exc}"
         if result.get("accepted") is not True:
             result["accepted"] = False
-        _atomic_json(preview / "author_acceptance.json", result)
         after = _checkpoint(scene, context, stage="quality-control", parent=before["candidate_id"])
         review_result = {}
         review_path = result.get("review")
@@ -204,6 +251,13 @@ def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
             review_status = "passed" if review_result.get("pass") is True else "failed"
         else:
             review_status = "pending"
+        review_result = {**review_result,
+                         "accepted": result.get("accepted") is True,
+                         "acceptance_status": result.get("status"),
+                         "support_pass": result.get("support_pass") is True,
+                         "candidate_id": after["candidate_id"],
+                         "review_input_candidate_id": parent_candidate,
+                         "reviewed_scene_fingerprint": reviewed_scene_fingerprint}
         record_review(scene, after["candidate_id"], status=review_status, result=review_result)
         spatial = result.get("spatial_fidelity")
         validation_status = "passed" if isinstance(spatial, dict) and spatial.get("passed") is True else "failed" if result.get("support_pass") is False else "pending"
@@ -213,15 +267,31 @@ def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
             result["accepted"] = False
             result["status"] = "needs_repair"
             result["error"] = "acceptance evidence is incomplete; candidate was not promoted"
-            _atomic_json(preview / "author_acceptance.json", result)
         if review_status == "passed":
             try:
                 promote(scene, after["candidate_id"], kind="best_reviewed")
             except Exception as exc:
                 result["best_reviewed_promotion"] = f"not promoted: {exc}"
         if result.get("accepted") is True and review_status == "passed" and validation_status == "passed":
+            accepted_manifest = verify_candidate(scene, after["candidate_id"])
+            acceptance = {**result, "candidate_id": after["candidate_id"],
+                          "scene_fingerprint": _scene_artifact_fingerprint(accepted_manifest),
+                          "reviewed_scene_fingerprint": reviewed_scene_fingerprint,
+                          "review_pass": True, "validation_pass": True}
+            _atomic_json(acceptance_path, acceptance)
+            review_result["acceptance_sha256"] = _fingerprint(acceptance_path)
+            record_review(scene, after["candidate_id"], status="passed", result=review_result)
             promote(scene, after["candidate_id"], kind="accepted")
             _mark_author_recovered(context, result, after["candidate_id"])
+        else:
+            # Upstream acceptance.finish writes this path even on provider errors and
+            # negative reviews. Preserve any earlier valid acceptance byte for byte.
+            if prior_acceptance is None:
+                acceptance_path.unlink(missing_ok=True)
+            else:
+                temporary = acceptance_path.with_name(acceptance_path.name + ".restore-tmp")
+                temporary.write_bytes(prior_acceptance)
+                os.replace(temporary, acceptance_path)
         result["checkpoint_candidate"] = after["candidate_id"]
         return result
 

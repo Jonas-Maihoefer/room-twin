@@ -100,7 +100,9 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
             self.assertEqual(0, options["repair_rounds"])
             self.context.preview_dir.mkdir(exist_ok=True)
             return {"accepted": True, "status": "accepted", "support_pass": True,
-                    "visual_pass": True, "review": str(review_path)}
+                    "visual_pass": True, "review": str(review_path),
+                    # The pinned acceptance.finish() returns its fingerprint as a structured object.
+                    "fingerprint": {"source": {"Room.py": "abc"}, "build": {"Room.glb": "def"}}}
         with patch.dict(sys.modules, self.modules(finish=finish)):
             result = review_candidate.run(self.scene, "quality-control", "materials-parent")
         self.assertTrue(result["accepted"])
@@ -134,6 +136,18 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
                                   stage="materials", candidate_id="other")
         with self.assertRaisesRegex(RuntimeError, "Working candidate is 'selected'"):
             review_candidate._assert_selected_candidate_is_working(self.scene, other["candidate_id"])
+
+    def test_stale_preview_bytes_block_review_for_restored_candidate(self):
+        preview = self.scene / "realism_authoring/room_preview"
+        preview.mkdir(parents=True)
+        render = preview / "front.png"
+        render.write_bytes(b"selected scene render")
+        candidate = capture_candidate(self.scene, [self.scene / "realism_authoring/room", preview],
+                                      stage="materials", candidate_id="preview-owner")
+        restore_candidate(self.scene, candidate["candidate_id"], dry_run=False)
+        render.write_bytes(b"stale preview from another scene")
+        with self.assertRaisesRegex(RuntimeError, "room_preview/front.png"):
+            review_candidate._assert_selected_candidate_is_working(self.scene, candidate["candidate_id"])
 
 
 if __name__ == "__main__":
