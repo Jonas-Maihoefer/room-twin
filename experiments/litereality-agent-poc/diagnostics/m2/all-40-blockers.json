@@ -1,0 +1,1708 @@
+{
+  "schema": "room-twin.m2.blocker-inventory.v1",
+  "candidate_blend_sha256": "80be5ae0b131ccbc6449a270d6b632a99e754469d538fb463f08dc92d62f904f",
+  "state_b_fingerprint": "58b3aea22386a8872f8764e2da0c420030b65d37d83bf86db583c4d33f99cac2",
+  "passed": false,
+  "verification_coverage": "complete",
+  "count": 40,
+  "blockers": [
+    {
+      "index": 1,
+      "entity_id": "floor",
+      "rule": "invalid_floor_polygon",
+      "validator_detail": "floor polygon needs at least three finite XY vertices",
+      "measurement": {
+        "kind": "floor",
+        "entity_id": "floor",
+        "elevation_change_m": 0.5799999614715576
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "floor",
+        "entity_id": "floor",
+        "elevation_change_m": 0.5799999614715576
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "floor polygon XY",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "missing_semantic_evidence",
+      "classification_evidence": "No valid candidate polygon was serialized",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 2,
+      "entity_id": "Cup0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 3,
+      "entity_id": "DeskCable0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 4,
+      "entity_id": "DeskMat0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 5,
+      "entity_id": "Keyboard0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 6,
+      "entity_id": "Laptop0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 7,
+      "entity_id": "Monitor0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 8,
+      "entity_id": "Mouse0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 9,
+      "entity_id": "Phone0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 10,
+      "entity_id": "Tumbler0",
+      "rule": "compiled_transform_shear",
+      "validator_detail": "evaluated world transform contains shear",
+      "measurement": null,
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": null,
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "evaluated world transform",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "representation_or_hierarchy",
+      "classification_evidence": "Candidate scene only; this rule does not compare a State B scalar",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 11,
+      "entity_id": "Chair0",
+      "rule": "horizontal_displacement",
+      "validator_detail": "0.373000 m exceeds 0.005 m",
+      "measurement": {
+        "entity_id": "Chair0",
+        "kind": "object",
+        "horizontal_displacement_m": 0.3730001605987556,
+        "vertical_displacement_m": 1.459121703462074e-07,
+        "total_displacement_m": 0.37300016059878416,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 4.667043640438351e-09,
+            "relative": 9.085154059642496e-09
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 1.5867650504652886e-07,
+            "relative": 2.548610746009137e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": -2.605438232938795e-07,
+            "relative": -2.7190964651834636e-07
+          }
+        ],
+        "rotation_difference_deg": 0.0067452628892877425,
+        "parent_wall_changed": null
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Chair0",
+        "kind": "object",
+        "horizontal_displacement_m": 0.3730001605987556,
+        "vertical_displacement_m": 1.459121703462074e-07,
+        "total_displacement_m": 0.37300016059878416,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 4.667043640438351e-09,
+            "relative": 9.085154059642496e-09
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 1.5867650504652886e-07,
+            "relative": 2.548610746009137e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": -2.605438232938795e-07,
+            "relative": -2.7190964651834636e-07
+          }
+        ],
+        "rotation_difference_deg": 0.0067452628892877425,
+        "parent_wall_changed": null
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world displacement; local-axis dimensions; degrees",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "object_geometry_or_correspondence",
+      "classification_evidence": "Matched semantic object measurement differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 12,
+      "entity_id": "Chair4",
+      "rule": "horizontal_displacement",
+      "validator_detail": "0.465000 m exceeds 0.005 m",
+      "measurement": {
+        "entity_id": "Chair4",
+        "kind": "object",
+        "horizontal_displacement_m": 0.4650000340461821,
+        "vertical_displacement_m": 1.459121703462074e-07,
+        "total_displacement_m": 0.46500003404620505,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 1.2117624237362179e-08,
+            "relative": 2.3588912278298963e-08
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 5.809366698805718e-08,
+            "relative": 9.330817055582585e-08
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": -2.605438232938795e-07,
+            "relative": -2.7190964651834636e-07
+          }
+        ],
+        "rotation_difference_deg": 0.0067452628892877425,
+        "parent_wall_changed": null
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Chair4",
+        "kind": "object",
+        "horizontal_displacement_m": 0.4650000340461821,
+        "vertical_displacement_m": 1.459121703462074e-07,
+        "total_displacement_m": 0.46500003404620505,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 1.2117624237362179e-08,
+            "relative": 2.3588912278298963e-08
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 5.809366698805718e-08,
+            "relative": 9.330817055582585e-08
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": -2.605438232938795e-07,
+            "relative": -2.7190964651834636e-07
+          }
+        ],
+        "rotation_difference_deg": 0.0067452628892877425,
+        "parent_wall_changed": null
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world displacement; local-axis dimensions; degrees",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "object_geometry_or_correspondence",
+      "classification_evidence": "Matched semantic object measurement differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 13,
+      "entity_id": "Table1",
+      "rule": "horizontal_displacement",
+      "validator_detail": "0.261926 m exceeds 0.005 m",
+      "measurement": {
+        "entity_id": "Table1",
+        "kind": "object",
+        "horizontal_displacement_m": 0.2619256002043884,
+        "vertical_displacement_m": 0.2725001280784607,
+        "total_displacement_m": 0.3779700250617853,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 6.133019925247396e-07,
+            "relative": 3.7672112562944697e-07
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 3.2484531398147e-07,
+            "relative": 3.289572799812354e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": 0.5449999422073364,
+            "relative": 0.7309548581106979
+          }
+        ],
+        "rotation_difference_deg": 0.012335396653478221,
+        "parent_wall_changed": null
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Table1",
+        "kind": "object",
+        "horizontal_displacement_m": 0.2619256002043884,
+        "vertical_displacement_m": 0.2725001280784607,
+        "total_displacement_m": 0.3779700250617853,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 6.133019925247396e-07,
+            "relative": 3.7672112562944697e-07
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 3.2484531398147e-07,
+            "relative": 3.289572799812354e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": 0.5449999422073364,
+            "relative": 0.7309548581106979
+          }
+        ],
+        "rotation_difference_deg": 0.012335396653478221,
+        "parent_wall_changed": null
+      },
+      "relative_discrepancy": 0.7309548581106979,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world displacement; local-axis dimensions; degrees",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "object_geometry_or_correspondence",
+      "classification_evidence": "Matched semantic object measurement differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 14,
+      "entity_id": "Table1",
+      "rule": "vertical_displacement",
+      "validator_detail": "0.272500 m exceeds 0.005 m",
+      "measurement": {
+        "entity_id": "Table1",
+        "kind": "object",
+        "horizontal_displacement_m": 0.2619256002043884,
+        "vertical_displacement_m": 0.2725001280784607,
+        "total_displacement_m": 0.3779700250617853,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 6.133019925247396e-07,
+            "relative": 3.7672112562944697e-07
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 3.2484531398147e-07,
+            "relative": 3.289572799812354e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": 0.5449999422073364,
+            "relative": 0.7309548581106979
+          }
+        ],
+        "rotation_difference_deg": 0.012335396653478221,
+        "parent_wall_changed": null
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Table1",
+        "kind": "object",
+        "horizontal_displacement_m": 0.2619256002043884,
+        "vertical_displacement_m": 0.2725001280784607,
+        "total_displacement_m": 0.3779700250617853,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 6.133019925247396e-07,
+            "relative": 3.7672112562944697e-07
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 3.2484531398147e-07,
+            "relative": 3.289572799812354e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": 0.5449999422073364,
+            "relative": 0.7309548581106979
+          }
+        ],
+        "rotation_difference_deg": 0.012335396653478221,
+        "parent_wall_changed": null
+      },
+      "relative_discrepancy": 0.7309548581106979,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world displacement; local-axis dimensions; degrees",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "object_geometry_or_correspondence",
+      "classification_evidence": "Matched semantic object measurement differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 15,
+      "entity_id": "Table1",
+      "rule": "dimension_change",
+      "validator_detail": "axis 2: 73.1% exceeds 0.5%",
+      "measurement": {
+        "entity_id": "Table1",
+        "kind": "object",
+        "horizontal_displacement_m": 0.2619256002043884,
+        "vertical_displacement_m": 0.2725001280784607,
+        "total_displacement_m": 0.3779700250617853,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 6.133019925247396e-07,
+            "relative": 3.7672112562944697e-07
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 3.2484531398147e-07,
+            "relative": 3.289572799812354e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": 0.5449999422073364,
+            "relative": 0.7309548581106979
+          }
+        ],
+        "rotation_difference_deg": 0.012335396653478221,
+        "parent_wall_changed": null
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Table1",
+        "kind": "object",
+        "horizontal_displacement_m": 0.2619256002043884,
+        "vertical_displacement_m": 0.2725001280784607,
+        "total_displacement_m": 0.3779700250617853,
+        "dimension_changes": [
+          {
+            "axis": "local_x",
+            "absolute_m": 6.133019925247396e-07,
+            "relative": 3.7672112562944697e-07
+          },
+          {
+            "axis": "local_y",
+            "absolute_m": 3.2484531398147e-07,
+            "relative": 3.289572799812354e-07
+          },
+          {
+            "axis": "local_z",
+            "absolute_m": 0.5449999422073364,
+            "relative": 0.7309548581106979
+          }
+        ],
+        "rotation_difference_deg": 0.012335396653478221,
+        "parent_wall_changed": null
+      },
+      "relative_discrepancy": 0.7309548581106979,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world displacement; local-axis dimensions; degrees",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "object_geometry_or_correspondence",
+      "classification_evidence": "Matched semantic object measurement differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 16,
+      "entity_id": "Door0",
+      "rule": "opening_sill_change",
+      "validator_detail": "sill changed by -0.580000 m",
+      "measurement": {
+        "entity_id": "Door0",
+        "kind": "opening",
+        "horizontal_displacement_m": 1.5709750438215317e-08,
+        "vertical_displacement_m": 2.031326284956947e-08,
+        "total_displacement_m": 2.5679269974567142e-08,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -1.3177096858107973e-08,
+            "relative": -1.6654571357568217e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 4.798889161605757e-07,
+            "relative": 2.3275240865291286e-07
+          }
+        ],
+        "sill_change_m": -0.5800001621246338,
+        "rotation_difference_deg": 0.013412889280780592,
+        "parent_wall_changed": false
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Door0",
+        "kind": "opening",
+        "horizontal_displacement_m": 1.5709750438215317e-08,
+        "vertical_displacement_m": 2.031326284956947e-08,
+        "total_displacement_m": 2.5679269974567142e-08,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -1.3177096858107973e-08,
+            "relative": -1.6654571357568217e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 4.798889161605757e-07,
+            "relative": 2.3275240865291286e-07
+          }
+        ],
+        "sill_change_m": -0.5800001621246338,
+        "rotation_difference_deg": 0.013412889280780592,
+        "parent_wall_changed": false
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world elevation / wall-relative metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Opening sill or projection onto its matched wall differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 17,
+      "entity_id": "Window0",
+      "rule": "opening_sill_change",
+      "validator_detail": "sill changed by -0.580000 m",
+      "measurement": {
+        "entity_id": "Window0",
+        "kind": "opening",
+        "horizontal_displacement_m": 7.180971642304309e-07,
+        "vertical_displacement_m": 5.707740791116578e-08,
+        "total_displacement_m": 7.203619699634651e-07,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -8.830726150321766e-08,
+            "relative": -5.000977545770623e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 3.58581542236891e-08,
+            "relative": 2.378808161316777e-08
+          }
+        ],
+        "sill_change_m": -0.5799999223232268,
+        "rotation_difference_deg": 0.0,
+        "parent_wall_changed": false
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Window0",
+        "kind": "opening",
+        "horizontal_displacement_m": 7.180971642304309e-07,
+        "vertical_displacement_m": 5.707740791116578e-08,
+        "total_displacement_m": 7.203619699634651e-07,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -8.830726150321766e-08,
+            "relative": -5.000977545770623e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 3.58581542236891e-08,
+            "relative": 2.378808161316777e-08
+          }
+        ],
+        "sill_change_m": -0.5799999223232268,
+        "rotation_difference_deg": 0.0,
+        "parent_wall_changed": false
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world elevation / wall-relative metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Opening sill or projection onto its matched wall differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 18,
+      "entity_id": "Wall0",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.791100 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall0",
+        "endpoint_displacement_m": 0.7911000285972232,
+        "length_change_m": -0.30518471710450523,
+        "orientation_change_deg": 21.861002844595657,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 1.5830277966499329
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall0",
+        "endpoint_displacement_m": 0.7911000285972232,
+        "length_change_m": -0.30518471710450523,
+        "orientation_change_deg": 21.861002844595657,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 1.5830277966499329
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 19,
+      "entity_id": "Wall0",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall0",
+        "endpoint_displacement_m": 0.7911000285972232,
+        "length_change_m": -0.30518471710450523,
+        "orientation_change_deg": 21.861002844595657,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 1.5830277966499329
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall0",
+        "endpoint_displacement_m": 0.7911000285972232,
+        "length_change_m": -0.30518471710450523,
+        "orientation_change_deg": 21.861002844595657,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 1.5830277966499329
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 20,
+      "entity_id": "Wall1",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.170500 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall1",
+        "endpoint_displacement_m": 0.17050006979125043,
+        "length_change_m": -0.014540723617644247,
+        "orientation_change_deg": 4.91191135499065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.3418961929321289
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall1",
+        "endpoint_displacement_m": 0.17050006979125043,
+        "length_change_m": -0.014540723617644247,
+        "orientation_change_deg": 4.91191135499065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.3418961929321289
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 21,
+      "entity_id": "Wall1",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall1",
+        "endpoint_displacement_m": 0.17050006979125043,
+        "length_change_m": -0.014540723617644247,
+        "orientation_change_deg": 4.91191135499065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.3418961929321289
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall1",
+        "endpoint_displacement_m": 0.17050006979125043,
+        "length_change_m": -0.014540723617644247,
+        "orientation_change_deg": 4.91191135499065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.3418961929321289
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 22,
+      "entity_id": "Wall2",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 1.727650 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall2",
+        "endpoint_displacement_m": 1.7276501883321356,
+        "length_change_m": -3.1700447701914376,
+        "orientation_change_deg": 85.08722163097934,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 3.4552854465484617
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall2",
+        "endpoint_displacement_m": 1.7276501883321356,
+        "length_change_m": -3.1700447701914376,
+        "orientation_change_deg": 85.08722163097934,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 3.4552854465484617
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 23,
+      "entity_id": "Wall2",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall2",
+        "endpoint_displacement_m": 1.7276501883321356,
+        "length_change_m": -3.1700447701914376,
+        "orientation_change_deg": 85.08722163097934,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 3.4552854465484617
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall2",
+        "endpoint_displacement_m": 1.7276501883321356,
+        "length_change_m": -3.1700447701914376,
+        "orientation_change_deg": 85.08722163097934,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 3.4552854465484617
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 24,
+      "entity_id": "Wall3",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.014550 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall3",
+        "endpoint_displacement_m": 0.01455007719710136,
+        "length_change_m": -0.001162260972353002,
+        "orientation_change_deg": 4.9106074573031435,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.02999629249572754
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall3",
+        "endpoint_displacement_m": 0.01455007719710136,
+        "length_change_m": -0.001162260972353002,
+        "orientation_change_deg": 4.9106074573031435,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.02999629249572754
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 25,
+      "entity_id": "Wall3",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall3",
+        "endpoint_displacement_m": 0.01455007719710136,
+        "length_change_m": -0.001162260972353002,
+        "orientation_change_deg": 4.9106074573031435,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.02999629249572754
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall3",
+        "endpoint_displacement_m": 0.01455007719710136,
+        "length_change_m": -0.001162260972353002,
+        "orientation_change_deg": 4.9106074573031435,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.02999629249572754
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 26,
+      "entity_id": "Wall4",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.138051 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall4",
+        "endpoint_displacement_m": 0.13805095375358994,
+        "length_change_m": -0.25241896885818926,
+        "orientation_change_deg": 85.09384460217065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.2760855125427246
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall4",
+        "endpoint_displacement_m": 0.13805095375358994,
+        "length_change_m": -0.25241896885818926,
+        "orientation_change_deg": 85.09384460217065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.2760855125427246
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 27,
+      "entity_id": "Wall4",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall4",
+        "endpoint_displacement_m": 0.13805095375358994,
+        "length_change_m": -0.25241896885818926,
+        "orientation_change_deg": 85.09384460217065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.2760855125427246
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall4",
+        "endpoint_displacement_m": 0.13805095375358994,
+        "length_change_m": -0.25241896885818926,
+        "orientation_change_deg": 85.09384460217065,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.2760855125427246
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 28,
+      "entity_id": "Wall5",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 1.137900 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall5",
+        "endpoint_displacement_m": 1.1379001355571092,
+        "length_change_m": -2.0875945597127736,
+        "orientation_change_deg": 85.08762608888239,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 2.2757855819702146
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall5",
+        "endpoint_displacement_m": 1.1379001355571092,
+        "length_change_m": -2.0875945597127736,
+        "orientation_change_deg": 85.08762608888239,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 2.2757855819702146
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 29,
+      "entity_id": "Wall5",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall5",
+        "endpoint_displacement_m": 1.1379001355571092,
+        "length_change_m": -2.0875945597127736,
+        "orientation_change_deg": 85.08762608888239,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 2.2757855819702146
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall5",
+        "endpoint_displacement_m": 1.1379001355571092,
+        "length_change_m": -2.0875945597127736,
+        "orientation_change_deg": 85.08762608888239,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 2.2757855819702146
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 30,
+      "entity_id": "Wall6",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.027750 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall6",
+        "endpoint_displacement_m": 0.027750118530939734,
+        "length_change_m": -0.002295447917612603,
+        "orientation_change_deg": 4.913439996298387,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.05639614334106445
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall6",
+        "endpoint_displacement_m": 0.027750118530939734,
+        "length_change_m": -0.002295447917612603,
+        "orientation_change_deg": 4.913439996298387,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.05639614334106445
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 31,
+      "entity_id": "Wall6",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall6",
+        "endpoint_displacement_m": 0.027750118530939734,
+        "length_change_m": -0.002295447917612603,
+        "orientation_change_deg": 4.913439996298387,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.05639614334106445
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall6",
+        "endpoint_displacement_m": 0.027750118530939734,
+        "length_change_m": -0.002295447917612603,
+        "orientation_change_deg": 4.913439996298387,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.05639614334106445
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 32,
+      "entity_id": "Wall7",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.016700 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall7",
+        "endpoint_displacement_m": 0.01670006325208017,
+        "length_change_m": -0.0013465102572057797,
+        "orientation_change_deg": 4.911216597921367,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.03429640998840332
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall7",
+        "endpoint_displacement_m": 0.01670006325208017,
+        "length_change_m": -0.0013465102572057797,
+        "orientation_change_deg": 4.911216597921367,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.03429640998840332
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 33,
+      "entity_id": "Wall7",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall7",
+        "endpoint_displacement_m": 0.01670006325208017,
+        "length_change_m": -0.0013465102572057797,
+        "orientation_change_deg": 4.911216597921367,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.03429640998840332
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall7",
+        "endpoint_displacement_m": 0.01670006325208017,
+        "length_change_m": -0.0013465102572057797,
+        "orientation_change_deg": 4.911216597921367,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.03429640998840332
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 34,
+      "entity_id": "Wall8",
+      "rule": "wall_endpoint_displacement",
+      "validator_detail": "endpoint displacement 0.110701 m",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall8",
+        "endpoint_displacement_m": 0.11070114612043243,
+        "length_change_m": -0.2022176047211589,
+        "orientation_change_deg": 85.09503557292882,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.22138561477661134
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall8",
+        "endpoint_displacement_m": 0.11070114612043243,
+        "length_change_m": -0.2022176047211589,
+        "orientation_change_deg": 85.09503557292882,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.22138561477661134
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 35,
+      "entity_id": "Wall8",
+      "rule": "wall_thickness_change",
+      "validator_detail": "wall thickness changed",
+      "measurement": {
+        "kind": "wall",
+        "entity_id": "Wall8",
+        "endpoint_displacement_m": 0.11070114612043243,
+        "length_change_m": -0.2022176047211589,
+        "orientation_change_deg": 85.09503557292882,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.22138561477661134
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "wall",
+        "entity_id": "Wall8",
+        "endpoint_displacement_m": 0.11070114612043243,
+        "length_change_m": -0.2022176047211589,
+        "orientation_change_deg": 85.09503557292882,
+        "height_change_m": 8.659362782381663e-08,
+        "thickness_change_m": 0.22138561477661134
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world XY, metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Wall endpoints or inferred thickness differ from State B",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 36,
+      "entity_id": "Door0",
+      "rule": "opening_wall_offset_changed",
+      "validator_detail": "wall-relative offset changed 2.965187 m",
+      "measurement": {
+        "entity_id": "Door0",
+        "kind": "opening",
+        "horizontal_displacement_m": 1.5709750438215317e-08,
+        "vertical_displacement_m": 2.031326284956947e-08,
+        "total_displacement_m": 2.5679269974567142e-08,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -1.3177096858107973e-08,
+            "relative": -1.6654571357568217e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 4.798889161605757e-07,
+            "relative": 2.3275240865291286e-07
+          }
+        ],
+        "sill_change_m": -0.5800001621246338,
+        "rotation_difference_deg": 0.013412889280780592,
+        "parent_wall_changed": false
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Door0",
+        "kind": "opening",
+        "horizontal_displacement_m": 1.5709750438215317e-08,
+        "vertical_displacement_m": 2.031326284956947e-08,
+        "total_displacement_m": 2.5679269974567142e-08,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -1.3177096858107973e-08,
+            "relative": -1.6654571357568217e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 4.798889161605757e-07,
+            "relative": 2.3275240865291286e-07
+          }
+        ],
+        "sill_change_m": -0.5800001621246338,
+        "rotation_difference_deg": 0.013412889280780592,
+        "parent_wall_changed": false
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world elevation / wall-relative metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Opening sill or projection onto its matched wall differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 37,
+      "entity_id": "Window0",
+      "rule": "opening_wall_offset_changed",
+      "validator_detail": "wall-relative offset changed 0.882370 m",
+      "measurement": {
+        "entity_id": "Window0",
+        "kind": "opening",
+        "horizontal_displacement_m": 7.180971642304309e-07,
+        "vertical_displacement_m": 5.707740791116578e-08,
+        "total_displacement_m": 7.203619699634651e-07,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -8.830726150321766e-08,
+            "relative": -5.000977545770623e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 3.58581542236891e-08,
+            "relative": 2.378808161316777e-08
+          }
+        ],
+        "sill_change_m": -0.5799999223232268,
+        "rotation_difference_deg": 0.0,
+        "parent_wall_changed": false
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "entity_id": "Window0",
+        "kind": "opening",
+        "horizontal_displacement_m": 7.180971642304309e-07,
+        "vertical_displacement_m": 5.707740791116578e-08,
+        "total_displacement_m": 7.203619699634651e-07,
+        "dimension_changes": [
+          {
+            "axis": "width",
+            "absolute_m": -8.830726150321766e-08,
+            "relative": -5.000977545770623e-08
+          },
+          {
+            "axis": "height",
+            "absolute_m": 3.58581542236891e-08,
+            "relative": 2.378808161316777e-08
+          }
+        ],
+        "sill_change_m": -0.5799999223232268,
+        "rotation_difference_deg": 0.0,
+        "parent_wall_changed": false
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world elevation / wall-relative metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_correspondence",
+      "classification_evidence": "Opening sill or projection onto its matched wall differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 38,
+      "entity_id": "floor",
+      "rule": "floor_elevation_change",
+      "validator_detail": "0.580000 m exceeds 0.005 m",
+      "measurement": {
+        "kind": "floor",
+        "entity_id": "floor",
+        "elevation_change_m": 0.5799999614715576
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "floor",
+        "entity_id": "floor",
+        "elevation_change_m": 0.5799999614715576
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world Z / XY square metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_evidence_representation",
+      "classification_evidence": "Architectural surface/elevation comparison differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 39,
+      "entity_id": "ceiling",
+      "rule": "ceiling_elevation_change",
+      "validator_detail": "elevation changed by -0.016000 m",
+      "measurement": {
+        "kind": "ceiling",
+        "entity_id": "ceiling",
+        "elevation_change_m": -0.016000027275085538
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "ceiling",
+        "entity_id": "ceiling",
+        "elevation_change_m": -0.016000027275085538
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world Z / XY square metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_evidence_representation",
+      "classification_evidence": "Architectural surface/elevation comparison differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    },
+    {
+      "index": 40,
+      "entity_id": "floor",
+      "rule": "floor_surface_change",
+      "validator_detail": "floor has 14.848462 m\u00b2 missing and 0.000000 m\u00b2 extra beyond tolerance",
+      "measurement": {
+        "kind": "floor",
+        "entity_id": "floor",
+        "elevation_change_m": 0.5799999614715576
+      },
+      "reference_value": "not emitted by production validator; see measurement delta and preserved State B evidence",
+      "observed_value": "not emitted by production validator; see measurement delta and preserved candidate evidence",
+      "absolute_discrepancy": {
+        "kind": "floor",
+        "entity_id": "floor",
+        "elevation_change_m": 0.5799999614715576
+      },
+      "relative_discrepancy": null,
+      "applicable_tolerance": {
+        "horizontal_m": 0.005,
+        "vertical_m": 0.005,
+        "dimension_relative": 0.005,
+        "rotation_deg": 0.25,
+        "wall_endpoint_m": 0.005,
+        "attachment_gap_m": 0.15
+      },
+      "coordinate_system": "world Z / XY square metres",
+      "earliest_candidate": "post-QC checkpoint confirmed; finer boundary not independently rerun in this artifact",
+      "probable_class": "geometry_or_evidence_representation",
+      "classification_evidence": "Architectural surface/elevation comparison differs",
+      "confidence": "medium for rule semantics; low for causal stage without same-validator boundary snapshots"
+    }
+  ]
+}
