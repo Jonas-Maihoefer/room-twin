@@ -109,6 +109,11 @@ this path never falls back to authoring or materials.
 
 When using the established PowerShell launcher with its configured pipeline environment:
 
+The launcher uses `experiments/litereality-agent-poc/.venv/Scripts/python.exe` by default.
+Set `LR_PYTHON` to an explicit interpreter path to run an isolated test environment; the
+launcher resolves and checks that executable before dispatch. Recovery and publication remain
+explicit standalone commands and still require the pinned upstream checkout.
+
 ```powershell
 .\experiments\litereality-agent-poc\run_pipeline.ps1 -Scan $scan -OutputRoot $output `
   -InspectRecovery -RecoveryAction author-review -CandidateId $candidate

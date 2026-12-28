@@ -57,7 +57,10 @@ class AcceptedCandidatePublicationTests(unittest.TestCase):
             return completed
         with patch.object(publish_candidate.subprocess, "run", side_effect=fake_publish):
             result = publish_candidate.run(self.scene, "accepted-input")
+            repeated = publish_candidate.run(self.scene, "accepted-input")
         self.assertEqual("accepted-input", result["candidate_id"])
+        self.assertEqual(result, repeated)
+        self.assertEqual(1, len(calls), "repeated publication must reuse verified lineage")
         self.assertEqual("publish", result["stage"])
         command = calls[0][0]
         self.assertEqual(command[command.index("--from") + 1], "publish")

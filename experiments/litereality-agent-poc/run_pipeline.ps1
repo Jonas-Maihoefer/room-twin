@@ -43,7 +43,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $RoomPlanSource) { $RoomPlanSource = Join-Path $repoRoot 'backend\testdata' }
-$python = (Resolve-Path (Join-Path $PSScriptRoot '.venv\Scripts\python.exe')).Path
+$pythonPath = if ($env:LR_PYTHON) {
+    $env:LR_PYTHON
+} else {
+    Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+}
+if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
+    throw "Pipeline Python environment is missing: $pythonPath"
+}
+$python = (Resolve-Path -LiteralPath $pythonPath).Path
 $runtimeSupervisor = Join-Path $PSScriptRoot 'runtime.py'
 $blenderProxy = (Resolve-Path (Join-Path $PSScriptRoot 'docker-blender.cmd')).Path
 $outputPath = (Resolve-Path $OutputRoot).Path
@@ -75,7 +83,6 @@ if ($ResumeMaterials -and ($Polish -or -not $ContinueAfterSeedApproval)) {
 $expectedRevision = '28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1'
 
 if (-not (Test-Path -LiteralPath $Scan)) { throw "Scan path does not exist: $Scan" }
-if (-not (Test-Path -LiteralPath $python)) { throw "Pipeline Python environment is missing: $python" }
 $reliabilityTool = Join-Path $PSScriptRoot 'reliability.py'
 if ($InspectRecovery) {
     $recoveryArgs = @($scenePath, 'plan', $RecoveryAction)
