@@ -223,6 +223,11 @@ targets the owned direct child process. Do not rely on it to survive termination
 launcher process or to reap arbitrary descendants. Blender/Docker renderer lifecycle
 integration still needs an owned process-tree boundary before claiming those guarantees.
 
+Supervisor progress identifies the Blender proxy executable; that label does not attest
+whether the proxy used its Docker or native rendering backend. Review checkpoint render
+hashes are taken from the specific acceptance attempt when its evidence is available. The
+checkpoint explicitly marks the backend as unattested rather than inferring it from a path.
+
 `runtime.py` provides reusable structured provider classifications (including HTTP 502,
 quota exhaustion, authentication, context length, policy rejection, malformed/empty output,
 timeouts and unsupported capabilities), bounded exponential backoff, persistent usage

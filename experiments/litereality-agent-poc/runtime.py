@@ -525,7 +525,9 @@ def main(argv: list[str] | None = None) -> int:
                 # The run lock prevents cooperative writers; repeat the full check after
                 # restoration so changed metadata or dependencies cannot race launch.
                 confirmed = recovery_plan(args.run_root, args.recovery_action, args.candidate)
-                if confirmed.get("safe_to_run") is not True or confirmed.get("candidate") != plan.get("candidate"):
+                if (confirmed.get("safe_to_run") is not True
+                        or confirmed.get("candidate") != plan.get("candidate")
+                        or confirmed.get("candidate_integrity_sha256") != plan.get("candidate_integrity_sha256")):
                     gaps = "; ".join(confirmed.get("missing_evidence", []))
                     raise RecoveryError(f"Candidate changed before execution: {gaps or 'identity mismatch'}")
                 print(json.dumps({"recovery_plan": plan, "restored_artifacts": restored}, indent=2, sort_keys=True))

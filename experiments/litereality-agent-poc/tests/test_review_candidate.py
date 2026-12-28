@@ -130,6 +130,36 @@ class ReviewOnlyRecoveryTests(unittest.TestCase):
         self.assertEqual("provider_error", manifest["review"]["status"])
         self.assertEqual("gateway_502", manifest["review"]["result"]["classification"])
 
+    def test_checkpoint_records_only_pairs_from_the_current_review_attempt(self):
+        import hashlib
+        acceptance = self.scene / "realism_authoring/acceptance"
+        stale = acceptance / "attempt-old/round_00/compare/pairs"
+        current = acceptance / "attempt-current/round_00/compare-new/pairs"
+        stale.mkdir(parents=True)
+        current.mkdir(parents=True)
+        stale_cache = current.parent.parent / "compare/pairs"
+        stale_cache.mkdir(parents=True)
+        (stale / "pair_00001.png").write_bytes(b"old")
+        (stale_cache / "pair_00001.png").write_bytes(b"stale cache")
+        (current / "pair_00001.png").write_bytes(b"current")
+        validation = current.parent.parent / "validation.json"
+        validation.write_text('{}', encoding="utf-8")
+        manifest = review_candidate._checkpoint(self.scene, self.context, stage="quality-control",
+                                                parent=None, review_result={"validation": str(validation)})
+        provenance = manifest["render_provenance"]
+        self.assertEqual({"pair_00001.png": hashlib.sha256(b"current").hexdigest()},
+                         provenance["review_render_sha256"])
+        self.assertEqual("blender-proxy", provenance["renderer"])
+        self.assertFalse(provenance["backend_attested"])
+
+    def test_checkpoint_does_not_claim_prior_pairs_without_review_evidence(self):
+        pairs = self.scene / "realism_authoring/acceptance/attempt-old/round_00/compare/pairs"
+        pairs.mkdir(parents=True)
+        (pairs / "pair_00001.png").write_bytes(b"old")
+        manifest = review_candidate._checkpoint(self.scene, self.context, stage="before-quality-control",
+                                                parent=None)
+        self.assertEqual({}, manifest["render_provenance"]["review_render_sha256"])
+
     def test_selected_candidate_mismatch_blocks_downstream_review(self):
         self.restored_candidate("selected")
         other = capture_candidate(self.scene, [self.scene / "realism_authoring/room"],

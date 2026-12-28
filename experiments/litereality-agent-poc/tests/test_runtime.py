@@ -145,6 +145,15 @@ class RuntimeReliabilityTests(unittest.TestCase):
         self.assertEqual(2, code)
         worker.assert_not_called()
 
+    def test_same_id_replacement_blocks_worker_even_when_both_plans_are_safe(self):
+        plan = {"safe_to_run": True, "candidate": "selected", "candidate_integrity_sha256": "a" * 64}
+        changed = dict(plan, candidate_integrity_sha256="b" * 64)
+        with patch("runtime.recovery_plan", side_effect=[plan, changed]), patch("runtime.restore_candidate"), patch("runtime.supervise_process") as worker:
+            code = runtime_main([str(self.root), "recover", "--action", "author-review",
+                                 "--candidate", "selected", "--stage", "review", "--", sys.executable, "-V"])
+        self.assertEqual(2, code)
+        worker.assert_not_called()
+
     def test_capture_cli_uses_same_exclusive_run_lock(self):
         room = self.root / "realism_authoring/room"
         room.mkdir(parents=True)

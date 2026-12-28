@@ -104,12 +104,38 @@ def _recipe(room: Path) -> None:
 def _install_hooks(hooks: Path) -> None:
     hooks.mkdir()
     (hooks / "sitecustomize.py").write_text(
-        r'''import ast, hashlib, json, os
+        r'''import ast, hashlib, json, os, sys
 from pathlib import Path
 import trimesh
 
 root = Path(os.environ["M1_FIXTURE_ROOT"])
 log = root / "instrumentation.jsonl"
+
+# Faults are confined to the disposable publication worker. They terminate the
+# actual process, leaving the supervisor to report failure and the next launcher
+# to recover from the files that were persisted at that boundary.
+fault = os.environ.get("M1_PUBLICATION_FAULT")
+if fault and Path(sys.argv[0]).name == "publish_candidate.py":
+    import subprocess
+    real_replace = os.replace
+    real_run = subprocess.run
+    def interrupt_replace(source, destination):
+        publication = Path(destination).name == "publication.json"
+        if publication and fault == "metadata":
+            os._exit(86)
+        real_replace(source, destination)
+        if publication and fault == "after-publication":
+            os._exit(86)
+    def interrupt_export(command, *args, **kwargs):
+        publishing = isinstance(command, list) and "litereality_agent.cli" in command
+        if publishing and fault == "before-export":
+            os._exit(86)
+        result = real_run(command, *args, **kwargs)
+        if publishing and fault == "after-export" and result.returncode == 0:
+            os._exit(86)
+        return result
+    os.replace = interrupt_replace
+    subprocess.run = interrupt_export
 
 def record(kind, **fields):
     with log.open("a", encoding="utf-8") as stream:
@@ -237,7 +263,8 @@ def _make_layout_reference(scene: Path, capture: Path) -> None:
 
 
 def _launcher(python: Path, scan: Path, output: Path, candidate: str,
-              action: str, hooks: Path, fixture_root: Path, provider_mode: str) -> subprocess.CompletedProcess:
+              action: str, hooks: Path, fixture_root: Path, provider_mode: str,
+              publication_fault: str | None = None) -> subprocess.CompletedProcess:
     command = [
         "pwsh", "-NoLogo", "-NoProfile", "-File", str(EXPERIMENT / "run_pipeline.ps1"),
         "-Scan", str(scan), "-OutputRoot", str(output), "-RoomPlanSource", str(scan),
@@ -249,12 +276,21 @@ def _launcher(python: Path, scan: Path, output: Path, candidate: str,
     env["LR_SPATIAL_EVIDENCE_DIR"] = str(scan / "evidence")
     env["M1_FIXTURE_ROOT"] = str(fixture_root)
     env["M1_PROVIDER_MODE"] = provider_mode
+    if publication_fault:
+        env["M1_PUBLICATION_FAULT"] = publication_fault
+    else:
+        env.pop("M1_PUBLICATION_FAULT", None)
     env["PYTHONPATH"] = str(hooks) + os.pathsep + str(EXPERIMENT) + os.pathsep + env.get("PYTHONPATH", "")
     env["COMPARE_FRAMES"] = "0"
-    return subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, timeout=180)
+    # Docker cold starts and shared CPU contention can exceed several minutes.
+    return subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, timeout=900)
 
 
-def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("failure_count", "publication_fault"), [
+    (1, None), (2, None), (1, "before-export"), (1, "after-export"),
+    (1, "metadata"), (1, "after-publication"),
+])
+def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path, monkeypatch, failure_count, publication_fault):
     upstream_value = os.environ.get("LITEREALITY_UPSTREAM_CHECKOUT")
     if not upstream_value:
         pytest.fail("LITEREALITY_UPSTREAM_CHECKOUT is required for the pinned recovery integration")
@@ -266,6 +302,8 @@ def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path,
     blender_proxy = str((EXPERIMENT / "docker-blender.cmd").resolve())
     for key, value in {
         "LR_UPSTREAM_REVISION": PIN,
+        "LR_RENDER_BACKEND": "docker",
+        "LR_HEARTBEAT_SECONDS": "0.5",
         # Match the canonical providers exported by LiteRealitySettings.load() for
         # the initial checkpoint capture and every later launcher process.
         "LR_AUTHOR_PROVIDER": "deepagents",
@@ -308,7 +346,7 @@ def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path,
         "authoring_preview": scene / "realism_authoring/room_preview",
     }, roots={"output": output, "final": output, "scans": scan.parent})
     _make_layout_reference(scene, scan)
-    from reliability import capture_candidate
+    from reliability import capture_candidate, verify_candidate
 
     parent = capture_candidate(
         scene, [scene / "realism_authoring/room"], stage="materials",
@@ -322,13 +360,31 @@ def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path,
                              json.loads((scene / ".reliability/latest_completed.json").read_text())["candidate_id"] /
                              "manifest.json").read_text())
     assert candidates["candidate_id"] != parent["candidate_id"], first.stdout + first.stderr
-    assert candidates["review"]["status"] == "provider_error"
+    assert candidates["review"]["status"] == "provider_error", first.stdout + first.stderr
     assert candidates["review"]["result"]["classification"] == "gateway_502"
+    assert candidates["validation"]["status"] != "passed"
+    assert not (scene / ".reliability/accepted.json").exists()
+    assert verify_candidate(scene, parent["candidate_id"])["artifacts"] == parent["artifacts"]
     assert (scene / ".reliability/candidates" / parent["candidate_id"] / "manifest.json").is_file()
     after_502 = [json.loads(line) for line in (fixture_root / "instrumentation.jsonl").read_text().splitlines()]
     after_502_stages = [item["stage"] for item in after_502 if item["kind"] == "stage"]
     assert after_502_stages.count("acceptance_build") == 1
     assert after_502_stages.count("acceptance_render") == 1
+
+    if failure_count == 2:
+        again = _launcher(python, scan, output, parent["candidate_id"],
+                          "-ResumeAuthorReview", hooks, fixture_root, "502")
+        assert again.returncode == 1, again.stdout + again.stderr
+        failed_id = json.loads((scene / ".reliability/latest_completed.json").read_text())["candidate_id"]
+        failed = json.loads((scene / ".reliability/candidates" / failed_id / "manifest.json").read_text())
+        assert failed["review"]["status"] == "provider_error"
+        assert failed["review"]["result"]["classification"] == "gateway_502"
+        assert failed["validation"]["status"] != "passed"
+        failed_input = json.loads((scene / ".reliability/candidates" /
+                                   failed["parent_candidate"] / "manifest.json").read_text())
+        assert failed_input["parent_candidate"] == parent["candidate_id"]
+        assert not (scene / ".reliability/accepted.json").exists()
+        assert verify_candidate(scene, parent["candidate_id"])["artifacts"] == parent["artifacts"]
 
     retry = _launcher(python, scan, output, parent["candidate_id"],
                       "-ResumeAuthorReview", hooks, fixture_root, "success")
@@ -340,25 +396,42 @@ def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path,
     assert review_input["parent_candidate"] == parent["candidate_id"]
     assert accepted["review"]["status"] == "passed"
     assert accepted["validation"]["status"] == "passed"
+    assert len(accepted["render_provenance"]["review_render_sha256"]) == 6
+    assert accepted["render_provenance"]["backend_attested"] is False
+
+    accepted_pointer = (scene / ".reliability/accepted.json").read_bytes()
+    if publication_fault:
+        interrupted = _launcher(python, scan, output, accepted_id,
+                                "-PublishAcceptedCandidate", hooks, fixture_root, "success", publication_fault)
+        assert interrupted.returncode == 86, interrupted.stdout + interrupted.stderr
+        assert (scene / ".reliability/accepted.json").read_bytes() == accepted_pointer
+        from publish_candidate import current_publication
+        before_retry = current_publication(scene, accepted_id)
+        assert (before_retry is not None) == (publication_fault == "after-publication")
 
     publish = _launcher(python, scan, output, accepted_id,
                         "-PublishAcceptedCandidate", hooks, fixture_root, "success")
     assert publish.returncode == 0, publish.stdout + publish.stderr
+    progress = json.loads((scene / ".reliability/progress.json").read_text())
+    assert progress["renderer"] == "docker-blender-proxy"
     publication = json.loads((scene / ".reliability/publication.json").read_text())
     assert publication["candidate_id"] == accepted_id
     assert publication["status"] == "published"
+    assert (scene / ".reliability/accepted.json").read_bytes() == accepted_pointer
+    assert verify_candidate(scene, accepted_id)["artifacts"] == accepted["artifacts"]
     assert publication["output_glb_sha256"] == _sha(scene / "realism_authoring/room_preview/Room.glb")
     assert (scene / "realism_authoring/room_preview/Room.glb").stat().st_size > 0
 
     events = [json.loads(line) for line in (fixture_root / "instrumentation.jsonl").read_text().splitlines()]
     provider = [item for item in events if item["kind"] == "provider"]
-    assert [item["mode"] for item in provider] == ["502", "success", "success"]
+    extra_review = publication_fault in {"after-export", "metadata"}
+    assert [item["mode"] for item in provider] == ["502"] * failure_count + ["success"] * (2 + extra_review)
     process_ids = {item["pid"] for item in provider}
-    assert len(process_ids) == 3
+    assert len(process_ids) == failure_count + 2 + extra_review
     stage_calls = [item["stage"] for item in events if item["kind"] == "stage"]
-    assert stage_calls.count("acceptance_build") == 2
-    assert stage_calls.count("acceptance_render") == 3
-    assert stage_calls.count("publish_compile") == 1
+    assert stage_calls.count("acceptance_build") == failure_count + 1
+    assert stage_calls.count("acceptance_render") == failure_count + 2 + extra_review
+    assert stage_calls.count("publish_compile") == 1 + extra_review
     assert not any(name in stage_calls for name in (
         "ingest", "reconstruct", "seed", "author", "materials", "object_refine",
     ))
@@ -367,7 +440,7 @@ def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path,
                          "-PublishAcceptedCandidate", hooks, fixture_root, "success")
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     events_after_repeat = (fixture_root / "instrumentation.jsonl").read_text().splitlines()
-    assert sum('"stage": "publish_compile"' in line for line in events_after_repeat) == 1
+    assert sum('"stage": "publish_compile"' in line for line in events_after_repeat) == 1 + extra_review
     print("M1_E2E_EVIDENCE=" + json.dumps({
         "provider_process_ids": sorted(process_ids),
         "materials_candidate": parent["candidate_id"],

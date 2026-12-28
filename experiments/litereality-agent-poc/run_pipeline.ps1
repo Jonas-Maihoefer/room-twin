@@ -217,7 +217,7 @@ if ($ResumeAuthorReview -or $ResumeQualityControl -or $ResumeValidation -or $Pub
     $recoveryArgs = @($scenePath, 'recover', '--action', $planAction,
         '--candidate', $CandidateId, '--stage', "recovery-$action",
         '--timeout-seconds', $timeoutSeconds, '--heartbeat-seconds', $heartbeatSeconds,
-        '--renderer', 'native-blender')
+        '--renderer', 'docker-blender-proxy')
     if ($providerLabel) { $recoveryArgs += @('--provider', $providerLabel) }
     if ($env:LR_CANCEL_FILE) { $recoveryArgs += @('--cancel-file', $env:LR_CANCEL_FILE) }
     if ($PublishAcceptedCandidate) {
@@ -348,7 +348,7 @@ try {
             'publish', '--strict', '--author-provider', 'deepagents', '--author-profile',
             $authorProfile, '--output-root', $outputPath)
         $authorCommand += $polishArgs
-        $resultCode = Invoke-SupervisedPipelineCommand -Stage 'author-publish' -Provider 'deepagents' -Renderer 'native-blender' -Command $authorCommand
+        $resultCode = Invoke-SupervisedPipelineCommand -Stage 'author-publish' -Provider 'deepagents' -Renderer 'docker-blender-proxy' -Command $authorCommand
     }
     else {
         $resultCode = Invoke-SupervisedPipelineCommand -Stage 'seed' -Command @(

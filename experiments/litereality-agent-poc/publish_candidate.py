@@ -44,7 +44,19 @@ def current_publication(scene: Path, candidate_id: str) -> dict | None:
         acceptance_path = scene / "realism_authoring" / "room_preview" / "acceptance.json"
         glb_hash = hashlib.sha256(glb_path.read_bytes()).hexdigest()
         acceptance_hash = hashlib.sha256(acceptance_path.read_bytes()).hexdigest()
+        source = _scene_artifact_fingerprint(verify_candidate(scene, candidate_id))
+        inventory = {item["path"]: item["sha256"] for item in descendant["artifacts"]}
         if (descendant.get("parent_candidate") == candidate_id
+                and descendant["stage"] == "published-candidate"
+                and descendant["stage_status"] == "completed"
+                and previous.get("stage") == "publish"
+                and previous.get("final_acceptance") == "passed"
+                and previous.get("input_scene_fingerprint") == source
+                and descendant["render_provenance"].get("input_scene_fingerprint") == source
+                and inventory.get("realism_authoring/room_preview/Room.glb") == glb_hash
+                and inventory.get("realism_authoring/room_preview/acceptance.json") == acceptance_hash
+                and all((scene / name).is_file() and hashlib.sha256((scene / name).read_bytes()).hexdigest() == digest
+                        for name, digest in inventory.items() if name.startswith("realism_authoring/room/"))
                 and previous.get("output_glb_sha256") == glb_hash
                 and previous.get("final_acceptance_sha256") == acceptance_hash
                 and previous.get("output_scene_fingerprint") == _scene_artifact_fingerprint(descendant)):

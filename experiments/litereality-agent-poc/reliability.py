@@ -36,7 +36,7 @@ def _utc_now() -> str:
 
 def _configuration_fingerprint() -> str:
     relevant = {name: os.environ[name] for name in (
-        "LR_UPSTREAM_REVISION", "LR_AUTHOR_PROVIDER", "LR_QUALITY_PROVIDER",
+        "LR_RENDER_BACKEND", "LR_UPSTREAM_REVISION", "LR_AUTHOR_PROVIDER", "LR_QUALITY_PROVIDER",
         "LR_QUALITY_MODEL", "LR_AUTHOR_RENDER_RES_DIV", "LR_BLENDER_RENDER_ENGINE",
         "BLENDER_PATH", "LITEREALITY_BLENDER", "LR_DEEPSEEK_REASONING_EFFORT",
         "LR_LAYOUT_DEEPSEEK_REASONING_EFFORT", "LR_GATEWAY_MAX_TOKENS",
@@ -565,6 +565,7 @@ def recovery_plan(run_root: Path, action: str, candidate_id: str | None = None) 
     if validation.get("status") == "passed" and validation.get("scene_fingerprint") != scene_fingerprint:
         errors.append("spatial validation evidence is not bound to this scene content; rerun validation")
     return {"action": action, "candidate": selected["candidate_id"], "stage": manifest["stage"],
+            "candidate_integrity_sha256": manifest["candidate_integrity_sha256"],
             "stage_status": manifest.get("stage_status", "unknown"),
             "review_status": manifest["review"]["status"], "validation_status": manifest["validation"]["status"],
             "source_fingerprint": manifest.get("source_fingerprint"),

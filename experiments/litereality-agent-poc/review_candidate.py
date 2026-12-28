@@ -33,7 +33,8 @@ def _reviewed_scene_fingerprint(value: object) -> str | None:
     return None
 
 
-def _checkpoint(scene: Path, context, *, stage: str, parent: str | None) -> dict:
+def _checkpoint(scene: Path, context, *, stage: str, parent: str | None,
+                review_result: dict | None = None) -> dict:
     artifacts = [Path("realism_authoring/room")]
     preview = Path("realism_authoring/room_preview")
     acceptance = Path("realism_authoring/acceptance")
@@ -48,16 +49,24 @@ def _checkpoint(scene: Path, context, *, stage: str, parent: str | None) -> dict
         "LR_QUALITY_PROVIDER", "LR_QUALITY_MODEL", "LR_AUTHOR_PROVIDER",
         "LR_AUTHOR_RENDER_RES_DIV", "LR_BLENDER_RENDER_ENGINE") if os.environ.get(key)}
     blend = context.preview_dir / "Room.blend"
-    pair_files = sorted((scene / "realism_authoring/acceptance").glob("**/compare/pairs/pair_*.png"))
-    render = {"renderer": "native-blender", "candidate_id": parent,
+    pair_files = []
+    validation = (review_result or {}).get("validation")
+    if isinstance(validation, str):
+        evidence = Path(validation).resolve().parent
+        acceptance_root = (scene / acceptance).resolve()
+        if evidence.is_relative_to(acceptance_root):
+            generated = sorted(path for path in evidence.glob("compare-*") if path.is_dir())
+            comparison = generated[-1] if generated else evidence / "compare"
+            pair_files = sorted((comparison / "pairs").glob("pair_*.png"))
+    render = {"renderer": "blender-proxy", "backend_attested": False, "candidate_id": parent,
               "scene_fingerprint": hashlib.sha256(json.dumps(
                   [{"path": item["path"], "sha256": item["sha256"]} for item in
                    sorted(capture_files(scene / "realism_authoring/room"), key=lambda x: x["path"])],
                   sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-              "camera_set": "six pinned acceptance capture/render pairs",
+              "camera_set": "six pinned acceptance capture/render pairs" if len(pair_files) == 6 else None,
               "frames": [path.name for path in pair_files],
               "review_render_sha256": {path.name: _fingerprint(path) for path in pair_files},
-              "settings": {"resolution_divisor": 8,
+              "settings": {"resolution_divisor": 8 if pair_files else None,
                            "engine": os.environ.get("LR_BLENDER_RENDER_ENGINE", "upstream default")}}
     if blend.is_file():
         render["blend_sha256"] = _fingerprint(blend)
@@ -235,7 +244,8 @@ def run(scene: Path, action: str, parent_candidate: str | None = None) -> dict:
             result["error"] = f"spatial validation failed: {type(exc).__name__}: {exc}"
         if result.get("accepted") is not True:
             result["accepted"] = False
-        after = _checkpoint(scene, context, stage="quality-control", parent=before["candidate_id"])
+        after = _checkpoint(scene, context, stage="quality-control", parent=before["candidate_id"],
+                            review_result=result)
         review_result = {}
         review_path = result.get("review")
         if review_path:
