@@ -1,0 +1,663 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+/>
+<title>Spatial stage observations</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: auto;
+    max-width: 1640px;
+    padding: 24px 3%;
+    background: #f4f6f7;
+    color: #182d39;
+    font: 14px/1.45 system-ui;
+  }
+  header,
+  .controls,
+  section {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  header {
+    justify-content: space-between;
+  }
+  h1 {
+    font-size: 24px;
+    margin: 0;
+  }
+  h2 {
+    font-size: 18px;
+    margin: 0;
+  }
+  small,
+  footer {
+    color: #4b606c;
+  }
+  button,
+  input,
+  select {
+    font: inherit;
+    border: 1px solid #becbd0;
+    background: white;
+    border-radius: 6px;
+    padding: 8px;
+    color: inherit;
+    max-width: 100%;
+  }
+  button,
+  select,
+  th,
+  tbody tr {
+    cursor: pointer;
+  }
+  button {
+    text-align: left;
+  }
+  #rail {
+    display: flex;
+    overflow: auto;
+    gap: 8px;
+    padding: 16px 0;
+  }
+  #rail button {
+    min-width: 132px;
+    flex: 1;
+    overflow-wrap: anywhere;
+    border-top: 4px solid #147764;
+  }
+  #rail .bad {
+    border-top-color: #bd462a;
+  }
+  .bad {
+    color: #a6361c;
+    font-weight: 600;
+  }
+  button[aria-pressed="true"] {
+    background: #183748;
+    color: white;
+  }
+  section,
+  .box {
+    background: white;
+    border: 1px solid #d5dfe2;
+    border-radius: 8px;
+    margin: 12px 0;
+    padding: 14px;
+  }
+  section > div {
+    flex: 1;
+    min-width: 260px;
+    overflow-wrap: anywhere;
+  }
+  svg {
+    width: min(360px, 100%);
+    height: 175px;
+    background: #f7fafb;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+  }
+  th,
+  td {
+    text-align: right;
+    border-bottom: 1px solid #dce5e7;
+    padding: 9px 6px;
+  }
+  th {
+    background: #e5ecee;
+    position: sticky;
+    top: 0;
+  }
+  td:first-child,
+  th:first-child,
+  td:last-child,
+  th:last-child {
+    text-align: left;
+    overflow-wrap: anywhere;
+    max-width: 190px;
+  }
+  td:last-child {
+    max-width: 250px;
+  }
+  tbody tr:hover,
+  tr.active {
+    background: #e1f3f5;
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 300px;
+    overflow: auto;
+  }
+  #table {
+    overflow: auto;
+    max-height: 55vh;
+    padding: 0;
+  }
+  #detail {
+    overflow-wrap: anywhere;
+  }
+  #notice {
+    background: #fcece5;
+    padding: 9px;
+  }
+  #notice:empty {
+    display: none;
+  }
+</style>
+<header>
+  <h1>Spatial stage observations</h1>
+  <small>Diagnostic only · Cannot authorize acceptance, recovery or publication</small>
+</header>
+<div id="rail"></div>
+<div class="controls">
+  <label
+    >Compare with
+    <select id="base">
+      <option value="b">Accepted State B</option>
+      <option value="p">Previous observation</option>
+      <option value="a">State A</option>
+    </select></label
+  >
+  <input id="filter" type="search" placeholder="Find entity or finding" aria-label="Filter" />
+  <label><input type="checkbox" id="affected" /> Affected only</label>
+  <label
+    >Sort
+    <select id="sort"></select></label
+  ><button id="direction">Descending</button>
+</div>
+<section>
+  <div>
+    <h2 id="summary"></h2>
+    <p id="notice"></p>
+    <div id="source"></div>
+    <details>
+      <summary>Hashes and evidence gaps</summary>
+      <pre id="gaps"></pre>
+    </details>
+  </div>
+  <div>
+    <svg id="plot" viewBox="0 0 360 170" aria-label="Top view in metres"></svg><br /><small
+      >Blue reference · orange current · XY metres · +Y up · centers and wall segments</small
+    >
+  </div>
+</section>
+<div class="box" id="table">
+  <table>
+    <thead>
+      <tr id="head"></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<div class="box" id="detail"></div>
+<footer>
+  First vs B shows the first downstream blocker or unresolved mapping. State A deltas are strict
+  observations, not the upstream layout decision. A gap limits attribution. Missing or ambiguous evidence
+  can block validation without proving movement. Floor gap is bottom minus floor elevation. Wall overlap
+  estimates penetration from oriented bounds and finite wall slabs in plan, ignoring openings and height.
+  Neither proves physical contact. Select a row for measured bounds, transforms and validator details.
+</footer>
+<script type="application/json" id="data">
+  /*DATA*/
+</script>
+<script>
+  "use strict";
+  const { stages, a } = JSON.parse(document.getElementById("data").textContent);
+  const $ = (id) => document.getElementById(id),
+    write = (id, value) => ($(id).textContent = value);
+  const fmt = (x, k = 1) => (Number.isFinite(x) ? (x * k).toFixed(3) : "—"),
+    mm = (x) => fmt(x, 1000);
+  const names = [
+    "Entity",
+    "Total mm",
+    "XY mm",
+    "|Z| mm",
+    "Rotation °",
+    "Max |size| %",
+    "Floor gap mm",
+    "Wall overlap mm",
+    "First vs B",
+    "Findings",
+  ];
+  let selected = null,
+    descending = true;
+  const groups = ["objects", "walls", "openings"];
+  const byId = (g, id) =>
+    groups.map((k) => (Object.hasOwn(g[k] || {}, id) ? g[k][id] : null)).find(Boolean);
+  function relationships(g, id) {
+    const o = byId(g, id);
+    if (!o || !Object.hasOwn(g.objects || {}, id)) return {};
+    const { position: p, dimensions: d, rotation_matrix: r } = o;
+    if (
+      !Array.isArray(p) ||
+      !Array.isArray(d) ||
+      !Array.isArray(r) ||
+      !r.every(Array.isArray) ||
+      r.length !== 3
+    )
+      return {};
+    let bottom = o.measured_world_bounds?.min?.[2];
+    if (bottom == null && r && d && p)
+      bottom = p[2] - d.reduce((s, x, i) => s + (x * Math.abs(r[2][i])) / 2, 0);
+    const gap = bottom != null && g.floor_elevation != null ? bottom - g.floor_elevation : null;
+    let overlap = null,
+      wall = null;
+    if (p && r && d)
+      for (const [key, w] of Object.entries(g.walls || {})) {
+        if (!w.start || !w.end || w.thickness == null) continue;
+        const x = w.end[0] - w.start[0],
+          y = w.end[1] - w.start[1],
+          L = Math.hypot(x, y);
+        if (!L) continue;
+        const extent = (u, v) =>
+          d.reduce((s, n, i) => s + (n * Math.abs(u * r[0][i] + v * r[1][i])) / 2, 0);
+        const dx = p[0] - w.start[0],
+          dy = p[1] - w.start[1],
+          t = (dx * x + dy * y) / L;
+        const e = extent(x / L, y / L);
+        const depth =
+          t + e < 0 || t - e > L
+            ? 0
+            : Math.max(0, extent(-y / L, x / L) + w.thickness / 2 - Math.abs(dx * y - dy * x) / L);
+        if (overlap === null || depth > overlap) {
+          overlap = depth;
+          wall = depth ? key : null;
+        }
+      }
+    return { gap, overlap, wall };
+  }
+  function draw(b, g) {
+    const svg = $("plot");
+    svg.replaceChildren();
+    const points = (h) =>
+      [
+        ...Object.values(h.objects || {}).map((o) => o.position),
+        ...Object.values(h.walls || {}).flatMap((w) => [w.start, w.end]),
+      ].filter(Boolean);
+    const all = [...points(b), ...points(g)];
+    if (!all.length) return;
+    const xs = all.map((p) => p[0]),
+      ys = all.map((p) => p[1]),
+      x = Math.min(...xs),
+      y = Math.min(...ys);
+    const k = Math.min(
+      325 / Math.max(0.1, Math.max(...xs) - x),
+      140 / Math.max(0.1, Math.max(...ys) - y),
+    );
+    const pt = (p) => [16 + (p[0] - x) * k, 155 - (p[1] - y) * k];
+    function add(tag, attrs) {
+      const n = document.createElementNS(svg.namespaceURI, tag);
+      for (const [key, v] of Object.entries(attrs)) n.setAttribute(key, v);
+      svg.append(n);
+      return n;
+    }
+    function line(a, b, stroke) {
+      if (a && b) {
+        const [x1, y1] = pt(a),
+          [x2, y2] = pt(b);
+        add("line", { x1, y1, x2, y2, stroke });
+      }
+    }
+    for (const [h, c] of [
+      [b, "#176bb3"],
+      [g, "#d95221"],
+    ]) {
+      for (const w of Object.values(h.walls || {})) line(w.start, w.end, c);
+      for (const [id, o] of Object.entries(h.objects || {}))
+        if (o.position) {
+          if (h === g) line(byId(b, id)?.position, o.position, "#203948");
+          const [cx, cy] = pt(o.position);
+          const dot = add("circle", {
+            cx,
+            cy,
+            r: (h === g ? 3 : 6) + (selected === id ? 3 : 0),
+            fill: c,
+          });
+          dot.onclick = () => {
+            selected = id;
+            render();
+          };
+        }
+    }
+  }
+  function issues(s) {
+    const e = s.geometry.extraction || {};
+    return [
+      ...(s.layout_cache?.issues || []),
+      ...(e.limitations || []),
+      ...(e.unassigned_meshes || []).map((x) => "Unassigned mesh " + x),
+      ...(e.ambiguous || []).map((x) => "Ambiguous " + x),
+    ];
+  }
+  const blockers = (r) => r.blocking_violations;
+  function render() {
+    const i = +document.querySelector("[aria-pressed=true]").value,
+      s = stages[i],
+      g = s.geometry,
+      mode = $("base").value;
+    const b =
+      mode === "a"
+        ? a
+        : mode === "p"
+          ? s.linked
+            ? stages[i - 1]?.geometry
+            : null
+          : s.reference_geometry;
+    const r = mode === "a" ? s.against_state_a : mode === "p" ? s.against_previous : s.against_state_b;
+    write(
+      "source",
+      s.sources.input.path +
+        " · " +
+        (s.candidate_id || "No candidate ID") +
+        " · " +
+        (g.extraction?.method || s.format || "snapshot"),
+    );
+    write(
+      "gaps",
+      JSON.stringify(
+        {
+          input: s.sources.input.sha256,
+          stateB: s.reference_fingerprint,
+          candidate: r?.candidate_fingerprint,
+          gaps: r?.evidence_gaps,
+          unresolved: r?.unresolved_mappings,
+          extraction: issues(s),
+          conventions: g.extraction?.conventions,
+          importMaxima: g.extraction?.import_maxima,
+          layoutCache: s.layout_cache,
+        },
+        null,
+        2,
+      ),
+    );
+    for (const key of ["rows", "detail", "plot", "notice"]) $(key).replaceChildren();
+    if (!b || !r) {
+      write("summary", "Comparison unavailable");
+      write("notice", "Missing reference or unlinked previous observation.");
+      return;
+    }
+    const first = new Map();
+    const downstream = stages
+      .slice(0, i + 1)
+      .filter((h) => !h.upstream_observation && !/^state[- _]?a$/i.test(h.stage));
+    const measuredCodes = new Set([
+      "horizontal_displacement",
+      "vertical_displacement",
+      "rotation_change",
+      "dimension_change",
+      "wall_endpoint_displacement",
+      "wall_visual_deviation",
+      "opening_visual_alignment",
+      "opening_wall_offset_changed",
+      "floor_boundary_change",
+      "floor_geometry_change",
+      "floor_elevation_change",
+      "ceiling_elevation_change",
+      "opening_sill_change",
+      "floor_surface_change",
+      "wall_height_change",
+      "wall_thickness_change",
+    ]);
+    const frameConflict = (result) => blockers(result).some((v) => v.code.includes("coordinate_frame"));
+    const onset = downstream.find(
+      (h) =>
+        !frameConflict(h.against_state_b) &&
+        blockers(h.against_state_b).some(
+          (v) =>
+            measuredCodes.has(v.code) &&
+            !blockers(h.against_state_b).some(
+              (f) => f.entity_id === v.entity_id && /identity|ambiguous/.test(f.code),
+            ),
+        ),
+    );
+    if (onset)
+      $("source").append(document.createElement("br"), "First measured deviation vs B · " + onset.stage);
+    if (frameConflict(r)) {
+      write(
+        "summary",
+        s.stage + " · Incompatible coordinate frame · " + blockers(r).length + " blockers",
+      );
+      write(
+        "notice",
+        "Positions and distances cannot be compared. Check units, up axis and frame before interpreting the validator output.",
+      );
+      write(
+        "detail",
+        blockers(r)
+          .map((v) => v.detail)
+          .join(" / "),
+      );
+      return;
+    }
+    for (const h of downstream)
+      for (const v of [...blockers(h.against_state_b), ...h.against_state_b.unresolved_mappings])
+        if (!first.has(v.entity_id)) first.set(v.entity_id, h.stage);
+    const bad = blockers(r),
+      extra = issues(s);
+    write(
+      "summary",
+      s.stage +
+        " · " +
+        (r.passed ? "Validator pass" : bad.length ? "Blocked" : "Insufficient evidence") +
+        " · " +
+        bad.length +
+        " blockers · " +
+        r.verification_coverage +
+        " validator coverage",
+    );
+    const missing = bad.filter((v) => /identity|missing|ambiguous/.test(v.code)).map((v) => v.entity_id);
+    const gaps = stages
+      .slice(0, i + 1)
+      .flatMap((h, j) => [
+        ...((j || h.previous_snapshot_sha256) && !h.linked ? ["Unlinked: " + h.stage] : []),
+        ...(h.missing_before ? ["Missing before " + h.stage + ": " + h.missing_before] : []),
+      ]);
+    const drift = g.extraction?.import_maxima?.import_bounds_max_delta_m;
+    if (drift != null)
+      $("source").append(
+        document.createElement("br"),
+        "GLB → importer · max bounds delta " + (drift * 1000).toPrecision(4) + " mm",
+      );
+    const alerts = [
+      ...(s.upstream_observation
+        ? ["Upstream observation · strict differences are not layout violations"]
+        : []),
+      ...gaps,
+      ...Array.from(new Set(missing), (x) => "Check identity: " + x),
+      ...extra,
+    ];
+    if (alerts.length) write("notice", alerts.slice(0, 5).join(" · ") + (alerts.length > 5 ? " …" : ""));
+    const records = [...bad, ...r.unresolved_mappings, ...r.warnings];
+    for (const entity_id of g.extraction?.unassigned_meshes || [])
+      records.push({
+        entity_id,
+        code: "Unassigned mesh",
+        detail: "No unique semantic root in this observation.",
+      });
+    const ids = new Set([...records, ...r.measurements].map((v) => v.entity_id));
+    for (const h of [b, g])
+      for (const group of groups) for (const id of Object.keys(h[group] || {})) ids.add(id);
+    let rows = Array.from(ids, (id) => {
+      const ambiguous = bad.some(
+        (v) =>
+          v.entity_id === id &&
+          /conflicting.*identity|ambiguous_identity|duplicate.*identity/.test(v.code),
+      );
+      const measurements = ambiguous ? [] : r.measurements.filter((v) => v.entity_id === id);
+      const m = Object.assign({}, ...measurements),
+        findings = records.filter((v) => v.entity_id === id);
+      const sizes = (m.dimension_changes || [])
+        .filter((v) => v.relative != null)
+        .map((v) => Math.abs(v.relative) * 100);
+      const before = byId(b, id),
+        after = byId(g, id),
+        rel = relationships(g, id);
+      const codes = [...new Set(findings.map((v) => v.code || v.limitation))];
+      if (before?.mesh_hierarchy && after?.mesh_hierarchy) {
+        const parts = (o) => o.mesh_hierarchy.map((v) => v.object).sort();
+        if (JSON.stringify(parts(before)) !== JSON.stringify(parts(after)))
+          codes.push("Mesh grouping changed");
+      }
+      if (Boolean(before) !== Boolean(after)) codes.push("Unmatched");
+      const cells = [
+        id ?? "Scene",
+        m.total_displacement_m,
+        m.horizontal_displacement_m,
+        m.vertical_displacement_m,
+        m.rotation_difference_deg ?? m.orientation_change_deg,
+        sizes.length ? Math.max(...sizes) : null,
+        rel.gap,
+        rel.overlap,
+        first.get(id),
+        codes.join(", "),
+      ];
+      return {
+        id,
+        cells,
+        before,
+        after,
+        rel,
+        measurements,
+        findings,
+        score: codes.length + 100 * bad.filter((v) => v.entity_id === id).length,
+      };
+    }).filter(
+      (x) =>
+        (!$("affected").checked || x.score) &&
+        x.cells.join(" ").toLowerCase().includes($("filter").value.toLowerCase()),
+    );
+    const col = +$("sort").value;
+    rows.sort((a, b) => {
+      const value = (x) =>
+        col === 9
+          ? x.score
+          : col === 8 && x.cells[col] != null
+            ? stages.findIndex((h) => h.stage === x.cells[col])
+            : x.cells[col];
+      const left = value(a),
+        right = value(b);
+      if (left == null || right == null) return Number(left == null) - Number(right == null);
+      return (
+        (descending ? -1 : 1) *
+        (typeof left === "number"
+          ? left - right
+          : String(left).localeCompare(String(right), undefined, { numeric: true }))
+      );
+    });
+    const chosen = rows.find((x) => x.id === selected) || rows[0];
+    selected = chosen?.id;
+    for (const x of rows) {
+      const tr = $("rows").insertRow();
+      tr.tabIndex = 0;
+      if (x === chosen) tr.className = "active";
+      tr.onclick = () => {
+        selected = x.id;
+        render();
+      };
+      tr.onkeydown = (e) => {
+        if (e.key === "Enter") tr.click();
+      };
+      x.cells.forEach((v, j) => {
+        const td = tr.insertCell();
+        td.textContent = j > 0 && j < 8 ? ([4, 5].includes(j) ? fmt(v) : mm(v)) : v ?? "—";
+        if (j === 9 && x.score) td.className = "bad";
+      });
+    }
+    draw(b, g);
+    if (!chosen) {
+      write("detail", "No matching entities");
+      return;
+    }
+    const { id, before, after, rel, findings, measurements } = chosen;
+    const pos = (o) =>
+      Array.isArray(o?.position) ? o.position.map((v) => fmt(v)).join(", ") : "unavailable";
+    write(
+      "detail",
+      (id ?? "Scene") +
+        "  ·  XYZ (m)  " +
+        pos(before) +
+        " → " +
+        pos(after) +
+        "  ·  " +
+        findings.map((v) => v.detail || v.limitation).join(" / "),
+    );
+    const boundsDelta =
+      before?.measured_world_bounds && after?.measured_world_bounds
+        ? ["min", "max"].map((side) =>
+            after.measured_world_bounds[side].map(
+              (v, i) => 1000 * (v - before.measured_world_bounds[side][i]),
+            ),
+          )
+        : null;
+    const detail = document.createElement("details"),
+      title = document.createElement("summary"),
+      pre = document.createElement("pre");
+    title.textContent = "Measurements, grouping and bounds";
+    pre.textContent = JSON.stringify(
+      {
+        measurements,
+        boundsDeltaMM: boundsDelta,
+        referenceRelationships: relationships(b, id),
+        currentRelationships: rel,
+        before,
+        after,
+      },
+      null,
+      2,
+    );
+    detail.append(title, pre);
+    $("detail").append(detail);
+  }
+  names.forEach((n, j) => {
+    const th = document.createElement("th");
+    th.textContent = n;
+    $("head").append(th);
+    $("sort").add(new Option(n, j));
+    th.onclick = () => {
+      if (+$("sort").value === j) $("direction").click();
+      else {
+        $("sort").value = j;
+        render();
+      }
+    };
+  });
+  $("sort").value = 9;
+  $("direction").onclick = () => {
+    descending = !descending;
+    write("direction", descending ? "Descending" : "Ascending");
+    render();
+  };
+  for (const key of ["base", "sort", "affected", "filter"]) $(key).oninput = render;
+  stages.forEach((s, i) => {
+    const btn = document.createElement("button"),
+      r = s.against_state_b;
+    btn.value = i;
+    btn.setAttribute("aria-pressed", i === stages.length - 1);
+    btn.append(
+      s.stage,
+      document.createElement("br"),
+      Object.keys(s.geometry.objects || {}).length + " objects · " + blockers(r).length + " vs B",
+    );
+    if (!r.passed || r.verification_coverage !== "complete" || issues(s).length || s.missing_before)
+      btn.className = "bad";
+    btn.onclick = () => {
+      for (const other of $("rail").children) other.setAttribute("aria-pressed", other === btn);
+      selected = null;
+      render();
+    };
+    $("rail").append(btn);
+  });
+  render();
+</script>
