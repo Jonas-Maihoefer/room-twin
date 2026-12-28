@@ -29,6 +29,7 @@ from install_upstream import (
     _install_mesh_wall_evidence,
     _install_evidence_copy_fallback,
     _install_authoring_prompt_efficiency,
+    _install_material_render_recovery,
     _install_refinement_session_recovery,
     _install_resume_author_profile,
     _install_acceptance_repair_efficiency,
@@ -2277,7 +2278,7 @@ def test_resume_summary_reads_visual_review_object_ids():
 
     assert "$_.object_id" in source
     assert '$scenePath = Join-Path $outputPath $scanName' in source
-    assert 'run $scenePath --from author --through publish' in source
+    assert "'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through', 'publish'" in " ".join(source.split())
     assert "$authorProfile = 'open'" in source
     assert "$authorProfile = 'resume'" in source
     assert "Chair0" not in source
@@ -2926,3 +2927,24 @@ def test_deterministic_layout_candidate_within_upstream_limits_is_accepted_and_r
     delta = stage._geometry_delta(baseline, repaired)["Storage0"]
     assert delta["horizontal_displacement_m"] == 0.59
     assert delta["dimension_delta_m"] == [0, -0.321, 0]
+
+
+def test_materials_render_selector_failure_uses_visible_fallback(tmp_path):
+    package = tmp_path / "src" / "litereality_agent"
+    materials = package / "pipeline" / "realism_authoring" / "author" / "materials.py"
+    materials.parent.mkdir(parents=True)
+    materials.write_text(
+        'PROMPT = """Material pass instructions.\\n\\n'
+        'Finish with a table: key | textured with what | or left flat + the physical reason.\\n"""\\n',
+        encoding="utf-8",
+    )
+
+    _install_material_render_recovery(package)
+    patched = materials.read_text(encoding="utf-8")
+    _install_material_render_recovery(package)
+
+    assert materials.read_text(encoding="utf-8") == patched
+    assert patched.count("ROOM TWIN RECOVERY: selector-safe material review v1") == 1
+    assert "do not repeat that `render(target)` call" in patched
+    assert "existing room or wall view and the object's reference image" in patched
+    assert "do not claim a render was inspected when it was not" in patched
