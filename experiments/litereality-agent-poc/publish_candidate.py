@@ -31,37 +31,40 @@ def _assert_working_candidate(scene: Path, candidate_id: str, manifest: dict) ->
             raise RecoveryError(f"Working artifact changed after acceptance: {artifact['path']}")
 
 
+def current_publication(scene: Path, candidate_id: str) -> dict | None:
+    """Return a prior publication only while its descendant and exported bytes still match."""
+    publication_path = scene / ".reliability" / "publication.json"
+    try:
+        previous = json.loads(publication_path.read_text(encoding="utf-8"))
+        if (not isinstance(previous, dict) or previous.get("status") != "published"
+                or previous.get("candidate_id") != candidate_id):
+            return None
+        descendant = verify_candidate(scene, previous["published_candidate_id"])
+        glb_path = scene / "realism_authoring" / "room_preview" / "Room.glb"
+        acceptance_path = scene / "realism_authoring" / "room_preview" / "acceptance.json"
+        glb_hash = hashlib.sha256(glb_path.read_bytes()).hexdigest()
+        acceptance_hash = hashlib.sha256(acceptance_path.read_bytes()).hexdigest()
+        if (descendant.get("parent_candidate") == candidate_id
+                and previous.get("output_glb_sha256") == glb_hash
+                and previous.get("final_acceptance_sha256") == acceptance_hash
+                and previous.get("output_scene_fingerprint") == _scene_artifact_fingerprint(descendant)):
+            return previous
+    except (KeyError, OSError, RecoveryError, TypeError, ValueError):
+        return None
+    return None
+
+
 def run(scene: Path, candidate_id: str) -> dict:
     scene = scene.resolve(strict=True)
     plan = recovery_plan(scene, "publication", candidate_id)
     if plan.get("safe_to_run") is not True:
         raise RecoveryError("Candidate is not publishable: " + "; ".join(plan.get("missing_evidence", [])))
     manifest = verify_candidate(scene, candidate_id)
-    _assert_working_candidate(scene, candidate_id, manifest)
     publication_path = scene / ".reliability" / "publication.json"
-    try:
-        previous = json.loads(publication_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        previous = None
-    already_published = (
-        isinstance(previous, dict)
-        and previous.get("status") == "published"
-        and previous.get("candidate_id") == candidate_id
-    )
+    already_published = current_publication(scene, candidate_id)
     if already_published:
-        try:
-            descendant = verify_candidate(scene, previous["published_candidate_id"])
-            glb_path = scene / "realism_authoring" / "room_preview" / "Room.glb"
-            acceptance_path = scene / "realism_authoring" / "room_preview" / "acceptance.json"
-            glb_hash = hashlib.sha256(glb_path.read_bytes()).hexdigest()
-            acceptance_hash = hashlib.sha256(acceptance_path.read_bytes()).hexdigest()
-            if (descendant.get("parent_candidate") == candidate_id
-                    and previous.get("output_glb_sha256") == glb_hash
-                    and previous.get("final_acceptance_sha256") == acceptance_hash
-                    and previous.get("output_scene_fingerprint") == _scene_artifact_fingerprint(descendant)):
-                return previous
-        except (KeyError, OSError, RecoveryError, TypeError, ValueError):
-            pass
+        return already_published
+    _assert_working_candidate(scene, candidate_id, manifest)
     source_fingerprint = _scene_artifact_fingerprint(manifest)
     command = [sys.executable, "-m", "litereality_agent.cli", "run", str(scene),
                "--from", "publish", "--through", "publish", "--strict",

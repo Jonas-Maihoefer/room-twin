@@ -106,6 +106,26 @@ configuration fingerprints, and restored scene hashes. It invokes only the pinne
 `publish` stage and records the input candidate and output descendant in
 `.reliability/publication.json`. Missing or mismatched evidence stops before publication;
 this path never falls back to authoring or materials.
+An identical repeat request reuses the recorded publication only while its published descendant,
+export hash, final acceptance hash, and scene fingerprint still match. The launcher checks this
+under the run lock before restoring the input candidate, so a valid published preview is retained.
+
+The disposable process-boundary integration test uses the real PowerShell launcher and the pinned
+upstream checkout. Its review build/render subprocesses, layout-checkpoint oracle, gateway model
+selection probe, and outbound VLM call are replaced by deterministic fixture behavior. The final
+publish export runs through the actual upstream build module and isolated Docker Blender proxy.
+Candidate planning and identity checks, review orchestration, acceptance selection, Room Twin
+spatial gate, the pinned `publish` stage, and publication lineage remain real.
+
+Run the integration with the installed pinned checkout and an interpreter that has the test
+dependencies:
+
+```powershell
+$env:LITEREALITY_UPSTREAM_CHECKOUT = Join-Path $env:TEMP 'room-twin-m1-upstream-20261228'
+$python = Join-Path $env:TEMP 'room-twin-m1-venv-20261228\Scripts\python.exe'
+& $python -m pytest -p no:cacheprovider --basetemp .m1-pytest-temp -q `
+  experiments/litereality-agent-poc/tests/test_recovery_launcher_e2e.py -s
+```
 
 When using the established PowerShell launcher with its configured pipeline environment:
 

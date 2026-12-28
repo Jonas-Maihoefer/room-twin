@@ -513,7 +513,15 @@ def main(argv: list[str] | None = None) -> int:
                 if plan.get("safe_to_run") is not True:
                     gaps = "; ".join(plan.get("missing_evidence", []))
                     raise RecoveryError(f"Candidate {args.candidate} is not safe for {args.recovery_action}: {gaps}")
-                restored = restore_candidate(args.run_root, args.candidate, dry_run=False)
+                # Preserve an exact, verified publication before dispatch. Restoring its
+                # accepted input would overwrite the published preview and force a duplicate
+                # upstream export on repeated requests.
+                current_publication = None
+                if args.recovery_action == "publication":
+                    from publish_candidate import current_publication as get_current_publication
+                    current_publication = get_current_publication(args.run_root, args.candidate)
+                restored = [] if current_publication else restore_candidate(
+                    args.run_root, args.candidate, dry_run=False)
                 # The run lock prevents cooperative writers; repeat the full check after
                 # restoration so changed metadata or dependencies cannot race launch.
                 confirmed = recovery_plan(args.run_root, args.recovery_action, args.candidate)
