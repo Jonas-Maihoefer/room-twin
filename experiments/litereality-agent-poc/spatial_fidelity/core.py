@@ -239,7 +239,24 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
     manifest_assets=(manifest or {}).get("assets",[])
     if not isinstance(manifest_assets,list):
         snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":"assets"}); manifest_assets=[]
-    manifest_by_glb={Path(a.get("glb","")).name:a for a in manifest_assets if isinstance(a,dict) and a.get("glb")}
+    manifest_by_glb = {}
+    mapped_targets = set()
+    for asset in manifest_assets:
+        if not isinstance(asset, dict) or not isinstance(asset.get("glb"), str) or not asset["glb"]:
+            snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":"assets"})
+            continue
+        name = Path(asset["glb"]).name
+        if name in manifest_by_glb:
+            snap["diagnostics"].append({"severity":"blocking","code":"duplicate_asset_mapping","entity":name})
+        manifest_by_glb[name] = asset
+        targets = asset.get("represents_prims") or ([asset["maps_to_prim"]] if asset.get("maps_to_prim") else [])
+        if not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets):
+            snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":name})
+            continue
+        for target in targets:
+            if target in mapped_targets:
+                snap["diagnostics"].append({"severity":"blocking","code":"duplicate_asset_mapping","entity":target})
+            mapped_targets.add(target)
     for item in items if isinstance(items, list) else []:
         if not isinstance(item,dict):
             snap["diagnostics"].append({"severity":"blocking","code":"invalid_entity","entity":None}); continue
@@ -254,6 +271,8 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
                 "position": center, "world_aabb_size": size, "geometry_quality": "world_aabb",
                 "attached_to": item.get("attached_to"), "rests_on": item.get("rests_on"),
                 "source_glb": item.get("source_glb")}
+            if item.get("source_uuid") is not None:
+                entity["source_uuid"] = item["source_uuid"]
             glb=item.get("source_glb")
             if glb:
                 asset=manifest_by_glb.get(Path(str(glb)).name)
@@ -455,6 +474,13 @@ def _snapshot_evidence(snapshot, label):
                                "detail": f"{label} key disagrees with explicit {collection} ID {identity!r}"})
             if identity in identities: faults.append({"code":"duplicate_identity","entity":str(identity),"detail":f"duplicate {collection} source identity"})
             identities.add(identity)
+            uid = item.get("source_uuid")
+            if uid is not None and uid != identity:
+                if not isinstance(uid, str) or not uid.strip() or uid in identities or uid in value:
+                    faults.append({"code":"conflicting_source_uuid","entity":identity,
+                                   "detail":f"ambiguous {collection} source UUID"})
+                else:
+                    identities.add(uid)
             if "position" in item and (not _finite(item["position"]) or len(item["position"])!=3): faults.append({"code":"invalid_position","entity":str(key),"detail":"position must contain 3 finite numbers"})
             if item.get("geometry_quality")=="oriented_local":
                 if "rotation_matrix" not in item and item.get("yaw_deg") is None: gaps.append({"entity_id":str(key),"limitation":"orientation evidence unavailable"})
