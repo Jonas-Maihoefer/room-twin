@@ -202,6 +202,14 @@ async def test_rendered_png_is_checkpointed_and_reused_after_tool_rebuild(tmp_pa
     second = json.loads(await render_after_restart.ainvoke({"target": "room"}))
     assert second["result"]["images"]["render frame 1"] == image_path
     assert registry.calls == 1
+    Path(image_path).write_bytes(b"\x89PNG\r\n\x1a\nreplaced")
+    await render_after_restart.ainvoke({"target": "room"})
+    assert registry.calls == 2
+    (room / "object.py").write_text("changed")
+    await render_after_restart.ainvoke({"target": "room"})
+    assert registry.calls == 3
+    await render_after_restart.ainvoke({"target": "room", "frames": [12]})
+    assert registry.calls == 4
 
 
 async def test_procedural_material_paths_are_staged_for_docker_scripts(tmp_path):

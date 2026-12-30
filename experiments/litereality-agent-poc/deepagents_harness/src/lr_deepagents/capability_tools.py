@@ -73,7 +73,9 @@ def _make_tool(registry, name: str, scene_path, *, execution=None) -> Structured
                     result["result"] = payload
                 if not payload.get("images"):
                     payload["images"] = {f"render frame {i + 1}": path for i, path in enumerate(files)}
-                _record_render_success(scene_path, render_key, payload)
+                if (set(payload["images"].values()).issubset(files)
+                        and render_key == _render_failure_key(args, scene_path)):
+                    _record_render_success(scene_path, render_key, payload)
                 _clear_render_failure(checkpoint, render_key)
         if execution and name == "fetch_material" and ergebnis.is_success():
             _stage_procedural_textures(result, scene_path)
@@ -180,7 +182,10 @@ def _read_render_success(scene_path, key: str) -> dict | None:
             return None
         for image in images.values():
             image_path = Path(image)
-            if not image_path.is_file() or image_path.stat().st_size <= 8:
+            allowed = Path(scene_path).resolve().parent / "_image_render_tool/scene/_renders"
+            if (image_path.resolve().parent != allowed or not image_path.is_file()
+                    or image_path.stat().st_size <= 8
+                    or entry.get("sha256", {}).get(image) != _file_digest(image_path)):
                 return None
             with image_path.open("rb") as handle:
                 if handle.read(8) != b"\x89PNG\r\n\x1a\n":
@@ -198,7 +203,8 @@ def _record_render_success(scene_path, key: str, result: dict) -> None:
             successes = data.get("successes", {}) if data.get("schema") == 1 else {}
         except (OSError, ValueError, AttributeError):
             successes = {}
-        successes[key] = {"result": result, "recorded_ns": time.time_ns()}
+        successes[key] = {"result": result, "recorded_ns": time.time_ns(),
+                          "sha256": {image: _file_digest(Path(image)) for image in result["images"].values()}}
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
         temporary.write_text(json.dumps({"schema": 1, "successes": successes}, ensure_ascii=False), encoding="utf-8")
@@ -218,11 +224,23 @@ def _clear_render_failure(path: Path | None, key: str) -> None:
         temporary.replace(path)
 
 
+def _file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _render_failure_key(args, scene_path) -> str:
-    room_file = Path(scene_path).resolve() / "Room.py"
-    source_digest = hashlib.sha256(room_file.read_bytes()).hexdigest() if room_file.is_file() else "missing"
-    normalized = {"target": "room"} if args.get("target") == "room" else args
-    payload = json.dumps({"args": normalized, "room_sha256": source_digest,
+    room = Path(scene_path).resolve()
+    sources = {p.relative_to(room).as_posix(): _file_digest(p)
+               for p in room.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    settings = {key: os.getenv(key) for key in ("LR_RENDER_BACKEND", "LR_NATIVE_BLENDER_PATH",
+                "LR_BLENDER_RENDER_ENGINE", "LR_UPSTREAM_REVISION", "LR_OBSERVE_REVISION")}
+    capture = os.getenv("LR_BLENDER_SCAN_ROOT")
+    if capture:
+        for path in Path(capture).rglob("*.json"):
+            if path.is_file():
+                sources["capture/" + path.relative_to(capture).as_posix()] = _file_digest(path)
+    payload = json.dumps({"args": args, "sources": sources, "settings": settings,
                           "author_render_res_div": os.environ.get("LR_AUTHOR_RENDER_RES_DIV", "4"),
                           "retry_generation": os.environ.get("LR_RENDER_RETRY_GENERATION", "")},
                          sort_keys=True, default=str)
