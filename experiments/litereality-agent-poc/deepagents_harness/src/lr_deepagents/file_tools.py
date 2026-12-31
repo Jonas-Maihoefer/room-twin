@@ -262,7 +262,9 @@ def _atomic_write_text(path: Path, content: str) -> None:
         ) as temporary:
             temporary_name = temporary.name
             temporary.write(content)
+        _observe_edit(path, "edit.input")
         Path(temporary_name).replace(path)
+        _observe_edit(path, "edit.output")
     finally:
         if temporary_name:
             Path(temporary_name).unlink(missing_ok=True)
@@ -324,3 +326,15 @@ def _write_vision_cache(path: Path, entries: dict) -> None:
     temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
     temporary.write_text(json.dumps({"schema": 1, "entries": entries}, ensure_ascii=False), encoding="utf-8")
     temporary.replace(path)
+
+def _observe_edit(path, stage):
+    import os
+    scene = os.getenv("LR_OBSERVE_SCENE")
+    if not scene or path.name not in {"Room.py", "object.py", "textures.json", "manifest.json"}:
+        return
+    try:
+        if path.is_file() and path.resolve().is_relative_to(Path(scene).resolve()):
+            from stage_capture import observe
+            observe(stage, path.parent if path.name == "Room.py" else None, extra=path)
+    except Exception as exc:
+        print(f"SPATIAL CAPTURE FAILED {stage}: {exc}", flush=True)

@@ -90,6 +90,21 @@ if ($InspectRecovery) {
     & $python $reliabilityTool @recoveryArgs
     exit $LASTEXITCODE
 }
+$env:LR_OBSERVE_SCENE = $scenePath
+$env:LR_OBSERVE_ATTEMPT = [guid]::NewGuid().ToString('N')
+$env:LR_OBSERVE_CANDIDATE = $CandidateId
+$env:LR_OBSERVE_REVISION = (& git -C $PSScriptRoot rev-parse HEAD).Trim()
+if ($runRoot -match 'office-room-supervised-20261214-01') { throw 'Historical run is read-only.' }
+if ($scanName -eq 'office_room' -and ($ContinueAfterSeedApproval -or $recoveryCount -or $env:LR_RESTART_ROOT)) {
+    if (-not $env:LR_RESTART_ROOT) { throw 'Set LR_RESTART_ROOT to the prepared private Office run.' }
+    $guardMode = if ($ContinueAfterSeedApproval -and -not $ResumeMaterials) { 'fresh' } else { 'check' }
+    & $python (Join-Path $PSScriptRoot 'restart_guard.py') $scenePath $env:LR_RESTART_ROOT $Scan $guardMode
+    if ($LASTEXITCODE -ne 0) { throw 'Unsafe Office restart destinations.' }
+    $env:LITEREALITY_TEXCACHE = Join-Path $runRoot 'runtime/texture-cache'
+    $env:TEMP = Join-Path $runRoot "runtime/tmp/$env:LR_OBSERVE_ATTEMPT"
+    $env:TMP = $env:TEMP
+    $null = New-Item -ItemType Directory -Path $env:TEMP -Force
+}
 if ($RestoreCandidate) {
     if (-not (Test-Path -LiteralPath $scenePath -PathType Container)) {
         throw "Scene directory is missing: $scenePath"

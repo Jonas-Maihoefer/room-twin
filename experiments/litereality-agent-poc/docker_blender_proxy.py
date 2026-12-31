@@ -57,6 +57,8 @@ def build_command(
     temp_root = Path(tempfile.gettempdir()).resolve()
     for value in [str(cwd), *[arg for arg in argv if Path(arg).is_absolute()]]:
         path = Path(value).resolve(strict=False)
+        if any(path.is_relative_to(base) for base in (run_root, upstream_root, scan_root) if base):
+            continue
         try:
             relative = path.relative_to(temp_root)
         except ValueError:
@@ -93,6 +95,16 @@ def build_command(
     for directory in sorted(temp_dirs):
         command.extend(("--mount", f"type=bind,source={directory},target=/hosttmp/{directory.name}"))
     command.extend(("--workdir", workdir, IMAGE, "blender", *args))
+    if (env or {}).get("LR_RESTART_ROOT"):
+        if run_root != Path(env["LR_RESTART_ROOT"]).resolve() or temp_dirs:
+            raise ValueError("Blender writes must stay in the private restart root")
+        # Nested read-only mounts protect inputs even through /run aliases.
+        for rel in ("output/office_room/scene_init", "output/office_room/capture",
+                    "output/office_room/.litereality", "output/office_room/.reliability", "evidence"):
+            path = run_root / rel
+            if path.is_dir():
+                index = command.index("--workdir")
+                command[index:index] = ["--mount", f"type=bind,source={path},target=/run/{rel},readonly"]
     return command
 
 

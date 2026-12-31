@@ -1251,6 +1251,9 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
         chair_refs.mkdir(parents=True)
         reference = chair_refs / "ChairCluster0.png"
         reference.write_bytes(b"\x89PNG\r\n\x1a\nchair")
+        data = helper.work_root() / "input" / "scene_data" / context.scan
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "wall_holes.pkl").write_bytes(b"synthetic opening dimensions")
         opening_refs = helper.opening_refs_root() / context.scan / "Door0"
         opening_refs.mkdir(parents=True)
         (opening_refs / "reference_1024.png").write_bytes(b"\x89PNG\r\n\x1a\nopening")

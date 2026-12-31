@@ -51,7 +51,11 @@ def inspect(directory, sha):
             issues.append("Digest mismatch: " + name)
     policy = checkpoint.get("policy")
     if policy == "room-twin-layout-v3":
-        issues.append("v3 does not bind walls.pkl, wall_holes.pkl or floor.pkl")
+        architecture = checkpoint.get("architecture")
+        if not isinstance(architecture, dict):
+            issues.append("v3 does not bind walls.pkl, wall_holes.pkl or floor.pkl")
+        elif architecture.get("sha256") != [files[name] for name in SHELL]:
+            issues.append("Architecture digest mismatch")
         path = root / "objects.extracted.pkl"
         if path.is_file():
             with path.open("rb") as stream:

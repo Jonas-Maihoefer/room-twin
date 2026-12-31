@@ -51,6 +51,9 @@ def _candidate_integrity(manifest: dict[str, Any]) -> str:
         "iteration", "created_at", "source_fingerprint", "configuration_fingerprint",
         "artifact_roots", "artifacts", "render_provenance", "model_ids", "complete",
     )}
+    for key in ("source_evidence", "parent_integrity"):
+        if key in manifest:
+            immutable[key] = manifest[key]
     return hashlib.sha256(json.dumps(immutable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -79,19 +82,34 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 def _safe_relative(value: str) -> str:
     path = PurePosixPath(value.replace("\\", "/"))
-    if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+    if (path.is_absolute() or not path.parts or ":" in value
+            or path.parts[0].casefold() == ".reliability"
+            or any(part in {"", ".", ".."} or part.rstrip(" .") != part for part in path.parts)):
         raise RecoveryError(f"Unsafe artifact path: {value!r}")
     return path.as_posix()
+
+
+def _source_evidence(root):
+    names = (".litereality/reconciled_layout.json", ".litereality/spatial_baseline.json",
+             ".litereality/spatial_baseline.usdz-v2.json", "scene_init/scene_stage/room_init/room/Room.py",
+             "scene_init/scene_stage/room_init/room/manifest.json")
+    return {name: _sha256(root / name) for name in names if (root / name).is_file()}
+
+
+def _local(root, path):
+    if path.resolve() != path.absolute() or not path.resolve().is_relative_to(root.resolve()):
+        raise RecoveryError(f"Linked or escaping reliability path: {path}")
+    return path
 
 
 def _manifest_path(run_root: Path, candidate_id: str) -> Path:
     if not candidate_id or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in candidate_id):
         raise RecoveryError(f"Invalid candidate identifier: {candidate_id!r}")
-    return run_root / REGISTRY / candidate_id / "manifest.json"
+    return _local(run_root, run_root / REGISTRY / candidate_id / "manifest.json")
 
 
 def _store_blob(run_root: Path, source: Path, digest: str) -> Path:
-    target = run_root / OBJECTS / digest[:2] / digest
+    target = _local(run_root, run_root / OBJECTS / digest[:2] / digest)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         if _sha256(target) != digest:
@@ -142,7 +160,7 @@ def capture_candidate(
     artifact_roots: list[str] = []
     for given in artifacts:
         path = given if given.is_absolute() else root / given
-        if path.is_symlink():
+        if path.is_symlink() or path.is_junction():
             raise RecoveryError(f"Symlink artifacts are not checkpointed: {path}")
         path = path.resolve(strict=True)
         try:
@@ -153,7 +171,7 @@ def capture_candidate(
             artifact_roots.append(relative)
             members = sorted(path.rglob("*"))
             for member in members:
-                if member.is_symlink():
+                if member.is_symlink() or member.is_junction():
                     raise RecoveryError(f"Symlink dependency is not checkpointed: {member}")
                 if member.is_file():
                     if member.name == "author_acceptance.json":
@@ -199,11 +217,17 @@ def capture_candidate(
         "validation": {"status": "pending"},
         "complete": True,
     }
+    manifest["source_evidence"] = _source_evidence(root)
+    if parent:
+        manifest["parent_integrity"] = verify_candidate(root, parent)["candidate_integrity_sha256"]
     manifest["candidate_integrity_sha256"] = _candidate_integrity(manifest)
     destination = _manifest_path(root, candidate_id)
     if destination.exists():
         raise RecoveryError(f"Candidate is immutable and already exists: {candidate_id}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise RecoveryError(f"Candidate directory already reserved: {candidate_id}") from exc
     # Publish the manifest last; an interrupted blob copy cannot look like a candidate.
     _atomic_json(destination, manifest)
     if stage_status == "completed":
@@ -212,7 +236,19 @@ def capture_candidate(
     # Acceptance and validation files in the worktree are never imported implicitly.
     # A standalone file may belong to a different candidate; only review_candidate.py
     # may attach fresh, candidate-bound evidence after checking the restored scene.
+    _observe_candidate(root, manifest, "captured")
     return manifest
+
+
+def _observe_candidate(root, manifest, boundary):
+    if os.getenv("LR_OBSERVE_SCENE") and Path(os.environ["LR_OBSERVE_SCENE"]).resolve() == root:
+        try:
+            from stage_capture import observe
+            observe(f"{manifest['stage']}.{boundary}", root / "realism_authoring/room",
+                    candidate=manifest["candidate_id"], parent=manifest["parent_candidate"],
+                    decision={"candidate_integrity": manifest["candidate_integrity_sha256"]})
+        except Exception as exc:
+            print(f"SPATIAL CAPTURE FAILED: {exc}", file=sys.stderr)
 
 
 def verify_candidate(run_root: Path, candidate_id: str) -> dict[str, Any]:
@@ -242,13 +278,14 @@ def verify_candidate(run_root: Path, candidate_id: str) -> dict[str, Any]:
         if not isinstance(item, dict):
             raise RecoveryError(f"Malformed artifact inventory in {candidate_id}")
         relative = _safe_relative(str(item.get("path", "")))
-        if relative in seen_paths:
+        if relative.casefold() in seen_paths:
             raise RecoveryError(f"Duplicate artifact path in {candidate_id}: {relative}")
-        seen_paths.add(relative)
+        seen_paths.add(relative.casefold())
+        _local(root, root / relative)
         blob_digest = str(item.get("sha256", ""))
         if len(blob_digest) != 64 or any(ch not in "0123456789abcdef" for ch in blob_digest):
             raise RecoveryError(f"Invalid artifact digest in {candidate_id}: {relative}")
-        source = root / OBJECTS / blob_digest[:2] / blob_digest
+        source = _local(root, root / OBJECTS / blob_digest[:2] / blob_digest)
         if not source.is_file() or _sha256(source) != blob_digest:
             raise RecoveryError(f"Missing or corrupt checkpoint dependency: {relative} ({blob_digest})")
         if item.get("size") != source.stat().st_size:
@@ -271,7 +308,9 @@ def verify_candidate(run_root: Path, candidate_id: str) -> dict[str, Any]:
             parent_manifest = json.loads(parent_manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise RecoveryError(f"Candidate lineage parent is unreadable: {parent}") from exc
-        if parent_manifest.get("candidate_id") != parent or parent_manifest.get("complete") is not True:
+        if (parent_manifest.get("candidate_id") != parent or parent_manifest.get("complete") is not True
+                or manifest.get("parent_integrity") != _candidate_integrity(parent_manifest)
+                or parent_manifest.get("candidate_integrity_sha256") != manifest.get("parent_integrity")):
             raise RecoveryError(f"Candidate lineage parent identity is invalid: {parent}")
     return manifest
 
@@ -326,6 +365,8 @@ def _validate_operation_candidate(run_root: Path, manifest: dict[str, Any], acti
         except RecoveryError as exc:
             errors.append(str(exc) + "; regenerate materials/Room.py and capture all room dependencies")
     root = Path(run_root).resolve()
+    if manifest.get("source_evidence", {}) != _source_evidence(root):
+        errors.append("Source baseline or seed dependency changed; recapture from the verified seed")
     scene_path = root / "scene.json"
     if manifest.get("source_fingerprint") and scene_path.is_file():
         if _sha256(scene_path) != manifest["source_fingerprint"]:
@@ -475,7 +516,7 @@ def restore_candidate(run_root: Path, candidate_id: str, *, dry_run: bool = True
             raise RecoveryError(f"Refusing to restore through symlink root: {relative_root}")
         if path.is_dir():
             for member in path.rglob("*"):
-                if member.is_symlink():
+                if member.is_symlink() or member.is_junction():
                     raise RecoveryError(f"Refusing to restore a tree with symlink dependency: {member}")
                 if member.is_file():
                     rel = member.relative_to(root).as_posix()
@@ -529,6 +570,7 @@ def restore_candidate(run_root: Path, candidate_id: str, *, dry_run: bool = True
         extra.unlink(missing_ok=True)
     _atomic_json(root / ".reliability" / "working_candidate.json",
                  {"candidate_id": candidate_id, "restored_at": _utc_now()})
+    _observe_candidate(root, manifest, "restored")
     return [relative for relative, _, _ in targets]
 
 
