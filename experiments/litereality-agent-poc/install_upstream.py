@@ -16,6 +16,13 @@ PIN = "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"
 HERE = Path(__file__).resolve().parent
 
 
+def _experiment_path(checkout: Path) -> str:
+    """Keep colocated installs relocatable. Windows has no relative path between drives."""
+    if HERE.drive.casefold() != checkout.drive.casefold():
+        return HERE.as_posix()
+    return os.path.relpath(HERE, checkout).replace(os.sep, "/")
+
+
 def _replace_once(source: str, filename: str, old: str, new: str) -> str:
     count = source.count(old)
     if count != 1:
@@ -166,13 +173,13 @@ def _install_adapter(checkout: Path) -> None:
         raise RuntimeError("Adapter dotenv path anchor changed; refusing a partial install.")
     source = source.replace(
         old_dir,
-        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {_experiment_path(checkout)!r}",
         1,
     )
     modal_source = (HERE / "trellis_modal_service.py").read_text(encoding="utf-8")
     modal_source = modal_source.replace(
         old_dir,
-        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {_experiment_path(checkout)!r}",
         1,
     )
     modal_adapter = package / "models" / "trellis" / "modal_service.py"
@@ -1398,7 +1405,7 @@ def _patch_reconstruction_completion(source: str) -> str:
             guarded = replacement.replace(
                 "def complete(context: RunContext) -> bool:",
                 "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
-            return source[:helper_start] + guarded + source[helper_end:]
+            return source[:helper_start] + guarded + "\n" + source[helper_end:]
     return source[:start] + replacement + source[end:]
 
 
@@ -1412,7 +1419,7 @@ def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
     if not (HERE / "trellis_service.py").is_file() or not (HERE / "trellis_modal_service.py").is_file():
         _update_portable_config(package)
         return
-    relative = os.path.relpath(HERE, checkout).replace(os.sep, "/")
+    relative = _experiment_path(checkout)
     anchor = "EXPERIMENT_DIR = Path(__file__).resolve().parent"
     for source_name, target_name in (("trellis_service.py", "remote_service.py"),
                                      ("trellis_modal_service.py", "modal_service.py")):
@@ -3840,7 +3847,7 @@ def _install_cpu_backend(package: Path) -> None:
         return
 
     st = texts[settings]
-    relative_env = os.path.relpath(HERE.resolve(), package.parent.parent.resolve()).replace(os.sep, "/")
+    relative_env = _experiment_path(package.parent.parent.resolve())
     st = _replace_once(st, settings.name,
         '_env_file=(root / "models.env", root / ".env"),',
         '_env_file=(root / "models.env", root / ' + repr(relative_env) + ' / ".env", root / ".env"),  # LR_DINO_CPU_ENV_FILE')
@@ -4124,7 +4131,7 @@ def _upgrade_cpu_usage(package: Path, texts: dict[Path, str]) -> None:
 def _update_portable_config(package: Path) -> None:
     """Refresh installer-relative experiment paths after a worktree move or reinstall."""
     checkout = package.parent.parent.resolve()
-    relative_env = os.path.relpath(HERE.resolve(), checkout).replace(os.sep, "/")
+    relative_env = _experiment_path(checkout)
     settings = package / "settings.py"
     settings_text = settings.read_text(encoding="utf-8")
     settings_text = re.sub(
@@ -4142,7 +4149,7 @@ def _update_portable_config(package: Path) -> None:
         adapter_text = adapter.read_text(encoding="utf-8")
         adapter_text = re.sub(
             r'^EXPERIMENT_DIR = .*$',
-            f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+            f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {_experiment_path(checkout)!r}",
             adapter_text,
             flags=re.MULTILINE,
         )
@@ -4211,7 +4218,7 @@ def _install_dino_pipeline(package: Path) -> None:
             '        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)\n'
             '        return None',
         )
-    chair.write_text(text, encoding="utf-8")
+    chair.write_text(text, encoding="utf-8", newline="\n")
 
     text = opening.read_text(encoding="utf-8")
     if "Explicit CPU GroundingDINO opening refinement failed" not in text:
@@ -4225,7 +4232,7 @@ def _install_dino_pipeline(package: Path) -> None:
             '        return False\n'
             '    best_iou, best_box = 0.0, None',
         )
-    opening.write_text(text, encoding="utf-8")
+    opening.write_text(text, encoding="utf-8", newline="\n")
 
     text = bbox.read_text(encoding="utf-8")
     if "dino_identity_key" not in text:
