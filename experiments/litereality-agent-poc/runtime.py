@@ -8,6 +8,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
 import uuid
@@ -257,29 +258,48 @@ class RunLock:
         self.stream = None
 
     def acquire(self) -> None:
+        if self.stream is not None:
+            raise RuntimeStop("Run already has an active writer")
+        if self.path.parent.resolve() != self.path.parent.absolute():
+            raise RuntimeStop(f"Redirected run lock directory: {self.path.parent}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.stream = self.path.open("a+b")
+        for directory in (self.run_root, self.path.parent):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise RuntimeStop(f"Unsafe lock directory: {directory}")
+
+        # Keep a stable inode across crashes and competing opens. Both flock and
+        # Windows byte-range locks work past EOF. Never write even a sentinel
+        # to this handle, including if another hard link appears after fstat.
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if self.path.is_symlink() or self.path.is_junction():
+            raise RuntimeStop(f"Redirected run lock: {self.path}")
+        fd = os.open(self.path, flags, 0o600)
+        stream = os.fdopen(fd, "r+b", buffering=0)
         try:
-            if os.name == "nt":
-                import msvcrt
-                self.stream.seek(0)
-                if self.path.stat().st_size == 0:
-                    self.stream.write(b"\0")
-                    self.stream.flush()
-                self.stream.seek(0)
-                msvcrt.locking(self.stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (OSError, BlockingIOError) as exc:
-            self.stream.close()
-            self.stream = None
-            raise RuntimeStop(f"Run already has an active writer: {self.path}") from exc
-        self.stream.seek(0)
-        self.stream.truncate()
-        self.stream.write(json.dumps({"pid": os.getpid(), "run_id": self.run_id, "started_at": datetime.now(timezone.utc).isoformat()}).encode())
-        self.stream.flush()
-        os.fsync(self.stream.fileno())
+            info = os.fstat(stream.fileno())
+            entry = self.path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or not os.path.samestat(info, entry)
+                    or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise RuntimeStop(f"Unsafe run lock: {self.path}")
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise RuntimeStop(f"Run already has an active writer: {self.path}") from exc
+            _atomic_json(self.path.with_name("run.owner.json"), {
+                "pid": os.getpid(), "run_id": self.run_id,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            })
+        except BaseException:
+            stream.close()
+            raise
+        self.stream = stream
 
     def release(self) -> None:
         if self.stream is None:

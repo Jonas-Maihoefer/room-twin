@@ -70,6 +70,15 @@ class AcceptedCandidatePublicationTests(unittest.TestCase):
         self.assertEqual("published-candidate", __import__("json").loads(
             (self.scene / ".reliability/candidates" / result["published_candidate_id"] / "manifest.json").read_text())["stage"])
 
+        extra = self.scene / "realism_authoring/room/Objects/Procedural/Desk/textures/override.png"
+        extra.parent.mkdir(parents=True)
+        extra.write_bytes(b"unreviewed")
+        self.assertIsNone(publish_candidate.current_publication(self.scene, "accepted-input"))
+        with patch.object(publish_candidate.subprocess, "run") as worker:
+            with self.assertRaisesRegex(publish_candidate.RecoveryError, "inventory changed"):
+                publish_candidate.run(self.scene, "accepted-input")
+            worker.assert_not_called()
+        extra.unlink()
         path = self.scene / ".reliability/publication.json"
         incomplete = result.copy()
         del incomplete["final_acceptance"]

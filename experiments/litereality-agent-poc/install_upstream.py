@@ -16,6 +16,13 @@ PIN = "28ffe1fd4a1b03c93f1877a33a8bc9b806f72fe1"
 HERE = Path(__file__).resolve().parent
 
 
+def _experiment_path(checkout: Path) -> str:
+    """Keep colocated installs relocatable. Windows has no relative path between drives."""
+    if HERE.drive.casefold() != checkout.drive.casefold():
+        return HERE.as_posix()
+    return os.path.relpath(HERE, checkout).replace(os.sep, "/")
+
+
 def _replace_once(source: str, filename: str, old: str, new: str) -> str:
     count = source.count(old)
     if count != 1:
@@ -24,6 +31,12 @@ def _replace_once(source: str, filename: str, old: str, new: str) -> str:
 
 
 def install(checkout: Path) -> None:
+    _install_adapter(checkout)
+    from production_hooks import install_hooks
+    install_hooks(checkout.resolve() / "src" / "litereality_agent")
+
+
+def _install_adapter(checkout: Path) -> None:
     checkout = checkout.resolve()
     # Desktop environments may inject incomplete GIT_CONFIG_* overrides. They can make Git
     # reject an otherwise valid pinned checkout when invoked from Python.
@@ -160,13 +173,13 @@ def install(checkout: Path) -> None:
         raise RuntimeError("Adapter dotenv path anchor changed; refusing a partial install.")
     source = source.replace(
         old_dir,
-        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {_experiment_path(checkout)!r}",
         1,
     )
     modal_source = (HERE / "trellis_modal_service.py").read_text(encoding="utf-8")
     modal_source = modal_source.replace(
         old_dir,
-        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+        f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {_experiment_path(checkout)!r}",
         1,
     )
     modal_adapter = package / "models" / "trellis" / "modal_service.py"
@@ -273,7 +286,7 @@ def install(checkout: Path) -> None:
         "        if not trellis_expected:",
         "            if any(expected.values()):",
         "                return True",
-        "            return root.is_dir() and bool(list(root.glob('*.glb')) + list(root.glob('*/*.glb')))",
+        "            return False  # no route or reference can establish the orphan GLB's identity",
         "    service = TrellisRouterService()",
         "    for asset_id in trellis_expected:",
         "        try:",
@@ -813,7 +826,11 @@ def _install_layout_fixes(package: Path) -> None:
             else:
                 raise ValueError("Extraction baseline changed; re-extract before layout repair")
 '''
-    text = _replace_idempotently(text, stage.name, old_baseline_guard, new_baseline_guard)
+    if "with backup.open" in text:
+        if new_baseline_guard[new_baseline_guard.index("        if baseline_path.exists():"):] not in text:
+            raise RuntimeError("Unexpected baseline guard after pre-layout backup")
+    else:
+        text = _replace_idempotently(text, stage.name, old_baseline_guard, new_baseline_guard)
     stage.write_text(text, encoding="utf-8")
 
     text = stage.read_text(encoding="utf-8")
@@ -981,12 +998,26 @@ def run_layout(scan: str, *, scene_data_dir: str | Path | None = None,
         "    calls = 0\n    stalled_rounds = 0\n",
         "    calls = 0\n    reviewed_objects = set()\n    stalled_rounds = 0\n",
     )
-    text = _replace_idempotently(
-        text, converge.name,
-        "            calls += 1\n            proposal = propose(current, violation, root, suspicion='remaining geometry/fidelity violation')\n",
-        "            if oid in reviewed_objects:\n                continue\n            reviewed_objects.add(oid)\n"
-        "            calls += 1\n            proposal = propose(current, violation, root, suspicion='remaining geometry/fidelity violation')\n",
-    )
+    text = text.replace("            if oid in reviewed_objects:\n                continue\n            reviewed_objects.add(oid)\n", "")
+    if "review_key =" not in text:
+        text = _replace_once(text, converge.name, "            calls += 1\n",
+            "            review_key = (oid, repr(current['objects']), repr(feedback.get(oid, [])[-1:]))\n"
+            "            if review_key in reviewed_objects:\n                continue\n"
+            "            reviewed_objects.add(review_key)\n            calls += 1\n")
+    adapter = converge.with_name("adapter.py")
+    if adapter.exists():
+        source = adapter.read_text(encoding="utf-8")
+        if "seen_layout_ids" not in source:
+            source = _replace_once(source, adapter.name,
+                "    for entry in load_objects(scene_data_dir):",
+                """    seen_layout_ids = set()
+    for index, entry in enumerate(load_objects(scene_data_dir)):
+        members = [m.get("object_type") for m in entry.get("merged_members") or []]
+        for identity in [entry.get("object_type") or entry.get("mesh_id"), *members]:
+            if not isinstance(identity, str) or not identity.strip() or identity.casefold() in seen_layout_ids:
+                raise ValueError(f"Missing or duplicate layout ID {identity!r} at extraction row {index}")
+            seen_layout_ids.add(identity.casefold())""")
+            adapter.write_text(source, encoding="utf-8")
     converge.write_text(text, encoding="utf-8")
 
 
@@ -1091,6 +1122,32 @@ def _install_layout_checkpoint_policy(package: Path) -> None:
 
     stage = package / "pipeline" / "scene_init" / "layout" / "stage.py"
     text = stage.read_text(encoding="utf-8")
+    if "with backup.open" not in text and "backup = pkl.with_suffix" in text:
+        text = _replace_once(text, stage.name, """        backup = pkl.with_suffix(".pre_layout.pkl")
+        if not backup.exists():
+            backup.write_bytes(pkl.read_bytes())
+""", "")
+        text = _replace_once(text, stage.name, '        if baseline_path.exists():',
+            """        backup = pkl.with_suffix(".pre_layout.pkl")
+        if source.is_file():
+            # A box merge may have changed objects.pkl after extraction. Preserve
+            # that exact first layout input, never a later repaired position.
+            if baseline_path.exists():
+                prior = json.loads(baseline_path.read_text(encoding="utf-8"))
+                expected = prior.get("pre_layout_sha256", raw_source_key)
+            else:
+                expected = _checkpoint_hash(pkl)
+            if backup.exists() and _checkpoint_hash(backup) != expected:
+                raise ValueError("Unrelated pre-layout backup; preserve and re-extract in a fresh directory")
+            if not backup.exists():
+                original = source if expected == raw_source_key else pkl
+                if _checkpoint_hash(original) != expected:
+                    raise ValueError("Original pre-layout input missing; re-extract in a fresh directory")
+                with backup.open("xb") as stream:
+                    stream.write(original.read_bytes())
+        if baseline_path.exists():""")
+        text = text.replace('{"source_key": source_key, "shell": shell}',
+                            '{"source_key": source_key, "shell": shell, "pre_layout_sha256": _checkpoint_hash(backup)}')
     checkpoint_markers = (
         "# room-twin: corrected layout checkpoint provenance v1",
         "# room-twin: corrected layout checkpoint provenance v2",
@@ -1118,6 +1175,35 @@ def _checkpoint_hash(path):
     path = Path(path)
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
+def _architecture(root, baseline):
+    import hashlib, os
+    extracted = (root / "objects.extracted.pkl").read_bytes()
+    if baseline["source_key"] != hashlib.sha256(extracted + b"\\nroom-twin-layout-floor-top-v1").hexdigest():
+        raise ValueError("Extraction changed; re-extract before layout")
+    return {
+        "policy": "blender-z-up-metres/floor-top-v1/wall-0.16/plate-0.30",
+        "snap": os.environ.get("AEO_NO_FLOOR_SNAP") != "1",
+        "sha256": [_checkpoint_hash_required(root / name) for name in ("walls.pkl", "wall_holes.pkl", "floor.pkl")],
+    }
+
+def _checkpoint_hash_required(path):
+    value = _checkpoint_hash(path)
+    if not value:
+        raise ValueError(f"Missing layout input {path.name}")
+    return value
+
+def _architecture_current(root, baseline, record):
+    current = _architecture(root, baseline)
+    if "architecture" in record:
+        return record["architecture"] == current
+    # Frozen Office Room v3 exception. Never migrate by trusting arbitrary live files.
+    return (current["snap"] and _checkpoint_hash(root / "layout_report.json") ==
+            "bda2c60de00682a5ddeac31b7799192a824669185d28266e3fad3ae21f808598"
+            and current["sha256"] == [
+                "3aef5e885e19795d8893450fdbf610c2c5ce478ff4b7003f57799699c2190546",
+                "04eeaa17acb5970304f4d7c28a011ac968f619404794fe9c8f5da28b0d47254d",
+                "8b7388f0dba165a4a292eb8f89361f1d61d9c91eeae2554583664ab7602d023e"])
+
 def _record_layout_checkpoint(scene_data_dir, report):
     from pathlib import Path
     root = Path(scene_data_dir)
@@ -1127,6 +1213,7 @@ def _record_layout_checkpoint(scene_data_dir, report):
         report["layout_checkpoint"] = {
             "policy": LAYOUT_CHECKPOINT_POLICY,
             "correction_policy": LAYOUT_CORRECTION_POLICY,
+            "architecture": _architecture(root, baseline),
             "baseline_source_key": baseline["source_key"],
             "baseline_sha256": _checkpoint_hash(baseline_path),
             "extraction_sha256": _checkpoint_hash(root / "objects.extracted.pkl"),
@@ -1149,6 +1236,7 @@ def layout_checkpoint_current(scene_data_dir):
         return (record.get("policy") == LAYOUT_CHECKPOINT_POLICY
                 and record.get("correction_policy") == LAYOUT_CORRECTION_POLICY
                 and all(isinstance(value, str) and len(value) == 64 for value in hashes)
+                and _architecture_current(root, baseline, record)
                 and record.get("baseline_source_key") == baseline.get("source_key")
                 and record.get("baseline_sha256") == _checkpoint_hash(root / "layout_baseline.json")
                 and record.get("extraction_sha256") == _checkpoint_hash(root / "objects.extracted.pkl")
@@ -1267,19 +1355,33 @@ def _patch_reconstruction_completion(source: str) -> str:
         config.set_scan(context.scan)
         try:
             expected = _expected_by_branch(context.scan)
-            refs = dict(collect_references(context.scan))
+            import json
+            from litereality_agent.room_ops.compile.preview_identity import asset_name
+            routed = config.work_root() / "routing" / "routing_manifest.json"
+            if routed.is_file():
+                rows = json.loads(routed.read_text(encoding="utf-8"))["scans"][context.scan]
+                ids = [asset_name(row["name"]).casefold() for row in rows]
+                if (len(ids) != len(set(ids)) or any(row["route"] not in ("trellis", "procedural") for row in rows)
+                        or set(ids).intersection(name.casefold() for name in expected["openings"])):
+                    return False
+            references = list(collect_references(context.scan))
+            refs = dict(references)
+            if len(references) != len({asset_name(key).casefold() for key in refs}):
+                return False
         except (OSError, ValueError, KeyError, TypeError):
             return False
         trellis_expected = expected["trellis"] or (sorted(refs) if not any(expected.values()) else [])
         if set(trellis_expected) - refs.keys():
+            return False
+        if any((root / f"{name}.glb").exists() for name in expected["procedural"] + expected["openings"]):
             return False
         if _missing_assets(context.scan, expected["procedural"] + expected["openings"]):
             return False
         if not trellis_expected:
             if any(expected.values()):
                 return True
-            return root.is_dir() and bool(list(root.glob('*.glb')) + list(root.glob('*/*.glb')))
-    service = TrellisRouterService()
+            return False  # no route or reference can establish the orphan GLB's identity
+        service = TrellisRouterService()
     for asset_id in trellis_expected:
         try:
             reference = refs[asset_id]
@@ -1303,7 +1405,7 @@ def _patch_reconstruction_completion(source: str) -> str:
             guarded = replacement.replace(
                 "def complete(context: RunContext) -> bool:",
                 "def _room_twin_original_complete(context: RunContext) -> bool:", 1)
-            return source[:helper_start] + guarded + source[helper_end:]
+            return source[:helper_start] + guarded + "\n" + source[helper_end:]
     return source[:start] + replacement + source[end:]
 
 
@@ -1317,7 +1419,7 @@ def _upgrade_trellis_router(package: Path, checkout: Path) -> None:
     if not (HERE / "trellis_service.py").is_file() or not (HERE / "trellis_modal_service.py").is_file():
         _update_portable_config(package)
         return
-    relative = os.path.relpath(HERE, checkout).replace(os.sep, "/")
+    relative = _experiment_path(checkout)
     anchor = "EXPERIMENT_DIR = Path(__file__).resolve().parent"
     for source_name, target_name in (("trellis_service.py", "remote_service.py"),
                                      ("trellis_modal_service.py", "modal_service.py")):
@@ -2751,9 +2853,16 @@ def _install_procedural_checkpoint(package: Path) -> None:
             '                        reasons.append("saved visual completeness failed" + (f": {missing}" if missing else ""))\n',
         )
         generator.write_text(text, encoding="utf-8")
+    text = generator.read_text(encoding="utf-8")
+    if "routed_reference" not in text and 'ref = Path(r["reference"])' in text:
+        text = _replace_once(text, generator.name, '            ref = Path(r["reference"])',
+            '            from .room_twin_checkpoint import routed_reference\n'
+            '            ref = routed_reference(work, scan, r["name"], r["reference"])')
+        generator.write_text(text, encoding="utf-8")
     flow = package / "pipeline" / "scene_init" / "flow.py"
     text = flow.read_text(encoding="utf-8")
-    text = _replace_idempotently(text, flow.name,
+    if "# Verified neural progress" not in text:
+        text = _replace_idempotently(text, flow.name,
         '    if (recon / f"{name}.glb").is_file():\n        return True',
         '    if (recon / f"{name}.glb").is_file() and (recon / f"{name}.trellis.json").is_file():\n        return True')
     old = '''    return any(d.glob("*.glb")) and (d / "object.py").is_file() and (d / "object.md").is_file()'''
@@ -2773,10 +2882,34 @@ def _install_procedural_checkpoint(package: Path) -> None:
         return False'''
     previous = '''    from litereality_agent.models.object_generation.room_twin_checkpoint import checkpoint_current
     return checkpoint_current(d)'''
+    if "routed_reference" in text:
+        text = text.replace("checkpoint_current, routed_reference", "checkpoint_current").replace(
+            "checkpoint_current(d, routed_reference(work, scan, name, references[0]))", "checkpoint_current(d, references[0])")
     if previous in text:
         text = _replace_once(text, flow.name, previous, new)
     else:
         text = _replace_idempotently(text, flow.name, old, new)
+    if "# Verified neural progress" not in text:
+        text = _replace_once(text, flow.name,
+            '    if (recon / f"{name}.glb").is_file() and (recon / f"{name}.trellis.json").is_file():\n        return True',
+            """    # Verified neural progress
+    if (recon / f"{name}.glb").is_file() and (recon / f"{name}.trellis.json").is_file():
+        import os
+        from .reconstruct.flow import collect_references
+        from litereality_agent.models.trellis.router import TrellisRouterService
+        from litereality_agent.models.trellis.remote_service import _image_bytes, _sha256
+        try:
+            refs = [p for key, p in collect_references(config.current_scan()) if key == name]
+            if len(refs) != 1:
+                return False
+            service = TrellisRouterService()
+            return service.cache_matches(service._read_metadata(recon / f"{name}.trellis.json"),
+                recon / f"{name}.glb", _sha256(_image_bytes(refs[0])[0]), int(os.environ.get("TRELLIS_SEED", "42")))
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            return False""")
+    text = text.replace("room_twin_checkpoint import checkpoint_current",
+                        "room_twin_checkpoint import checkpoint_current, routed_reference").replace(
+        "checkpoint_current(d, references[0])", "checkpoint_current(d, routed_reference(work, scan, name, references[0]))")
     flow.write_text(text, encoding="utf-8")
 
 
@@ -3714,7 +3847,7 @@ def _install_cpu_backend(package: Path) -> None:
         return
 
     st = texts[settings]
-    relative_env = os.path.relpath(HERE.resolve(), package.parent.parent.resolve()).replace(os.sep, "/")
+    relative_env = _experiment_path(package.parent.parent.resolve())
     st = _replace_once(st, settings.name,
         '_env_file=(root / "models.env", root / ".env"),',
         '_env_file=(root / "models.env", root / ' + repr(relative_env) + ' / ".env", root / ".env"),  # LR_DINO_CPU_ENV_FILE')
@@ -3998,7 +4131,7 @@ def _upgrade_cpu_usage(package: Path, texts: dict[Path, str]) -> None:
 def _update_portable_config(package: Path) -> None:
     """Refresh installer-relative experiment paths after a worktree move or reinstall."""
     checkout = package.parent.parent.resolve()
-    relative_env = os.path.relpath(HERE.resolve(), checkout).replace(os.sep, "/")
+    relative_env = _experiment_path(checkout)
     settings = package / "settings.py"
     settings_text = settings.read_text(encoding="utf-8")
     settings_text = re.sub(
@@ -4016,7 +4149,7 @@ def _update_portable_config(package: Path) -> None:
         adapter_text = adapter.read_text(encoding="utf-8")
         adapter_text = re.sub(
             r'^EXPERIMENT_DIR = .*$',
-            f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {os.path.relpath(HERE, checkout).replace(os.sep, '/')!r}",
+            f"EXPERIMENT_DIR = Path(__file__).resolve().parents[4] / {_experiment_path(checkout)!r}",
             adapter_text,
             flags=re.MULTILINE,
         )
@@ -4085,7 +4218,7 @@ def _install_dino_pipeline(package: Path) -> None:
             '        print(f"  [chair-cluster] DINOv2 embed failed ({exc}); falling back to CV features", flush=True)\n'
             '        return None',
         )
-    chair.write_text(text, encoding="utf-8")
+    chair.write_text(text, encoding="utf-8", newline="\n")
 
     text = opening.read_text(encoding="utf-8")
     if "Explicit CPU GroundingDINO opening refinement failed" not in text:
@@ -4099,7 +4232,7 @@ def _install_dino_pipeline(package: Path) -> None:
             '        return False\n'
             '    best_iou, best_box = 0.0, None',
         )
-    opening.write_text(text, encoding="utf-8")
+    opening.write_text(text, encoding="utf-8", newline="\n")
 
     text = bbox.read_text(encoding="utf-8")
     if "dino_identity_key" not in text:

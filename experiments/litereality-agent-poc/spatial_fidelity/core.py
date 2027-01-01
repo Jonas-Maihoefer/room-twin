@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -221,19 +222,50 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
     items = layout.get("objects")
     if items is None or not isinstance(items,list):
         snap["diagnostics"].append({"severity":"blocking","code":"missing_collection","entity":"objects"}); items=[]
-    seen = set()
+    def mapped_id(item):
+        raw = item.get("id")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        mapped = entity_map.get(raw, raw)
+        return mapped if isinstance(mapped, str) and mapped.strip() else None
+
+    # Resolve all aliases first. Neither input order nor a later duplicate should
+    # supply a position, wall, or floor surface for an ambiguous identity.
+    counts = Counter(mapped_id(item) for item in items if isinstance(item, dict))
+    for identity, count in counts.items():
+        if identity is None or count > 1:
+            snap["diagnostics"].append({"severity": "blocking", "code": "missing_or_duplicate_candidate_identity",
+                                        "entity": identity, "detail": f"{count} layout row(s) lack a unique mapped ID"})
     manifest_assets=(manifest or {}).get("assets",[])
     if not isinstance(manifest_assets,list):
         snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":"assets"}); manifest_assets=[]
-    manifest_by_glb={Path(a.get("glb","")).name:a for a in manifest_assets if isinstance(a,dict) and a.get("glb")}
+    manifest_by_glb = {}
+    mapped_targets = set()
+    for asset in manifest_assets:
+        if not isinstance(asset, dict) or not isinstance(asset.get("glb"), str) or not asset["glb"]:
+            snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":"assets"})
+            continue
+        name = asset["glb"].replace("\\", "/").rsplit("/", 1)[-1]
+        if name in manifest_by_glb:
+            snap["diagnostics"].append({"severity":"blocking","code":"duplicate_asset_mapping","entity":name})
+        manifest_by_glb[name] = asset
+        targets = asset.get("represents_prims") or ([asset["maps_to_prim"]] if asset.get("maps_to_prim") else [])
+        if not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets):
+            snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":name})
+            continue
+        if asset.get("maps_to_prim") is not None and asset["maps_to_prim"] not in targets:
+            snap["diagnostics"].append({"severity": "blocking", "code": "asset_instance_mapping_mismatch",
+                                        "entity": name, "detail": "primary primitive outside represented set"})
+        for target in targets:
+            if target in mapped_targets:
+                snap["diagnostics"].append({"severity":"blocking","code":"duplicate_asset_mapping","entity":target})
+            mapped_targets.add(target)
     for item in items if isinstance(items, list) else []:
         if not isinstance(item,dict):
             snap["diagnostics"].append({"severity":"blocking","code":"invalid_entity","entity":None}); continue
-        oid = str(entity_map.get(str(item.get("id", "")), item.get("id", "")))
-        if not oid or oid in seen:
-            snap["diagnostics"].append({"severity":"blocking","code":"missing_or_duplicate_candidate_identity","entity":oid or None})
+        oid = mapped_id(item)
+        if oid is None or counts[oid] != 1:
             continue
-        seen.add(oid)
         try:
             center = _vec(item.get("center"), 3, f"{oid}.center")
             size = _vec(item.get("size"), 3, f"{oid}.size")
@@ -242,9 +274,16 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
                 "position": center, "world_aabb_size": size, "geometry_quality": "world_aabb",
                 "attached_to": item.get("attached_to"), "rests_on": item.get("rests_on"),
                 "source_glb": item.get("source_glb")}
+            if item.get("source_uuid") is not None:
+                entity["source_uuid"] = item["source_uuid"]
             glb=item.get("source_glb")
             if glb:
-                asset=manifest_by_glb.get(Path(str(glb)).name)
+                # The pinned compiler normally emits a basename. If the
+                # source supplies a path it must identify that exact asset.
+                source = str(glb).replace("\\", "/")
+                asset = manifest_by_glb.get(source.rsplit("/", 1)[-1])
+                if asset and "/" in source and source != asset["glb"].replace("\\", "/"):
+                    asset = None
                 if manifest and asset is None:
                     snap["diagnostics"].append({"severity":"blocking","code":"asset_manifest_mapping_missing","entity":oid,"detail":f"compiled source asset {glb!r} is absent from manifest"})
                 elif asset:
@@ -421,6 +460,13 @@ def _snapshot_evidence(snapshot, label):
     """Return schema faults and evidence gaps without throwing on public input."""
     faults=[]; gaps=[]
     if not isinstance(snapshot,dict): return [{"code":"invalid_snapshot","entity":label,"detail":"snapshot must be a mapping"}],gaps
+    # Legacy snapshots can omit frame metadata. An explicit contradiction
+    # cannot be compared numerically in the canonical Blender metre frame.
+    frame = snapshot.get("coordinate_frame", {})
+    canonical = {"units": "meters", "up": "Z", "axes": "blender"}
+    if not isinstance(frame, dict) or any(frame.get(k, v) != v for k, v in canonical.items()):
+        faults.append({"code": "incompatible_coordinate_frame", "entity": label,
+                       "detail": f"expected Blender Z-up metres, got {frame!r}"})
     for collection in ("objects","walls","openings","floors"):
         value=snapshot.get(collection)
         if not isinstance(value,dict):
@@ -431,8 +477,18 @@ def _snapshot_evidence(snapshot, label):
             identity=item.get("id",key)
             if not isinstance(identity,str) or not identity:
                 faults.append({"code":"invalid_identity","entity":str(key),"detail":"entity identity must be a nonempty string"}); continue
+            if identity != key:
+                faults.append({"code": "conflicting_identity", "entity": str(key),
+                               "detail": f"{label} key disagrees with explicit {collection} ID {identity!r}"})
             if identity in identities: faults.append({"code":"duplicate_identity","entity":str(identity),"detail":f"duplicate {collection} source identity"})
             identities.add(identity)
+            uid = item.get("source_uuid")
+            if uid is not None and uid != identity:
+                if not isinstance(uid, str) or not uid.strip() or uid in identities or uid in value:
+                    faults.append({"code":"conflicting_source_uuid","entity":identity,
+                                   "detail":f"ambiguous {collection} source UUID"})
+                else:
+                    identities.add(uid)
             if "position" in item and (not _finite(item["position"]) or len(item["position"])!=3): faults.append({"code":"invalid_position","entity":str(key),"detail":"position must contain 3 finite numbers"})
             if item.get("geometry_quality")=="oriented_local":
                 if "rotation_matrix" not in item and item.get("yaw_deg") is None: gaps.append({"entity_id":str(key),"limitation":"orientation evidence unavailable"})
@@ -544,6 +600,12 @@ def compare(baseline: dict, candidate: dict, policy: Policy | None = None, *, ch
         else: base[collection]={k:v for k,v in base[collection].items() if isinstance(v,dict)}
         if not isinstance(candidate.get(collection),dict): candidate[collection]={}
         else: candidate[collection]={k:v for k,v in candidate[collection].items() if isinstance(v,dict)}
+    for collection in ("objects", "walls", "openings", "floors"):
+        for key, original in base[collection].items():
+            measured = candidate[collection].get(key, {})
+            uid = original.get("source_uuid")
+            if uid and measured.get("source_uuid") not in (None, uid):
+                finding("conflicting_source_identity", key, "explicit source UUID changed under the same entity key")
     for d in cf: finding(d["code"],d["entity"],d["detail"])
     for d in bf: finding("invalid_baseline_"+d["code"],d["entity"],d["detail"])
     for d in candidate.get("diagnostics",[]) if isinstance(candidate.get("diagnostics",[]),list) else []: finding(d.get("code","candidate_diagnostic"),d.get("entity"),d.get("detail","invalid candidate"),d.get("severity","blocking"))

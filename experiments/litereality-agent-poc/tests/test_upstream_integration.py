@@ -716,6 +716,11 @@ def upstream():
         checkout / "src/litereality_agent/pipeline/scene_init/ingest/references/fingerprint.py",
         checkout / "src/litereality_agent/pipeline/scene_init/ingest/__init__.py",
     )
+    installed_files += (
+        checkout / "src/litereality_agent/pipeline/scene_init/ingest/references/chair_clusters.py",
+        checkout / "src/litereality_agent/pipeline/scene_init/ingest/references/opening_references.py",
+        checkout / "src/litereality_agent/pipeline/scene_init/reconstruct/__init__.py",
+    )
     first_install = [path.read_bytes() for path in installed_files]
     install(checkout)  # repeat on the installed pin to verify idempotence before behavior tests
     assert [path.read_bytes() for path in installed_files] == first_install
@@ -1251,6 +1256,9 @@ def test_real_completion_checks_mixed_routes_using_upstream_asset_helpers(monkey
         chair_refs.mkdir(parents=True)
         reference = chair_refs / "ChairCluster0.png"
         reference.write_bytes(b"\x89PNG\r\n\x1a\nchair")
+        data = helper.work_root() / "input" / "scene_data" / context.scan
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "wall_holes.pkl").write_bytes(b"synthetic opening dimensions")
         opening_refs = helper.opening_refs_root() / context.scan / "Door0"
         opening_refs.mkdir(parents=True)
         (opening_refs / "reference_1024.png").write_bytes(b"\x89PNG\r\n\x1a\nopening")
@@ -2278,7 +2286,8 @@ def test_resume_summary_reads_visual_review_object_ids():
 
     assert "$_.object_id" in source
     assert '$scenePath = Join-Path $outputPath $scanName' in source
-    assert "'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through', 'publish'" in " ".join(source.split())
+    assert "'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through', $through" in " ".join(source.split())
+    assert "$through = if ($StopBeforePublication) { 'author' } else { 'publish' }" in source
     assert "$authorProfile = 'open'" in source
     assert "$authorProfile = 'resume'" in source
     assert "Chair0" not in source
@@ -2948,3 +2957,15 @@ def test_materials_render_selector_failure_uses_visible_fallback(tmp_path):
     assert "do not repeat that `render(target)` call" in patched
     assert "existing room or wall view and the object's reference image" in patched
     assert "do not claim a render was inspected when it was not" in patched
+
+
+def test_experiment_config_across_drives(monkeypatch, tmp_path):
+    from pathlib import PureWindowsPath
+    import install_upstream
+
+    monkeypatch.setattr(install_upstream, "HERE", tmp_path / "source")
+    assert install_upstream._experiment_path(tmp_path / "pin") == "../source"
+    source = PureWindowsPath("C:/room twin/experiment")
+    checkout = PureWindowsPath("E:/private/upstream")
+    monkeypatch.setattr(install_upstream, "HERE", source)
+    assert checkout / install_upstream._experiment_path(checkout) == source

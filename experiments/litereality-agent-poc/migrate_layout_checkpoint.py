@@ -142,6 +142,10 @@ def _move_once(source: Path, destination: Path, relative: str) -> None:
         )
 
 
+def _architecture(scene_data):
+    return {name: _sha256(scene_data / name) for name in ("walls.pkl", "wall_holes.pkl", "floor.pkl")}
+
+
 def _valid_completed_ledger(ledger_path: Path, scene_root: Path, scene_data: Path,
                             upstream_root: Path | None = None,
                             state_path: Path | None = None) -> bool:
@@ -154,6 +158,8 @@ def _valid_completed_ledger(ledger_path: Path, scene_root: Path, scene_data: Pat
             ledger.get("schema") == MIGRATION_SCHEMA
             and ledger.get("layout_policy") == LAYOUT_POLICY
             and ledger.get("phase") == "complete"
+            and ledger.get("architecture") == _architecture(scene_data)
+            and ledger.get("extraction_sha256") == _sha256(scene_data / "objects.extracted.pkl")
             and all(isinstance(ledger.get(name), str) and len(ledger[name]) == 64
                     for name in required_hashes)
             and ledger.get("pre_layout_sha256") == _sha256(scene_data / "objects.pre_layout.pkl")
@@ -363,6 +369,7 @@ def migrate(scene_root: Path, upstream_root: Path, scan: str | None = None) -> s
         ledger = {
             "schema": MIGRATION_SCHEMA, "layout_policy": LAYOUT_POLICY, "phase": "prepared",
             "migration_id": migration_id, "scan": scan, "scene_data": str(scene_data),
+            "architecture": _architecture(scene_data),
             "reason": "legacy layout policy is not proven current",
             "extraction_sha256": _sha256(extracted), "baseline_sha256": _sha256(baseline_path),
             "pre_layout_sha256": _sha256(pre_layout),
@@ -372,7 +379,8 @@ def migrate(scene_root: Path, upstream_root: Path, scan: str | None = None) -> s
         _atomic_json(ledger_path, ledger)
 
     # Validate immutable inputs on every recovery attempt before changing anything.
-    if (_sha256(extracted) != ledger.get("extraction_sha256")
+    if (_architecture(scene_data) != ledger.get("architecture")
+            or _sha256(extracted) != ledger.get("extraction_sha256")
             or _sha256(pre_layout) != ledger.get("pre_layout_sha256")
             or _sha256(baseline_path) != ledger.get("baseline_sha256")):
         raise RuntimeError("Migration source fingerprints changed since preparation; preserve the journal and recover the original files.")
