@@ -154,3 +154,26 @@ def test_private_mounts_and_linked_scene(tmp_path):
     with pytest.raises(ValueError, match="Linked"):
         guard(scene, tmp_path, capture)
     assert source.read_text() == "read only"
+
+
+def test_colocated_preview_inputs(tmp_path):
+    (tmp_path / "object.py").write_text("# recipe")
+    output = tmp_path / "Desk.glb"
+    staged = tmp_path / "stage/Desk.glb"
+    staged.parent.mkdir()
+    other = tmp_path / "dependency/Desk.glb"
+    other.parent.mkdir()
+    other.write_bytes(b"texture source")
+
+    def key(candidate=None):
+        return preview_identity.inputs(tmp_path, tmp_path, "Desk", True, "blender",
+                                       output=output, candidate=candidate)
+
+    original = key()
+    staged.write_bytes(b"geometry")
+    assert key(staged) == original
+    staged.replace(output)
+    preview_identity.save(output, original)
+    assert preview_identity.current(output, key())
+    other.write_bytes(b"changed")
+    assert not preview_identity.current(output, key())

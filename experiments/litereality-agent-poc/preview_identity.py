@@ -25,7 +25,14 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def inputs(obj, textures, name, procedural, blender):
+def inputs(obj, textures, name, procedural, blender, *, output=None, candidate=None):
+    # A caller may build in the recipe directory. Other GLBs and build
+    # records remain inputs, even when they have the same basename.
+    excluded = set()
+    if output is not None:
+        excluded.update((output.absolute(), output.with_suffix(".build.json").absolute()))
+    if candidate is not None:
+        excluded.add(candidate.absolute())
     result = {"policy": 1, "id": asset_name(name), "procedural": procedural, "blender": str(blender)}
     for label, root in (("object", obj), ("textures", textures)):
         if label == "textures" and root == obj:
@@ -34,7 +41,7 @@ def inputs(obj, textures, name, procedural, blender):
         for path in sorted(root.rglob("*")):
             if path.resolve() != path.absolute():
                 raise ValueError("Linked build dependency")
-            if path.is_file():
+            if path.is_file() and path.absolute() not in excluded:
                 result[label][path.relative_to(root).as_posix()] = digest(path)
     return result
 

@@ -39,10 +39,17 @@ def install_hooks(package: Path):
         '        except Exception as exc:\n'
         '            print(f"SPATIAL CAPTURE FAILED: {exc}", flush=True)\n', encoding="utf-8")
 
+    # Upgrade existing installed hooks before applying the fresh-install anchors.
+    old_call = "identity.inputs(obj_dir, texdir, name, is_proc, blender)"
+    existing = build.read_text(encoding="utf-8")
+    if old_call in existing:
+        existing = existing.replace("key = " + old_call, "key = " + old_call[:-1] + ", output=out_glb)")
+        existing = existing.replace("key != " + old_call, "key != " + old_call[:-1] + ", output=out_glb, candidate=candidate)")
+        build.write_text(existing, encoding="utf-8")
     patch(build, "    if out_glb.exists() and not regenerate:", """    from litereality_agent.room_ops.compile import preview_identity as identity
-    key = identity.inputs(obj_dir, texdir, name, is_proc, blender)
+    key = identity.inputs(obj_dir, texdir, name, is_proc, blender, output=out_glb)
     if not regenerate and identity.current(out_glb, key):""")
-    patch(build, "            candidate.replace(out_glb)", """            if key != identity.inputs(obj_dir, texdir, name, is_proc, blender):
+    patch(build, "            candidate.replace(out_glb)", """            if key != identity.inputs(obj_dir, texdir, name, is_proc, blender, output=out_glb, candidate=candidate):
                 raise RuntimeError("Object inputs changed during Blender build")
             candidate.replace(out_glb)
             identity.save(out_glb, key)""")
