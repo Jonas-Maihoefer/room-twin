@@ -93,6 +93,8 @@ def install_hooks(package: Path):
     capture(converge, "    current, moves, log = repair(shell)", '"layout.input"', "shell=shell")
     capture(converge, "    invalid = fidelity_errors(current, baseline)\n    if invalid:",
             '"layout.deterministic"', "shell=current")
+    capture(converge, "        moves = []\n        log.append({'action': 'fidelity_rejected', 'objects': invalid})",
+            '"layout.fallback"', "shell=current")
     layout = pipeline / "scene_init/layout/stage.py"
     capture(layout, "        settled = check(repaired)", '"layout.output"', "shell=repaired")
     merge = pipeline / "scene_init/ingest/merge_boxes.py"

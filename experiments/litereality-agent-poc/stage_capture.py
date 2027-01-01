@@ -57,8 +57,18 @@ def _capture(stage, room, preview, extra, decision, shell, candidate, parent):
 
     def snapshot(kind, path, manifest=None):
         output = event / (kind + ".json")
-        prior = max((p for p in root.glob("*/" + output.name) if p.parent.name < event.name), default=None)
         try:
+            prior = None
+            for record in sorted(root.glob("*/" + output.name), reverse=True):
+                if record.parent.name >= event.name:
+                    continue
+                if stage == "layout.proposed":
+                    # solve() branches from current, never from a rejected sibling.
+                    metadata = json.loads(record.with_name("started.json").read_text(encoding="utf-8"))
+                    if metadata["stage"] not in {"layout.deterministic", "layout.fallback", "layout.accepted"}:
+                        continue
+                prior = record
+                break
             stages.record(SimpleNamespace(
                 reference=ref, input=path, manifest=manifest, entity_map=None, format=kind,
                 stage=stage, candidate_id=info["candidate"] or info["artifact_identity"],

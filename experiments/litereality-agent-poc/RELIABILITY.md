@@ -251,3 +251,28 @@ The existing model gateway remains the request-path authority: it already bounds
 honors `Retry-After`, distinguishes explicit quota exhaustion, retains explicit role/model
 selection and logs request/usage records. Its existing image client persists its own budget
 reservations. The new runtime layer does not change model preference or reasoning settings.
+
+## Supervised stop before publication
+
+For a prepared private run use PowerShell with the existing scan, output and
+RoomPlan arguments plus `-ContinueAfterSeedApproval -Polish -StopBeforePublication`.
+For a materials retry use `-ContinueAfterSeedApproval -ResumeMaterials -StopBeforePublication`.
+Both select `--from author --through author --strict`. The pinned author stage
+includes its requested passes, support and visual assessment. The runner applies
+the spatial gate. Failure retains checkpoint evidence and never falls through to
+publish. Office Room continuations enforce this stop even when the switch is
+omitted. Other scans retain their previous default.
+
+Inspect the completed checkpoint and observations under `.reliability`.
+A completed checkpoint alone has no publication authority. Use the existing
+candidate-bound review and validation workflow to establish `accepted.json`
+and obtain human approval for that exact ID. Only a separate invocation with
+`-PublishAcceptedCandidate -CandidateId <accepted-id>` may publish Office Room.
+Do not combine it with continuation switches.
+
+For Office Room, set `LR_RESTART_ROOT` to the prepared private root. Image
+reservations default to `runtime/images.sqlite`. A supplied ledger, vision
+cache or cancellation file must use an absolute path inside that root.
+The launcher binds output, final, temporary, texture and TRELLIS log destinations
+to the private run. OS exclusion uses a stable, unwritten `run.lock`.
+`run.owner.json` records the last holder and can outlive a crash.

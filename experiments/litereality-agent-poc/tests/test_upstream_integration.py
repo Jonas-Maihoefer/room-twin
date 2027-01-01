@@ -2281,7 +2281,8 @@ def test_resume_summary_reads_visual_review_object_ids():
 
     assert "$_.object_id" in source
     assert '$scenePath = Join-Path $outputPath $scanName' in source
-    assert "'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through', 'publish'" in " ".join(source.split())
+    assert "'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through', $through" in " ".join(source.split())
+    assert "$through = if ($StopBeforePublication) { 'author' } else { 'publish' }" in source
     assert "$authorProfile = 'open'" in source
     assert "$authorProfile = 'resume'" in source
     assert "Chair0" not in source

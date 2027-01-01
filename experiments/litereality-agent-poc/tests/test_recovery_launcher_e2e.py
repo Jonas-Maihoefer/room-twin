@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -283,7 +284,19 @@ def _launcher(python: Path, scan: Path, output: Path, candidate: str,
     env["PYTHONPATH"] = str(hooks) + os.pathsep + str(EXPERIMENT) + os.pathsep + env.get("PYTHONPATH", "")
     env["COMPARE_FRAMES"] = "0"
     # Docker cold starts and shared CPU contention can exceed several minutes.
-    return subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, timeout=900)
+    # Give the supervisor time to stop its worker tree before pytest's outer deadline.
+    env["LR_STAGE_TIMEOUT_SECONDS"] = "600"
+    label = f"{action} {candidate} fault={publication_fault} mode={provider_mode}"
+    started = time.monotonic()
+    print(f"Starting {label}", flush=True)
+    try:
+        result = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, timeout=900)
+    except subprocess.TimeoutExpired as exc:
+        progress = output / scan.name / ".reliability/progress.json"
+        state = progress.read_text() if progress.is_file() else "no progress file"
+        pytest.fail(f"{label} timed out: {state}, stderr={exc.stderr!r}")
+    print(f"Finished {label} rc={result.returncode} in {time.monotonic()-started:.1f}s", flush=True)
+    return result
 
 
 @pytest.mark.parametrize(("failure_count", "publication_fault"), [
@@ -405,6 +418,7 @@ def test_fresh_process_502_retry_spatial_acceptance_and_pinned_publish(tmp_path,
                                 "-PublishAcceptedCandidate", hooks, fixture_root, "success", publication_fault)
         assert interrupted.returncode == 86, interrupted.stdout + interrupted.stderr
         assert (scene / ".reliability/accepted.json").read_bytes() == accepted_pointer
+        assert verify_candidate(scene, accepted_id)["artifacts"] == accepted["artifacts"]
         from publish_candidate import current_publication
         before_retry = current_publication(scene, accepted_id)
         assert (before_retry is not None) == (publication_fault == "after-publication")

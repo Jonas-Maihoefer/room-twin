@@ -245,7 +245,7 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
         if not isinstance(asset, dict) or not isinstance(asset.get("glb"), str) or not asset["glb"]:
             snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":"assets"})
             continue
-        name = Path(asset["glb"]).name
+        name = asset["glb"].replace("\\", "/").rsplit("/", 1)[-1]
         if name in manifest_by_glb:
             snap["diagnostics"].append({"severity":"blocking","code":"duplicate_asset_mapping","entity":name})
         manifest_by_glb[name] = asset
@@ -253,6 +253,9 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
         if not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets):
             snap["diagnostics"].append({"severity":"blocking","code":"invalid_manifest","entity":name})
             continue
+        if asset.get("maps_to_prim") is not None and asset["maps_to_prim"] not in targets:
+            snap["diagnostics"].append({"severity": "blocking", "code": "asset_instance_mapping_mismatch",
+                                        "entity": name, "detail": "primary primitive outside represented set"})
         for target in targets:
             if target in mapped_targets:
                 snap["diagnostics"].append({"severity":"blocking","code":"duplicate_asset_mapping","entity":target})
@@ -275,7 +278,12 @@ def from_room_layout(layout: dict, *, entity_map: dict[str, str] | None = None, 
                 entity["source_uuid"] = item["source_uuid"]
             glb=item.get("source_glb")
             if glb:
-                asset=manifest_by_glb.get(Path(str(glb)).name)
+                # The pinned compiler normally emits a basename. If the
+                # source supplies a path it must identify that exact asset.
+                source = str(glb).replace("\\", "/")
+                asset = manifest_by_glb.get(source.rsplit("/", 1)[-1])
+                if asset and "/" in source and source != asset["glb"].replace("\\", "/"):
+                    asset = None
                 if manifest and asset is None:
                     snap["diagnostics"].append({"severity":"blocking","code":"asset_manifest_mapping_missing","entity":oid,"detail":f"compiled source asset {glb!r} is absent from manifest"})
                 elif asset:

@@ -12,6 +12,27 @@ from pathlib import Path
 from reliability import RecoveryError, _atomic_json, _scene_artifact_fingerprint, capture_candidate, recovery_plan, verify_candidate
 
 
+def _check_room_inventory(scene: Path, manifest: dict) -> None:
+    room = scene / "realism_authoring/room"
+    expected = {item["path"] for item in manifest["artifacts"]
+                if item["path"].startswith("realism_authoring/room/")}
+    if room.resolve() != room or not room.is_dir():
+        raise RecoveryError("Missing or redirected publication room")
+    actual = set()
+    for folder, dirs, names in room.walk(on_error=_raise_walk_error):
+        for name in dirs + names:
+            path = folder / name
+            if path.is_symlink() or path.is_junction():
+                raise RecoveryError(f"Linked publication input: {path}")
+        actual.update((folder / name).relative_to(scene).as_posix() for name in names)
+    if actual != expected:
+        raise RecoveryError(f"Working artifact inventory changed: {sorted(actual ^ expected)}")
+
+
+def _raise_walk_error(error):
+    raise error
+
+
 def _assert_working_candidate(scene: Path, candidate_id: str, manifest: dict) -> None:
     marker = scene / ".reliability" / "working_candidate.json"
     try:
@@ -20,6 +41,7 @@ def _assert_working_candidate(scene: Path, candidate_id: str, manifest: dict) ->
         raise RecoveryError(f"Candidate restore marker is unavailable: {exc}") from exc
     if value.get("candidate_id") != candidate_id:
         raise RecoveryError(f"Working candidate is {value.get('candidate_id')!r}, requested {candidate_id!r}")
+    _check_room_inventory(scene, manifest)
     for artifact in manifest["artifacts"]:
         if artifact["path"].endswith("/author_acceptance.json"):
             continue
@@ -40,6 +62,7 @@ def current_publication(scene: Path, candidate_id: str) -> dict | None:
                 or previous.get("candidate_id") != candidate_id):
             return None
         descendant = verify_candidate(scene, previous["published_candidate_id"])
+        _check_room_inventory(scene, descendant)
         glb_path = scene / "realism_authoring" / "room_preview" / "Room.glb"
         acceptance_path = scene / "realism_authoring" / "room_preview" / "acceptance.json"
         glb_hash = hashlib.sha256(glb_path.read_bytes()).hexdigest()

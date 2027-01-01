@@ -6,6 +6,15 @@ import sys
 from pathlib import Path
 
 
+def check_controls(root):
+    for key in ("LR_IMAGE_BUDGET_LEDGER", "LR_VISION_CACHE", "LR_CANCEL_FILE"):
+        if raw := os.getenv(key):
+            path = Path(raw)
+            if (not path.is_absolute() or path.resolve() != path or root not in path.parents
+                    or path.is_dir() or ":" in str(path.relative_to(root))):
+                raise ValueError(f"{key} must name a private file under LR_RESTART_ROOT")
+
+
 def guard(scene, root, scan, mode="check"):
     root, scene = Path(root).absolute(), Path(scene).absolute()
     if root.resolve() != root or scene.resolve() != scene or scene != root / "output/office_room":
@@ -55,4 +64,5 @@ def _raise(error):
 
 
 if __name__ == "__main__":
+    check_controls(Path(sys.argv[2]).absolute())
     guard(*sys.argv[1:])

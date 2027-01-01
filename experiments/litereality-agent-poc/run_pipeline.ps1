@@ -10,6 +10,8 @@ param(
 
     [switch]$ContinueAfterSeedApproval,
 
+    [switch]$StopBeforePublication,
+
     [string]$RoomPlanSource,
 
     [switch]$IngestOnly,
@@ -70,6 +72,9 @@ $recoveryCount = 0
 foreach ($enabled in @($InspectRecovery, $RestoreCandidate, $ResumeAuthorReview, $ResumeQualityControl, $ResumeValidation, $PublishAcceptedCandidate)) {
     if ($enabled) { $recoveryCount++ }
 }
+if ($StopBeforePublication -and (-not $ContinueAfterSeedApproval -or $IngestOnly -or $recoveryCount)) {
+    throw '-StopBeforePublication requires standalone -ContinueAfterSeedApproval.'
+}
 if ($recoveryCount -gt 1) { throw 'Select exactly one recovery operation.' }
 if ($ApplyCandidateRestore -and -not $RestoreCandidate) {
     throw '-ApplyCandidateRestore requires -RestoreCandidate.'
@@ -96,7 +101,15 @@ $env:LR_OBSERVE_CANDIDATE = $CandidateId
 $env:LR_OBSERVE_REVISION = (& git -C $PSScriptRoot rev-parse HEAD).Trim()
 if ($runRoot -match 'office-room-supervised-20261214-01') { throw 'Historical run is read-only.' }
 if ($scanName -eq 'office_room' -and ($ContinueAfterSeedApproval -or $recoveryCount -or $env:LR_RESTART_ROOT)) {
+    # A materials retry must retain the Office review boundary even if
+    # the operator omits the switch used on the original continuation.
+    if ($ContinueAfterSeedApproval) { $StopBeforePublication = $true }
     if (-not $env:LR_RESTART_ROOT) { throw 'Set LR_RESTART_ROOT to the prepared private Office run.' }
+    if ($ImageBudgetLedger) { $env:LR_IMAGE_BUDGET_LEDGER = $ImageBudgetLedger }
+    if (-not $env:LR_IMAGE_BUDGET_LEDGER) { $env:LR_IMAGE_BUDGET_LEDGER = Join-Path $runRoot 'runtime/images.sqlite' }
+    $env:LITEREALITY_OUTPUT = $outputPath
+    $env:LITEREALITY_FINAL = $outputPath
+    $env:TRELLIS_USAGE_LOG = Join-Path $runRoot 'runtime/trellis.jsonl'
     $guardMode = if ($ContinueAfterSeedApproval -and -not $ResumeMaterials) { 'fresh' } else { 'check' }
     & $python (Join-Path $PSScriptRoot 'restart_guard.py') $scenePath $env:LR_RESTART_ROOT $Scan $guardMode
     if ($LASTEXITCODE -ne 0) { throw 'Unsafe Office restart destinations.' }
@@ -357,13 +370,15 @@ try {
     elseif ($ContinueAfterSeedApproval) {
         $null = Capture-AuthorCandidate -Stage 'before-author' -StageStatus 'checkpoint'
         $polishArgs = if ($ResumeMaterials) { @('--materials', '--quality-pass') } elseif ($Polish) { @('--polish', '--quality-pass') } else { @() }
+        $through = if ($StopBeforePublication) { 'author' } else { 'publish' }
+        $stage = if ($StopBeforePublication) { 'author' } else { 'author-publish' }
         $authorCommand = @(
             $python, (Join-Path $PSScriptRoot 'native_render.py'), $python, '-m',
             'litereality_agent.cli', 'run', $scenePath, '--from', 'author', '--through',
-            'publish', '--strict', '--author-provider', 'deepagents', '--author-profile',
+            $through, '--strict', '--author-provider', 'deepagents', '--author-profile',
             $authorProfile, '--output-root', $outputPath)
         $authorCommand += $polishArgs
-        $resultCode = Invoke-SupervisedPipelineCommand -Stage 'author-publish' -Provider 'deepagents' -Renderer 'docker-blender-proxy' -Command $authorCommand
+        $resultCode = Invoke-SupervisedPipelineCommand -Stage $stage -Provider 'deepagents' -Renderer 'docker-blender-proxy' -Command $authorCommand
     }
     else {
         $resultCode = Invoke-SupervisedPipelineCommand -Stage 'seed' -Command @(
@@ -372,7 +387,7 @@ try {
     }
     if ($ContinueAfterSeedApproval) {
         $candidateStatus = if ($resultCode -eq 0) { 'completed' } else { 'failed' }
-        $null = Capture-AuthorCandidate -Stage 'author-publish' -StageStatus $candidateStatus
+        $null = Capture-AuthorCandidate -Stage $stage -StageStatus $candidateStatus
     }
     exit $resultCode
 }
